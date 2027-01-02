@@ -11,7 +11,7 @@ mod scratch;
 
 use foreman::cmd_board::read::still_open;
 use foreman::store::codes::parse;
-use foreman::store::spoken::{Ask, Button, Named, No, button, check, ticket};
+use foreman::store::spoken::{Ask, At, BUTTONS, Button, Kind, Named, No, button, check, ticket};
 use foreman::typed::{Did, Message, Scene, What, env_background, scene};
 use foreman::worker::editor::proc_start;
 use foreman_core::needs_you::GateKind;
@@ -75,11 +75,15 @@ fn open(n: Named) -> bool {
 }
 
 fn approve() -> &'static Button {
-    button("plan_approve", GateKind::ApprovePlan).unwrap()
+    button("plan_approve", At::Gate(GateKind::ApprovePlan)).unwrap()
 }
 
 fn send_back() -> &'static Button {
-    button("plan_return", GateKind::ApprovePlan).unwrap()
+    button("plan_return", At::Gate(GateKind::ApprovePlan)).unwrap()
+}
+
+fn give_up() -> &'static Button {
+    button("place_drop", At::Card).unwrap()
 }
 
 fn try_it<'a>(
@@ -95,7 +99,7 @@ fn try_it<'a>(
         button,
         job: 38,
         code: parse("C1038"),
-        ticket: button.approves.then_some(NOW),
+        ticket: button.kind.needs_ticket().then_some(NOW),
         now: NOW,
         since: 0,
         open: &open,
@@ -513,17 +517,102 @@ fn sending_back_only_needs_which_job_and_something_to_change() {
     assert_eq!((got(4), got(5)), (None, Some(No::BeforeThis)));
 }
 
-/// 名單連停在哪一關一起認：小修的〔開始〕跟「方向對」是同一顆，那一關不收。
+/// 名單連停在哪一關一起認：同一顆在名單外的關卡不收；小修的〔開始〕、合併（關卡與只缺他按那格）、放棄（卡上畫著時）在名單上。
 #[test]
 fn the_same_button_at_another_gate_is_not_on_the_list() {
-    assert!(button("direction_ok", GateKind::ConfirmDirection).is_some());
-    assert!(button("direction_ok", GateKind::ConfirmStart).is_none());
-    assert!(button("direction_change", GateKind::ConfirmStart).is_some());
+    let gate = At::Gate;
+    assert!(button("direction_ok", gate(GateKind::ConfirmDirection)).is_some());
+    assert!(button("direction_ok", gate(GateKind::ConfirmStart)).is_some());
+    assert!(button("direction_change", gate(GateKind::ConfirmStart)).is_some());
+    assert!(button("pr_merge", gate(GateKind::Merge)).is_some());
+    assert!(button("pr_merge", At::MergeStop).is_some());
+    assert!(button("place_drop", At::Card).is_some());
     for (action, at) in [
-        ("pr_merge", GateKind::Merge),
-        ("place_drop", GateKind::ApprovePlan),
+        ("direction_ok", gate(GateKind::OverSize)),
+        ("pr_merge", gate(GateKind::ApprovePlan)),
+        ("pr_merge", At::Card),
+        ("place_drop", gate(GateKind::ApprovePlan)),
+        ("plan_approve", gate(GateKind::Merge)),
+        ("pr_return", At::MergeStop),
     ] {
-        assert!(button(action, at).is_none(), "{action}");
+        assert!(button(action, at).is_none(), "{action} {at:?}");
+    }
+}
+
+/// 三種按法：核准與放棄要票，退回不要；放棄的是放棄那一種。
+#[test]
+fn approving_and_dropping_need_a_ticket_and_sending_back_does_not() {
+    assert!(Kind::Approve.needs_ticket() && Kind::Drop.needs_ticket());
+    assert!(!Kind::SendBack.needs_ticket());
+    assert_eq!(give_up().kind, Kind::Drop);
+    for b in BUTTONS {
+        let want = match b.action {
+            "place_drop" => Kind::Drop,
+            "direction_change" | "mockup_comment" | "plan_return" | "pr_return" => Kind::SendBack,
+            _ => Kind::Approve,
+        };
+        assert_eq!(b.kind, want, "{}", b.action);
+    }
+    // 放棄沒帶票、帶舊票都不收，跟核准一樣。
+    let s = talk(&after_told("不要了，放棄"));
+    let got =
+        |t: Option<&'static str>| try_it(&s, give_up(), "不要了，放棄", |a| a.ticket = t).err();
+    assert_eq!(got(None), Some(No::Changed));
+    assert_eq!(got(Some(OLD)), Some(No::Changed));
+    assert_eq!(got(Some(NOW)), None);
+}
+
+/// 放棄的字：整則要有「放棄」；只拿掉「放棄」前面的「不要了」這類，剩下的帶否定、要晚點、在問或猶豫就不收。
+/// 拿掉「要有放棄」「只拿前面的」「看單字」任一道，都有下面的句子會紅。
+#[test]
+fn dropping_needs_the_word_and_no_not_or_later() {
+    for text in [
+        "不要了，放棄",
+        "不用了，放棄吧",
+        "不要做了，放棄吧",
+        "不需要了，放棄",
+        "T418 整件放棄了",
+        "我放棄了",
+        "對，放棄",
+        "放棄吧",
+        "這件放棄",
+    ] {
+        last(give_up(), &after_told(text), None);
+    }
+    for text in [
+        "不要放棄",
+        "不行，別放棄",
+        "別放棄",
+        "不用放棄，我還要",
+        "不需要放棄",
+        "沒必要放棄",
+        "不放棄",
+        "我不放棄",
+        "不想放棄",
+        "放棄不了",
+        "沒有要放棄",
+        "放棄就不用了",
+        "放棄吧，不需要了",
+        "先不要，再想想",
+        "放棄嗎",
+        "要放棄？",
+        "等一下再放棄",
+        "甭放棄",
+        "免了，放棄吧",
+        "先不要了",
+        "不用了",
+        "不用了，我還要",
+        "不用了，就這樣",
+        "不要了",
+        "沒問題，放棄",
+        "明天再放棄",
+        "晚點放棄",
+        "放棄之前先跟我講",
+        "放棄以前問我",
+        "放棄太可惜了，留著",
+        "現在放棄太早",
+    ] {
+        last(give_up(), &after_told(text), Some(No::Unsure));
     }
 }
 

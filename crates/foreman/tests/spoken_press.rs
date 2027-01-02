@@ -13,22 +13,28 @@
 mod store_common;
 mod web_store;
 
-use foreman::inbox::spoken::{From, press, refused as back_from_web};
+use foreman::inbox::spoken::{
+    From, NOTE_FIRST, WORDS_FIRST, listed, press, refused as back_from_web, row_of, spoken_check,
+    where_now,
+};
 use foreman::inbox::wire::PressAsk;
 use foreman::store::codes::label;
 use foreman::store::read::Reader;
 use foreman::store::spoken::{BUTTONS, NOT_LISTED, No, SpokenWrite, ticket};
-use foreman::store::{Actor, HistoryRow, JobId, Millis, Read, StoreError};
+use foreman::store::{
+    Actor, By, HistoryRow, JobId, Millis, Read, SettleAct, SettleHow, StoreError,
+};
 use foreman::web::data;
 use foreman::web::press::{once_gated, table};
 use foreman::worker::editor::proc_start;
 use foreman::worker::gate::Gate;
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Note, Status};
+use foreman_core::place::Place;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use web_store::{START_FLOW, World, ago};
+use web_store::{MERGE_FLOW, START_FLOW, World, ago, left};
 
 /// 方向 → 示意圖 → 計畫 → PR 合併，四關都停下等你。
 const TABLE: &str = r#"format = 4
@@ -112,13 +118,11 @@ const NOT_SPOKEN: &[&str] = &[
     "job_through",
     "lane_wrap",
     "lead_finish",
-    "place_drop",
     "place_later",
     "place_pause",
     "place_this_week",
     "plan_pass",
     "press_undo",
-    "pr_merge",
     "pr_merge_agree",
     "question_answer",
     "question_rediscuss",
@@ -266,6 +270,11 @@ impl Stage {
 
     /// 現在這一版、這一顆的票：跟 `job press <編號> <顆>` 印的同一個算法。
     fn ticket(&self, job: JobId, action: &str) -> String {
+        self.ticket_note(job, action, None)
+    }
+
+    /// 同上，放棄要帶原因。
+    fn ticket_note(&self, job: JobId, action: &str, note: Option<&str>) -> String {
         let reader = Reader::open(&self.w.db).unwrap();
         let now = ago(self.minute);
         let (read, side) = data::for_press(&reader, job, now).unwrap().unwrap();
@@ -273,8 +282,8 @@ impl Stage {
             panic!("讀不出來")
         };
         let seen = data::seen(&read, &side, now);
-        let row = (table::ROWS.iter()).find(|r| r.action == action).unwrap();
-        let check = row.check_now(&seen).unwrap_or_else(|| json!({}));
+        let b = listed(action, &where_now(&read, &seen)).unwrap();
+        let check = spoken_check(b, row_of(b).unwrap(), &seen, note).unwrap();
         let code = reader.code(job).unwrap();
         ticket(&label(job, code.as_deref()), r.row.version, action, &check)
     }
@@ -287,6 +296,19 @@ impl Stage {
         self.ran(&format!("foreman job press {job} {action}"));
         self.result(&format!("## 計畫全文\n第一段\n代按票：{t}"));
         self.said(&format!("這份要做的是加庫存。照這份做嗎？{extra}"));
+        t
+    }
+
+    /// 放棄：AI 帶原因看了現在這一版、講給他聽。
+    fn tell_note(&mut self, job: JobId, note: &str) -> String {
+        self.round();
+        self.you(&format!("接手 {job}"));
+        let t = self.ticket_note(job, "place_drop", Some(note));
+        self.ran(&format!(
+            "foreman job press {job} place_drop --note '{note}'"
+        ));
+        self.result(&format!("## 放棄\n原因記成：{note}\n代按票：{t}"));
+        self.said("放棄會關掉 PR、一天後刪資料夾。要放棄嗎？");
         t
     }
 
@@ -305,10 +327,22 @@ impl Stage {
         said: &str,
         ticket: Option<&str>,
     ) -> Result<i64, StoreError> {
+        self.press_with(job, action, said, ticket, None, false)
+    }
+
+    fn press_with(
+        &mut self,
+        job: JobId,
+        action: &str,
+        said: &str,
+        ticket: Option<&str>,
+        note: Option<&str>,
+        background: bool,
+    ) -> Result<i64, StoreError> {
         let now = self.tick();
         let from = From {
             talk: Some(TALK),
-            background: false,
+            background,
             board: self.board.as_deref(),
             config: Some(&self.home),
         };
@@ -317,7 +351,7 @@ impl Stage {
             action: action.to_string(),
             said: said.to_string(),
             ticket: ticket.map(str::to_string),
-            note: None,
+            note: note.map(str::to_string),
         };
         press(&self.w.db, &self.w.h, &Gate::new(true), &from, &ask, now)
     }
@@ -528,50 +562,31 @@ fn a_new_version_after_he_heard_it_is_refused() {
     pressed_for_you(&s, a, "可以");
 }
 
-/// 小修停在〔開始〕：它跟「方向對」在程式裡是同一顆，票、他的話、時間都對也不收，原因是這一關不能代按；
-/// 名單漏了也擋得住：寫入那一筆看到代按就不收〔開始〕。同一關的退回去改照收。
+/// 小修停在〔開始〕：看過「要改什麼」、他說好，代按會開始；沒看就送、背景對話送的不收，什麼都沒寫。同一關的退回去改照收。
+/// 拿掉寫入那一筆「指令沒帶看到的方向就不收」對代按的放行（`apply.rs` 的 `unseen_start`），收的那次會紅。
 #[test]
-fn the_small_fix_start_is_not_pressed_for_you_even_with_everything_right() {
+fn the_small_fix_start_is_pressed_once_he_heard_what_changes() {
     let mut s = Stage::new("start");
     let a = s.w.open("a", "匯出的欄名寫錯", START_FLOW, true);
     s.pass(a);
     let t = s.tell(a, "direction_ok", "");
-    s.you("可以");
+    s.you("可以，開始改");
     let before = s.history(a);
-    refused(s.press(a, "direction_ok", "可以", Some(&t)), NOT_LISTED);
-    assert_eq!(s.history(a).len(), before.len(), "不收卻寫了");
-
-    // 第二道：直接拿核對過的一列走網頁那條路。
-    let said = SpokenWrite {
-        job: a,
-        action: "direction_ok".to_string(),
-        said_id: "line-x".to_string(),
-        said: "可以".to_string(),
-        said_at: ago(s.minute),
-    };
-    let id = s.w.h.spoken(said).unwrap();
-    let r = readable(&s.w, a);
-    let reader = Reader::open(&s.w.db).unwrap();
-    let (read, side) = data::for_press(&reader, a, ago(s.minute)).unwrap().unwrap();
-    let row = (table::ROWS.iter())
-        .find(|r| r.action == "direction_ok")
-        .unwrap();
-    let check = row.check_now(&data::seen(&read, &side, ago(s.minute)));
-    let all = json!({"button": row.button, "action": row.action, "job": a, "version": r.row.version, "check": check, "input": {}});
-    let (reply, done) = once_gated(
-        &s.w.db,
-        &s.w.h.for_spoken(id),
-        &Gate::new(true),
-        &all,
-        ago(s.minute),
+    refused(
+        s.press(a, "direction_ok", "可以，開始改", None),
+        No::Changed.why(),
     );
-    assert_eq!(done, None, "{reply}");
-    // 回的是代按不收、原因跟名單那一道同一句（不是「請到網頁按」那種畫面收不到的錯）。
-    assert_eq!(reply["raw"], NOT_LISTED, "{reply}");
+    refused(
+        s.press_with(a, "direction_ok", "可以，開始改", Some(&t), None, true),
+        No::NotFront.why(),
+    );
     assert_eq!(s.history(a).len(), before.len(), "不收卻寫了");
-    // 同一段程式、網頁自己按的照收：擋的是代按，不是這一顆壞了。
-    let (reply, done) = once_gated(&s.w.db, &s.w.h, &Gate::new(true), &all, ago(s.minute));
-    assert!(done.is_some(), "{reply}");
+    s.press(a, "direction_ok", "可以，開始改", Some(&t))
+        .unwrap();
+    let batch = pressed_for_you(&s, a, "可以，開始改");
+    assert!(matches!(batch[1].note, Note::Approved { .. }), "{batch:?}");
+    let status = readable(&s.w, a).row.job.status;
+    assert!(matches!(status, Status::Running { .. }), "{status:?}");
 
     let b = s.w.open("b", "匯入的欄名寫錯", START_FLOW, true);
     s.pass(b);
@@ -580,6 +595,182 @@ fn the_small_fix_start_is_not_pressed_for_you_even_with_everything_right() {
     s.press(b, "direction_change", "欄名照新的那份改", None)
         .unwrap();
     pressed_for_you(&s, b, "欄名照新的那份改");
+}
+
+/// 停在合併那關：看過 PR 這一版、他說合，代按會合，而且算他按過這一版（`prs.approved_head`）；
+/// 看完之後 PR 多了一個提交，不收；卡上有他說過、還沒有 AI 照做的話，不收，那幾句原樣留著。
+#[test]
+fn a_merge_he_heard_is_pressed_and_a_newer_head_or_his_words_are_not() {
+    let mut s = Stage::new("merge");
+    let [a, b, c] = ["a", "b", "c"].map(|k| s.w.open(k, "加庫存", TABLE, true));
+    for job in [a, b, c] {
+        for _ in 0..3 {
+            s.pass(job);
+            s.w.approve(job);
+        }
+        s.pass(job);
+    }
+    let approved = |s: &Stage, job: JobId| -> Option<String> {
+        let conn = rusqlite::Connection::open(&s.w.db).unwrap();
+        let sql = "SELECT approved_head FROM prs WHERE job_id = ?1";
+        conn.query_row(sql, [job], |r| r.get(0)).unwrap()
+    };
+    let t = s.tell(a, "pr_merge", "");
+    s.you("合吧");
+    s.press(a, "pr_merge", "合吧", Some(&t)).unwrap();
+    let batch = pressed_for_you(&s, a, "合吧");
+    assert!(matches!(batch[1].note, Note::Approved { .. }), "{batch:?}");
+    assert_eq!(approved(&s, a).as_deref(), Some("a1b2c3"));
+
+    let t = s.tell(b, "pr_merge", "");
+    s.w.exec("UPDATE prs SET head = 'd4e5f6' WHERE job_id = ?1", [b]);
+    s.you("合吧");
+    refused(s.press(b, "pr_merge", "合吧", Some(&t)), No::Changed.why());
+    assert_eq!(approved(&s, b), None);
+
+    s.w.you_said(c, "按鈕改成藍色");
+    let t = s.tell(c, "pr_merge", "");
+    s.you("合吧");
+    let before = s.history(c).len();
+    refused(s.press(c, "pr_merge", "合吧", Some(&t)), WORDS_FIRST);
+    assert_eq!(s.history(c).len(), before, "不收卻寫了");
+    let conn = rusqlite::Connection::open(&s.w.db).unwrap();
+    let sql = "SELECT count(*) FROM chat WHERE job_id = ?1 AND settled_at IS NULL";
+    let left: i64 = conn.query_row(sql, [c], |r| r.get(0)).unwrap();
+    assert_eq!(left, 1, "那句被記成不用了");
+}
+
+/// 停在合併那格、缺的只是他按〔合併〕（不是關卡）：代按也收，那格重跑，記成他按過這一版。
+#[test]
+fn a_merge_stopped_only_for_his_press_is_pressed_too() {
+    let mut s = Stage::new("merge-stop");
+    let a = s.w.open("a", "加庫存", MERGE_FLOW, true);
+    for _ in 0..2 {
+        s.round();
+        s.w.pass(a, Report::default(), json!({}));
+    }
+    s.w.approve(a);
+    let reason = foreman::engine::program::github::NOT_PRESSED.to_string();
+    let run = s.w.run(a);
+    s.w.event(a, Event::Broken { run, reason }, Actor::Program);
+    let url = "https://github.com/example/shop/pull/12";
+    let pr = json!({"job_id": a, "number": 12, "url": url, "head": "a1b2c3", "state": "mergeable", "updated_at": ago(s.minute)});
+    s.w.put("prs", pr);
+    s.w.exec("UPDATE prs SET approved_head = NULL WHERE job_id = ?1", [a]);
+    let t = s.tell(a, "pr_merge", "");
+    s.you("合吧");
+    s.press(a, "pr_merge", "合吧", Some(&t)).unwrap();
+    let batch = pressed_for_you(&s, a, "合吧");
+    assert!(matches!(batch[1].note, Note::Retried { .. }), "{batch:?}");
+    let conn = rusqlite::Connection::open(&s.w.db).unwrap();
+    let sql = "SELECT approved_head FROM prs WHERE job_id = ?1";
+    let head: Option<String> = conn.query_row(sql, [a], |r| r.get(0)).unwrap();
+    assert_eq!(head.as_deref(), Some("a1b2c3"));
+}
+
+/// 放棄：沒帶原因、送的原因跟看的時候不同、他說「不要放棄」都不收；看過、他說「不要了，放棄」才收。
+/// 變成它的那件剩事記成不用做，記成指令（代按）下的，不是網頁。
+#[test]
+fn a_drop_needs_the_reason_he_heard_and_the_word() {
+    let mut s = Stage::new("drop");
+    let a = s.w.open("a", "匯出的欄名寫錯", START_FLOW, true);
+    s.pass(a);
+    let src = s.w.wrap(
+        "src",
+        "整理匯出",
+        vec![left("欄名", "you", "開一件"), left("欄寬", "you", "留著")],
+    );
+    let item = s.w.reader.leftovers(src).unwrap()[0].id;
+    let job = SettleHow::Job { id: a };
+    let act = SettleAct {
+        item,
+        how: job,
+        said: None,
+        by: By::Web,
+    };
+    s.w.h.settle(act).unwrap();
+    let why = "使用者說不需要這個功能了";
+    let before = s.history(a).len();
+
+    refused(s.press(a, "place_drop", "不要了，放棄", None), NOTE_FIRST);
+    let t = s.tell_note(a, why);
+    s.you("不要放棄");
+    refused(
+        s.press_with(a, "place_drop", "不要放棄", Some(&t), Some(why), false),
+        No::Unsure.why(),
+    );
+    let t = s.tell_note(a, why);
+    s.you("不要了，放棄");
+    refused(
+        s.press_with(
+            a,
+            "place_drop",
+            "不要了，放棄",
+            Some(&t),
+            Some("別的原因"),
+            false,
+        ),
+        No::Changed.why(),
+    );
+    assert_eq!(s.history(a).len(), before, "不收卻寫了");
+    s.press_with(a, "place_drop", "不要了，放棄", Some(&t), Some(why), false)
+        .unwrap();
+    pressed_for_you(&s, a, "不要了，放棄");
+    assert_eq!(readable(&s.w, a).row.place, Place::Dropped);
+    let conn = rusqlite::Connection::open(&s.w.db).unwrap();
+    let sql = "SELECT state, actor, how FROM leftovers WHERE id = ?1";
+    let got: (String, String, String) = conn
+        .query_row(sql, [item], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap();
+    assert_eq!(
+        (got.0.as_str(), got.1.as_str()),
+        ("dropped", "cli"),
+        "{got:?}"
+    );
+    assert!(got.2.contains(why), "{got:?}");
+}
+
+/// 放棄的票比 PR 開著、合了、關了三種：看完之後 PR 被關掉，不收。還沒決定要不要做的（放棄要填懂多少）不代按。
+#[test]
+fn a_drop_after_the_pr_closed_or_on_an_undecided_job_is_refused() {
+    let mut s = Stage::new("drop-pr");
+    let a = s.w.open("a", "加庫存", TABLE, true);
+    for _ in 0..3 {
+        s.pass(a);
+        s.w.approve(a);
+    }
+    s.pass(a);
+    let t = s.tell_note(a, "不做了");
+    s.w.exec("UPDATE prs SET state = 'closed' WHERE job_id = ?1", [a]);
+    s.you("放棄吧");
+    refused(
+        s.press_with(a, "place_drop", "放棄吧", Some(&t), Some("不做了"), false),
+        No::Changed.why(),
+    );
+    // 看的時候已經是關掉的，就收。
+    let t = s.tell_note(a, "不做了");
+    s.you("放棄吧");
+    s.press_with(a, "place_drop", "放棄吧", Some(&t), Some("不做了"), false)
+        .unwrap();
+    pressed_for_you(&s, a, "放棄吧");
+
+    let u = s.w.open("u", "改排序", TABLE, false);
+    assert_eq!(readable(&s.w, u).row.place, Place::Undecided);
+    s.round();
+    s.you(&format!("{} 放棄吧", label(u, None)));
+    let got = s.press_with(
+        u,
+        "place_drop",
+        &format!("{} 放棄吧", label(u, None)),
+        Some("x"),
+        Some("不做了"),
+        false,
+    );
+    assert!(
+        matches!(got, Err(StoreError::SpokenRefused { .. })),
+        "{got:?}"
+    );
+    assert_eq!(readable(&s.w, u).row.place, Place::Undecided);
 }
 
 /// 寫入那一筆再查一次核對過的那一列：沒有、別件的、用過的、太久的都不寫。
@@ -884,6 +1075,92 @@ fn the_command_turns_away_everyone_but_the_front_tab_ai() {
             && matches!(&h.note, Note::PressedForYou { said, .. } if said == "可以")),
         "{after:?}"
     );
+}
+
+/// 從指令看合併與放棄：印出 PR、卡上沒人照做的話與「代按不收」、放棄會做什麼與原因，票跟核對用的同一張；
+/// 放棄沒帶原因不印票。接手停在合併、小修〔開始〕時不附票（要 AI 先看），也不再說只收他本人在面板按。
+#[test]
+fn looking_at_a_merge_or_a_drop_prints_what_pressing_does() {
+    let mut s = Stage::new("cli-look");
+    let a = s.w.open("a", "加庫存", TABLE, true);
+    for _ in 0..3 {
+        s.pass(a);
+        s.w.approve(a);
+    }
+    s.pass(a);
+    let f = s.w.open("f", "匯出的欄名寫錯", START_FLOW, true);
+    s.pass(f);
+    s.w.you_said(a, "按鈕改成藍色");
+    let (db, dir) = (s.w.db.clone(), s.w.dir.clone());
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .args(["job"])
+            .args(args)
+            .args(["--db", db.to_str().unwrap()])
+            .env("HOME", &dir)
+            .env("FOREMAN_TEST_AS", "editor")
+            .output()
+            .unwrap();
+        let text =
+            String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        (o.status.code(), text)
+    };
+    let last_ticket = |text: &str| {
+        text.lines()
+            .last()
+            .unwrap()
+            .strip_prefix("代按票：")
+            .map(str::to_string)
+    };
+    let job = a.to_string();
+    let (code, list) = run(&["press", &job]);
+    assert_eq!(code, Some(0), "{list}");
+    assert!(
+        list.contains("pr_merge（合併）") && list.contains("place_drop（放棄）"),
+        "{list}"
+    );
+    let (code, look) = run(&["press", &job, "pr_merge"]);
+    assert_eq!(code, Some(0), "{look}");
+    for want in ["## 合併", "PR #12", "按鈕改成藍色", WORDS_FIRST] {
+        assert!(look.contains(want), "少了「{want}」：{look}");
+    }
+    assert_eq!(last_ticket(&look), Some(s.ticket(a, "pr_merge")), "{look}");
+    let (code, bare) = run(&["press", &job, "place_drop"]);
+    assert_eq!(code, Some(1), "{bare}");
+    assert!(
+        bare.contains(NOTE_FIRST) && !bare.contains("代按票"),
+        "{bare}"
+    );
+    let why = "使用者說不需要了";
+    let (code, look) = run(&["press", &job, "place_drop", "--note", why]);
+    assert_eq!(code, Some(0), "{look}");
+    for want in ["## 放棄", "關掉 PR #12", &format!("原因記成：{why}")] {
+        assert!(look.contains(want), "少了「{want}」：{look}");
+    }
+    assert_eq!(
+        last_ticket(&look),
+        Some(s.ticket_note(a, "place_drop", Some(why))),
+        "{look}"
+    );
+
+    for id in [a, f] {
+        let (code, took) = run(&["takeover", &id.to_string()]);
+        assert_eq!(code, Some(0), "{took}");
+        assert!(
+            !took.contains("## 替他按") && !took.contains("代按票"),
+            "{id}：{took}"
+        );
+        assert!(
+            !took.contains("只收他本人在 foreman 面板按"),
+            "{id}：{took}"
+        );
+        assert!(
+            took.contains("合併、放棄、小修的〔開始〕也照上一條"),
+            "{id}：{took}"
+        );
+    }
+    let (_, look) = run(&["press", &f.to_string(), "direction_ok"]);
+    assert!(look.contains("按〔開始〕"), "{look}");
 }
 
 /// 方向確認之後只剩一個不問種類的關卡：通道那支測試按下去之後沒有 AI 格子要起。
