@@ -329,11 +329,15 @@ fn send(w: &World, id: JobId, what: GrantWhat, on: bool) {
 
 /// 登記專案；`own` 是真時標成自己的工具（沒有指令打得開，跟資料檔改版一樣直接寫）。
 fn project(w: &World, name: &str, remote: &str, own: bool) {
+    project_on(w, name, remote, "main", own);
+}
+
+fn project_on(w: &World, name: &str, remote: &str, branch: &str, own: bool) {
     let p = Project {
         name: name.to_string(),
         path: format!("/work/{name}"),
         remote: Some(remote.to_string()),
-        branch: "main".to_string(),
+        branch: branch.to_string(),
         checks: Some("scripts/check.sh".to_string()),
         ui_paths: None,
         lessons: None,
@@ -672,6 +676,23 @@ fn turning_it_off_takes_back_what_it_let_through_but_not_your_press() {
     assert!(w.h.own_switch(false).unwrap().is_empty());
 }
 
+/// 關掉那一下，你親手按過同一版〔合併〕的不動：總開關過了關、正在合，你也按過那一版，關掉照合、不叫停、那一版留著。
+/// 拿掉關開關那段的 `approved_head IS NOT head` 這支紅。
+#[test]
+fn turning_it_off_leaves_one_you_pressed_as_well() {
+    let mut w = world("own_turn_off_pressed");
+    let id = begin(&mut w, "兩邊都同意", "foreman", "land", &FINE);
+    assert_eq!(own_head(&w, id).as_deref(), Some("a1"));
+    w.exec(
+        "UPDATE prs SET approved_head = 'a1', approved_at = 1 WHERE job_id = ?1",
+        [id],
+    );
+    assert!(w.h.own_switch(false).unwrap().is_empty());
+    running(&w, id, "land");
+    assert_eq!(own_head(&w, id).as_deref(), Some("a1"));
+    assert!(told_to_stop(&w, id).is_empty());
+}
+
 /// 在合併那關退回、按〔停〕、勾過〔檢查過了就自己合〕又取消：記成不要自己合，改完審過回到合併照停；別的專案不記。
 #[test]
 fn sending_back_stopping_or_unticking_keeps_it_from_merging_itself() {
@@ -751,9 +772,33 @@ fn moving_the_project_drops_the_mark() {
     let w = world("own_move");
     project(&w, "foreman", "https://github.com/o/foreman", false);
     assert!(w.reader.own_tool("foreman").unwrap());
+    project_on(
+        &w,
+        "foreman",
+        "https://github.com/o/foreman",
+        "trunk",
+        false,
+    );
+    assert!(w.reader.own_tool("foreman").unwrap(), "只換主分支不拿掉");
     project(&w, "foreman", "https://github.com/someone/foreman", false);
     assert!(!w.reader.own_tool("foreman").unwrap());
     assert!(!w.reader.own_tool("沒登記").unwrap());
+}
+
+/// 總開關過了關之後專案換了遠端：標記拿掉，合併那格不再認那一版。用暫停讓它過關後不真的去合。
+/// 拿掉 `approved_heads` 裡的 `own_covers` 這支紅。
+#[test]
+fn moving_the_project_after_it_passed_drops_that_version() {
+    let mut w = world("own_move_passed");
+    w.h.own_switch(false).unwrap();
+    let id = begin(&mut w, "過了關才搬", "foreman", "land", &FINE);
+    at_gate(&w, id, "merge");
+    w.shelve(id, Shelf::Paused);
+    w.h.own_switch(true).unwrap();
+    assert_eq!(w.reader.approved_heads(id).unwrap(), ["a1"]);
+    project(&w, "foreman", "https://github.com/someone/foreman", false);
+    assert!(w.reader.approved_heads(id).unwrap().is_empty());
+    assert_eq!(w.reader.own_head(id).unwrap(), None);
 }
 
 /// 暫停著停在合併那關的，打開開關只記過關那一版、不去合；移回本週、按〔開始〕才合那一版。
@@ -778,9 +823,22 @@ fn a_paused_one_passes_but_waits_to_merge() {
 /// 登記的內容拒收不認得的欄位；有人把 `own_tool` 加進 `Project`，這支會紅。
 #[test]
 fn registering_a_project_cannot_mark_it_as_own_tool() {
-    let raw = r#"{"name":"tool","path":"/work/tool","remote":null,"branch":"main","checks":null,"own_tool":true}"#;
-    let err = serde_json::from_str::<Project>(raw)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("unknown field `own_tool`"), "{err}");
+    let p = Project {
+        name: "tool".to_string(),
+        path: "/work/tool".to_string(),
+        remote: None,
+        branch: "main".to_string(),
+        checks: None,
+        ui_paths: None,
+        lessons: None,
+        pick: None,
+        pr_title: None,
+        keep_running: None,
+        only_you: None,
+        merge_behind: false,
+    };
+    let mut raw = serde_json::to_value(&p).unwrap();
+    serde_json::from_value::<Project>(raw.clone()).expect("沒有 own_tool 的讀得進");
+    raw["own_tool"] = serde_json::Value::Bool(true);
+    assert!(serde_json::from_value::<Project>(raw).is_err());
 }

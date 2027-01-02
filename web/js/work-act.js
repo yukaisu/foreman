@@ -436,13 +436,13 @@ export function ownArea(view, open, env) {
   const rs = rowState('own_merge');
   const names = Array.isArray(o.projects) ? o.projects.filter((p) => typeof p === 'string') : [];
   const n = ['', '一', '兩', '三'][names.length] ?? `${names.length} `;
-  const these = names.length ? `${names.join('、')} ${n}個專案` : '還沒有標成自己的工具的專案';
+  const these = names.length ? `管 ${names.join('、')} ${n}個專案。` : '還沒有標成自己的工具的專案。';
   const all = !ctx.up ? 'offline' : s.paired !== true ? 'unpaired' : s.buttons_open !== true ? 'buttons_off' : null;
   return [
     h('button', { class: 'go', type: 'button', id: 'own-btn', 'aria-expanded': String(open), 'data-k': 'own', on: { click: () => env.on.auto('own') } }, `工具自己合：${o.on === true ? '開' : '關'}`, icon('w-down', '')),
     open ? h('div', { class: 'autop', role: 'group', 'aria-label': '工具自己合' },
       switchRow(ctx, rs, 'own_merge', 'B103', o.on === true, '改自己的工具，審過就自己合', `關掉後，${names.length === 1 ? '這個專案' : '這些專案'}的工作照舊等你按〔合併〕`),
-      h('p', {}, `管 ${these}。〔開始〕和核准計畫照舊等你按；放鬆檢查或權限、多做了計畫沒寫的、你的話還沒談定這些，照舊停下等你。`),
+      h('p', {}, `${these}〔開始〕和核准計畫照舊等你按；放鬆檢查或權限、多做了計畫沒寫的、你的話還沒談定這些，照舊停下等你。`),
       all ? h('p', {}, whyText(all)) : row(whyLine(rs), rs.res.textContent ? rs.res : null)) : null,
   ];
 }

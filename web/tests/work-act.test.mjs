@@ -448,7 +448,8 @@ test('〔工具自己合〕：收著只有那顆鈕；打開送相反的值，�
   await press(area().querySelector('[data-button="B103"]'));
   assert.deepEqual(sent.at(-1).input, { on: true });
   s.own_merge = { on: false, projects: [] };
-  assert.match(area().textContent, /管 還沒有標成自己的工具的專案。/);
+  assert.match(area().textContent, /還沒有標成自己的工具的專案。〔開始〕/);
+  assert.doesNotMatch(area().textContent, /管 還沒有/);
   // 沒配對：按不動、寫原因。
   show(fx, { paired: false });
   assert.ok(area().querySelectorAll('[data-button]').every((e) => e.disabled));

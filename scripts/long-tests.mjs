@@ -331,7 +331,7 @@ const TESTS = {
   store_settled: [`${SRC}store/`, 'tables/'],
   store_still_talking: [`${SRC}engine/program/github/mod.rs`, `${SRC}store/apply.rs`, `${SRC}store/grant.rs`, `${SRC}store/sorted.rs`, `${SRC}store/talks.rs`],
   store_unsorted: [`${SRC}engine/program/github/mod.rs`, `${SRC}store/apply.rs`, `${SRC}store/chat.rs`, `${SRC}store/grant.rs`, `${SRC}store/sorted.rs`],
-  store_own_merge: [`${SRC}store/grant.rs`, `${SRC}store/pace.rs`, `${SRC}store/read.rs`, `${SRC}store/writer.rs`],
+  store_own_merge: [`${SRC}store/apply.rs`, `${SRC}store/grant.rs`, `${SRC}store/pace.rs`, `${SRC}store/read.rs`, `${SRC}store/snap.rs`, `${SRC}store/writer.rs`],
   store_through: [`${SRC}engine/program/github/mod.rs`, `${SRC}store/apply.rs`, `${SRC}store/facts.rs`, `${SRC}store/grant.rs`, `${SRC}web/data/panel.rs`],
   store_waits: [`${CORE}decide.rs`, `${SRC}store/apply.rs`, `${SRC}store/pace.rs`, `${SRC}store/waits.rs`, `${SRC}web/press/held.rs`],
   store_web_marks: [`${SRC}card_view.rs`, `${SRC}store/apply.rs`, `${SRC}store/read.rs`, `${SRC}store/reopen.rs`, `${SRC}store/snap.rs`, `${SRC}store/writer.rs`, `${SRC}web/data/job.rs`, `${SRC}web/data/mod.rs`, `${SRC}web/data/sort.rs`, `${SRC}web/press/mod.rs`, `${SRC}web/press/table.rs`],
