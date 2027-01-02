@@ -373,7 +373,8 @@ dt::before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;
   .scope{grid-area:s;justify-self:start;max-width:100%}
   .board{grid-template-columns:repeat(2,minmax(0,1fr))}
   .tray{min-height:190px}
-  .lrow{grid-template-columns:46px minmax(0,1fr) auto;grid-template-areas:"i n s" ". c c";row-gap:7px;padding-top:9px;padding-bottom:10px}
+  /* 狀態那格最多佔半列：狀態字很長（例如談定沒交代的第一條）時在格子裡換行，不把標題擠掉 */
+  .lrow{grid-template-columns:46px minmax(0,1fr) fit-content(50%);grid-template-areas:"i n s" ". c c";row-gap:7px;padding-top:9px;padding-bottom:10px}
   .lrow :is(.id,.urgent){grid-area:i}
   .lrow .urgent .id{grid-area:auto}
   .nmc{grid-area:n}
