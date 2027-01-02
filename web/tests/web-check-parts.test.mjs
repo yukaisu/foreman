@@ -16,7 +16,7 @@ const ALL = [
 ];
 const names = (tasks) => tasks.map((t) => t.name).sort();
 // 每一項都比到了的數字。
-const FULL = { panels: 1, lists: 1, listJumps: 1, menu: 1, listPresses: 1, replies: 1, held: 1, placed: 1, typing: 1, fixes: 1, tryout: 1, work: 1 };
+const FULL = { panels: 1, lists: 1, listJumps: 1, menu: 1, listPresses: 1, replies: 1, placed: 1, typing: 1, fixes: 1, tryout: 1, work: 1 };
 
 test('分 1 到 9 份，合起來剛好是全部：不漏、不重複、沒有空的一份', () => {
   assert.equal(new Set(names(ALL)).size, ALL.length, '段名不能重複');
@@ -68,7 +68,7 @@ test('每一項歸零，有那一段的那一份報，別份不報', () => {
 });
 
 test('綁的那一段改名了要丟錯，不能讓那項檢查默默消失', () => {
-  for (const name of ['清單上的按鈕', '每種回應', '按到一半收到新資料', '原地按兩下']) {
+  for (const name of ['清單上的按鈕', '每種回應', '原地按兩下']) {
     const renamed = ALL.map((t) => (t.name === name ? { ...t, name: `${name}二` } : t));
     assert.throws(() => emptyKinds(renamed, renamed, FULL), new RegExp(name));
   }
