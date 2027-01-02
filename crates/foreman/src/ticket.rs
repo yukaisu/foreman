@@ -1,13 +1,15 @@
 //! 號碼牌的 foreman 這一份：只看、不拿。號碼牌本身在 `scripts/ticket.mjs`（這台同時最多幾件重活，拿不到的排隊）。
 //!
-//! - 巡查起跑檢查那步之前看有沒有空牌、有沒有人在排（`free`、`waiting`）：沒空牌就先不起，有人在排就讓一陣子
-//!   （`worker/queue.rs` 的 `TICKET_YIELD`）。起了之後 `checks.sh` 自己會拿牌。
+//! - 巡查起跑檢查那步之前看有沒有空牌、有沒有人在排、CPU 是不是擠到不發新牌（`free`、`waiting`、`crowded`）：
+//!   沒空牌、有人在排或太擠就讓一陣子（`worker/queue.rs` 的 `TICKET_YIELD`）。起了之後 `checks.sh` 自己會拿牌。
 //! - 首頁判握著本機檢查位置的那條是不是卡住時，它那串裡有人在排號碼牌就不算（`checks_queue.rs` 的 `Doing::WaitingTicket`）。
 //!
-//! 資料夾、預設張數、檔名的寫法在 `ticket.mjs` 與 `scripts/cargo-ticket` 也有一份，tests/checks_queue.rs 比對三份一樣。
+//! 資料夾、預設張數、檔名的寫法在 `ticket.mjs` 與 `scripts/cargo-ticket` 也有一份，tests/checks_queue.rs 比對三份一樣；
+//! CPU 門檻與壓力檔只有 `ticket.mjs` 另有一份，同一支測試比對。
 //! 刻意不處理：讀不到、讀不懂的一律當成沒人拿、沒人排（寧可多起一件，也不停住）；不刪別人留下的排隊檔（那是
 //! `ticket.mjs` 的事，這邊只看）。
 
+use crate::load;
 use std::fs::{OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -18,6 +20,33 @@ pub const DIR: &str = "/tmp/foreman-tickets";
 pub const SLOTS_DEFAULT: usize = 3;
 /// 張數上限：打錯成 300 時不會去開 300 個檔。跟 `ticket.mjs` 的 `SLOTS_MAX` 一樣。
 pub const SLOTS_MAX: usize = 64;
+
+/// CPU 排隊超過百分之幾、而且有人拿著牌時，不發新牌。跟 `ticket.mjs` 的 `PSI_MAX` 一樣。
+pub const PSI_MAX: u32 = 30;
+/// 牌資料夾裡改門檻的檔名；內容 0 是不看。跟 `ticket.mjs` 的 `PSI_MAX_FILE` 一樣。
+pub const PSI_MAX_FILE: &str = "psi-max";
+
+/// CPU 太擠、發牌程式現在不發新牌：比例超過門檻、而且至少一張有人拿（`ticket.mjs` 的 `crowded` 同一套）。
+/// `pressure` 是 `load::DIR` 那種資料夾；讀不到當成不擠。
+pub fn crowded(dir: &Path, pressure: &Path) -> bool {
+    let max = psi_max(dir);
+    max > 0
+        && free(dir) < slots(dir)
+        && load::last_minute(&pressure.join("cpu")).is_ok_and(|share| share > f64::from(max))
+}
+
+/// 現在的門檻：環境變數 `FOREMAN_TICKET_PSI_MAX` → 牌資料夾的 `psi-max` 檔 → `PSI_MAX`。
+fn psi_max(dir: &Path) -> u32 {
+    let percent = |s: &str| digits(s).and_then(|n| u32::try_from(n).ok());
+    std::env::var("FOREMAN_TICKET_PSI_MAX")
+        .ok()
+        .and_then(|v| percent(&v))
+        .or_else(|| {
+            let file = std::fs::read_to_string(dir.join(PSI_MAX_FILE)).unwrap_or_default();
+            percent(file.trim())
+        })
+        .unwrap_or(PSI_MAX)
+}
 
 /// 現在設幾張；0 是關掉排隊。
 pub fn slots(dir: &Path) -> usize {
