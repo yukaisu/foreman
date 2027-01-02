@@ -376,12 +376,16 @@ const PINNED: &[(&str, &str)] = &[
         "e8d72fd48af143f968c5244e201ff523b1810299cf45554f09be491fed945eb3",
     ),
     (
-        "083_own_merge",
-        "33f43d9e2f2d8f63b6b549f854078e590931b0e32d23443ab35dba959ef6481a",
+        "083_question_auto",
+        "67e8ce7cfa29aa5987d20fb6bfe19e871109d6dd2b7f84ff5b0358fe9072765b",
     ),
     (
-        "084_own_off_backfill",
-        "bf21cde5605abcc0cb38e35a2e99f6ac63b9f4571c11041975a31058c42ed5c4",
+        "084_own_merge",
+        "e169fe50ab2a9f1690cbfb1801c19f2fd9e44011f8dba4ec203fee8843632142",
+    ),
+    (
+        "085_own_off_backfill",
+        "14e2ed12a00773c63b5efdde729b9fac698ea105c535bf466c4c7478db01d524",
     ),
 ];
 
@@ -534,6 +538,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (82, BUILT_V18),
     (83, BUILT_V18),
     (84, BUILT_V18),
+    (85, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1005,7 +1010,7 @@ fn filled_rows_close_like_any_other() {
 
 /// 第 31 版的 `prs` 多 `latest`、第 32 版多 `local_only`：前一版的樣本升上來，原本的欄位一欄不差，新的都是 0
 /// （沒確認過是最新的，不會自己合；不說是靠這台電腦判的）。第 37 版多的六欄都是沒有：升級前同意過的，解完衝突照舊停下等你按。
-/// 第 43 版多的一欄是空的；第 83 版多的 `own_head` 也是空的（升級前沒有總開關過關的）。
+/// 第 43 版多的一欄是空的；第 84 版多的 `own_head` 也是空的（升級前沒有總開關過關的）。
 #[test]
 fn prs_keep_their_columns_and_are_not_latest_yet() {
     let rows = |conn: &Connection| -> Vec<String> {
@@ -1763,7 +1768,8 @@ fn build_sample(db: &Path) -> String {
         })
         .unwrap();
 
-        // 第 15 件：AI 問了兩題（題目表有程式寫之後改走程式）：第一題人選了，第二題按了〔再討論〕、還在等。
+        // 第 15 件：AI 問了三題（題目表有程式寫之後改走程式）：第一題人選了，第二題按了〔再討論〕、還在等，
+        // 第三題只差一個選擇、交出來就照建議答掉（第 83 版起）。
         let job = open(started_walk_job("問了題", true));
         let option = |key: &str, text: &str, outcome: &str, recommended| SaidOption {
             key: key.to_string(),
@@ -1789,14 +1795,15 @@ fn build_sample(db: &Path) -> String {
         let asked = Said::Gave(Gave {
             lines: vec![("asks".to_string(), serde_json::json!("匯出前要問兩件事"))],
             questions: vec![
-                ask("匯出成哪種格式？", Some("兩種都做得到"), true, Some(false)),
+                ask("匯出成哪種格式？", Some("兩種都做得到"), true, Some(true)),
                 ask("已完成的要不要一起匯出？", None, false, None),
+                ask("檔名要不要帶日期？", None, true, Some(false)),
             ],
             ..Gave::default()
         });
         h.apply(Act {
             said: Some(asked),
-            ..Act::new(job, Event::Asked { run: 1, count: 2 }, p)
+            ..Act::new(job, Event::Asked { run: 1, count: 3 }, p)
         })
         .unwrap();
         h.question(QuestionWrite::Answer(Answer {
@@ -2684,13 +2691,13 @@ fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
     assert_eq!(listed, code);
 }
 
-/// 第 83 版把 foreman、claude-config 標成自己的工具（別的專案不標）；第 84 版替這兩個專案裡還沒結束、
+/// 第 84 版把 foreman、claude-config 標成自己的工具（別的專案不標）；第 85 版替這兩個專案裡還沒結束、
 /// 以前收回過合併同意（merge 或 through 那格 given = 0）的工作補「不要自己合」，兩格都有取晚的；
-/// 做完的、同意還在的、別的專案的都不補。拿掉 084 的任一條件這支紅。
+/// 做完的、同意還在的、別的專案的都不補。拿掉 085 的任一條件這支紅。
 #[test]
 fn own_tools_are_marked_and_old_take_backs_stay_off() {
     let db = temp_dir("mig-own-merge").join("foreman.db");
-    load_sample_then_upgrade(&db, 82, &MIGRATIONS[..82]);
+    load_sample_then_upgrade(&db, 83, &MIGRATIONS[..83]);
     let mut conn = Connection::open(&db).unwrap();
     conn.execute_batch(
         "CREATE TEMP TABLE t AS SELECT * FROM projects WHERE name = 'p';

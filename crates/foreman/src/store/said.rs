@@ -167,13 +167,13 @@ pub struct SaidQuestion {
     /// 你不回時照哪個選項（它的 `key`）。
     pub default: String,
     pub due_hours: u32,
-    /// AI 標做了之後退得掉：程式沒別的理由擋就到期照 `default` 走（`picks::held_why`）；退不掉的一直等你。
+    /// AI 標做了之後退得掉：程式沒別的理由擋就當場照 `default` 答（`picks::held_why`、`picks::go_on`）；退不掉的一直等你。
     pub undoable: bool,
     /// 要不要你動手、或答案只有你知道。AI 沒答是 `None`，跟 `Some(true)` 一樣一直等你（`picks::held_why`）。
     /// 沒寫不退回（`trouble` 不查它）：寧可多等一題，不因為漏一欄整次重做。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_you: Option<bool>,
-    /// 為什麼建議 `default` 那個，一句；到期照建議做掉之後畫面列在答案下面。沒寫照收。
+    /// 為什麼建議 `default` 那個，一句；照建議做掉之後畫面列在答案下面。沒寫照收。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     /// 事後改選另一個時要重做哪一段，20 字內；畫面寫「會重做：…」。沒寫照收，畫面只寫會回到哪一步。
@@ -271,7 +271,7 @@ impl SaidQuestion {
             && (self.options.iter()).any(|o| o.key == self.default && o.goes.is_some())
         {
             // 沒人按，工作就自己結束或收進等待。
-            Some("undoable 是 true 的題可能到期照 default 做，default 那個選項不能寫 goes")
+            Some("undoable 是 true 的題程式可能馬上照 default 答，default 那個選項不能寫 goes")
         } else {
             (self.options.iter()).find_map(|o| o.goes.as_ref().and_then(Goes::trouble))
         }
@@ -289,14 +289,17 @@ pub struct Answered {
     pub how: String,
 }
 
-/// AI 先替使用者選的一題（到期照建議答掉的，或之後改選過的）：每個 AI 格子的派工單都帶（`worker/parts.rs` 的 `push_picks`）。
-/// `picked` 是現在那個答案的字；`was` 有值是使用者改選過，寫原本 AI 建議的那個字。
+/// AI 先替使用者選的一題（到期或當場照建議答掉的、沿用使用者之前選的，或之後改選過的）：每個 AI 格子的派工單都帶（`worker/parts.rs` 的 `push_picks`）。
+/// `picked` 是現在那個答案的字；`was` 有值是使用者改選過，寫這列原本的答案（照建議答的是 AI 建議的字，沿用的是他之前選的字）；
+/// `kept` 是這列原本沿用使用者之前選的（之後改選過也是）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Picked {
     pub text: String,
     pub picked: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub was: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 /// 一張示意圖：檔名（不帶資料夾）、內容的 SHA-256、長寬。資料檔 `mockups.images` 與工人的結果檔用同一個長相。
@@ -450,7 +453,7 @@ impl Reader {
     ///
     /// 到現在為止：各關退回時寫的、任何一格的 AI 讀到的〔對話〕、答 AI 問的題、改完成條件時動到的那幾條與原因（還沒鎖的草稿也算）。
     /// 一格的 AI 讀了就算送到，之後的格子不會再收到，所以要由派工單印給後面的格子；
-    /// 只收畫圖那段的話，後來改口的那句不在裡面，審程式會照舊的那句退回。題目到期照預設的不是他說的，不算。
+    /// 只收畫圖那段的話，後來改口的那句不在裡面，審程式會照舊的那句退回。題目照預設答的（到期或當場）、沿用他之前選的，不是他又說了一次，不算。
     /// 照格子的樣子認（交圖的 AI 格子、關卡的 `ask`），不照名字：換版後名字可能不同。
     pub fn mockup_talk(&self, row: &JobRow, all: bool) -> Result<MockupTalk, StoreError> {
         let pictures = |t: &Table, step: usize| {
@@ -544,7 +547,7 @@ impl Reader {
     }
 
     /// 從開工作起使用者說過的全部，舊的在前：〔對話〕裡說的、退回時寫的、答 AI 問的題、改完成條件動到的那幾條與原因。
-    /// 接手的人要看全部，所以不照 `mockup_talk` 從哪一關算起；程式自己寫的退回原因、到期照預設的題不算他說的。
+    /// 接手的人要看全部，所以不照 `mockup_talk` 從哪一關算起；程式自己寫的退回原因、照預設答或沿用的題不算他說的。
     pub fn all_said(&self, row: &JobRow) -> Result<Vec<YouSaid>, StoreError> {
         let mut out: Vec<YouSaid> = (self.chat_of(row.id)?.into_iter())
             .filter(|c| c.who == "you")
