@@ -349,6 +349,21 @@ pub fn drop_job(h: &Handle, job: JobId, reason: &str, actor: Actor) -> Result<Ap
     move_to(h, job, Move::Drop { reason }, actor)
 }
 
+/// 把 `job` 第 `run` 次執行交的題改回升級前存的樣子：交的時候標了要動手（`held_why = 'needs_you'`）的，
+/// 改成退得掉、不記停著的原因；全部記成答了不用動手。這樣的題不會當場答掉，照舊等人答、到期照預設答。
+/// 要測「到期照預設」那條路的測試交題目時標 `needs_you: true`，交完叫這支（不用動手的題交出來就當場答掉了）。
+pub fn questions_as_before(db: &std::path::Path, job: JobId, run: u64) {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let run = i64::try_from(run).unwrap();
+    conn.execute(
+        "UPDATE questions SET undoable = CASE WHEN held_why = 'needs_you' THEN 1 ELSE undoable END, \
+         held_why = CASE WHEN held_why = 'needs_you' THEN NULL ELSE held_why END, needs_you = 0 \
+         WHERE job_id = ?1 AND run = ?2 AND answer IS NULL",
+        params![job, run],
+    )
+    .unwrap();
+}
+
 /// 移到本週再按開始（程式送，不比版本號）。
 pub fn bring_in_and_start(h: &Handle, job: JobId) -> Applied {
     move_to(h, job, Move::To(Shelf::ThisWeek), Actor::Program).unwrap();

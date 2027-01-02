@@ -417,7 +417,7 @@ pub enum Event {
         items: Vec<String>,
         why: String,
     },
-    /// 這次執行的 AI 問了 `count` 題、已經結束：狀態不變，停著等你答。只收程式送的（資料檔那層擋）。
+    /// 這次執行的 AI 問了 `count` 題、已經結束：狀態不變，等題目答完（能當場答的資料檔那層同一筆答掉）。只收程式送的（資料檔那層擋）。
     Asked {
         run: u64,
         count: u32,
@@ -451,7 +451,7 @@ pub enum Event {
     HandBack {
         collected: bool,
     },
-    /// 使用者把到期照預設答掉的一題改選了：回到問那題的第 `to` 格重做，`note` 是給那一格 AI 的一句（程式組的）。
+    /// 使用者把照預設答掉的一題改選了：回到問那題的第 `to` 格重做，`note` 是給那一格 AI 的一句（程式組的）。
     /// 在跑的叫停。`to` 不能在現在這一格之後，也不能在走過的合併那格（含）之前：合併過就不准退回合併之前，
     /// 擋在這裡（`redo`），之後別的入口送也一樣。只收資料檔那層改選那筆交易送的（`foreman` 的 `store/apply.rs`
     /// 的 `repick`），一般入口送的拒絕（同 `Answered`）。
@@ -871,7 +871,7 @@ pub enum Note {
         items: Vec<String>,
         why: String,
     },
-    /// 第 `step` 格帶編號 `run` 的 AI 問了你 `count` 題，停著等你答。
+    /// 第 `step` 格帶編號 `run` 的 AI 問了你 `count` 題；能當場答的同一筆接著答掉，其他等你答。
     Asked {
         step: usize,
         run: u64,
@@ -883,7 +883,7 @@ pub enum Note {
         run: u64,
     },
     /// 答了一題。`question` 是資料檔題目表的編號；`text` 是題目原文、`key` 選了哪個、`picked` 那個選項的字，
-    /// `how` 是 `chosen`（人選的）或 `default`（沒回，到期照預設）。歷史只拿得到這筆，字要帶在這裡。
+    /// `how` 是 `chosen`（人選的）、`default`（沒回，到期照預設）、`auto`（交題目當下照建議）或 `kept`（沿用你之前選的）。歷史只拿得到這筆，字要帶在這裡。
     /// 資料檔那層記的，`decide` 不發；同一次寫入答完最後一題時後面接 `Answered`。
     QuestionAnswered {
         question: i64,
@@ -1430,7 +1430,7 @@ impl<'a> Walk<'a> {
             (S::Running { step, run }, Event::Stalled { found, .. }) => {
                 self.stalled(step, run, found)?;
             }
-            // 問了題：那次執行結束，狀態不變（照樣算在跑），停著等你答。
+            // 問了題：那次執行結束，狀態不變（照樣算在跑），等題目答完。
             (S::Running { step, run }, Event::Asked { count, .. }) => {
                 self.notes.push(Note::Asked {
                     step,

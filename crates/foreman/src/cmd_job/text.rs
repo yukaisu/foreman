@@ -17,6 +17,7 @@ use crate::store::{
     By, Conclusion, JobId, LOOK_EDITOR, LOOK_YOU, LeftoverRow, Mark, Millis, NO_PROJECT, Read,
     Readable, RunRow, StoreError, WrapUp, mainline_fix,
 };
+use crate::store::{HOW_AUTO, HOW_KEPT};
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
 use crate::worker::stall::{LOOKS_MAX, Look};
@@ -961,8 +962,9 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             items.len(),
             numbered(items)
         ),
+        // 停不停看後面那幾行：當場答掉的緊接著就是答了。
         Note::Asked { step, count, .. } => {
-            format!("{} 的 AI 問了你 {count} 題，停著等你答", steps.name(*step))
+            format!("{} 的 AI 問了你 {count} 題", steps.name(*step))
         }
         Note::Answered { step, .. } => {
             format!(
@@ -981,6 +983,8 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             text, picked, how, ..
         } => match how.as_str() {
             "default" => format!("「{text}」沒回，照預設選了 {picked}"),
+            HOW_AUTO => format!("「{text}」AI 先照建議選了 {picked}，你還能改"),
+            HOW_KEPT => format!("「{text}」沿用你之前選的 {picked}"),
             _ => format!("「{text}」你選了 {picked}"),
         },
     }

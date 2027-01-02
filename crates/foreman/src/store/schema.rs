@@ -321,6 +321,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "082_digest_gather",
         include_str!("../../migrations/082_digest_gather.sql"),
     ),
+    (
+        "083_question_auto",
+        include_str!("../../migrations/083_question_auto.sql"),
+    ),
 ];
 
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。
