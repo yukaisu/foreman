@@ -276,7 +276,7 @@ function showCopied(root) {
   }
 }
 
-// 別處的〔帶我討論〕（記下的事每一組）也走這裡：剪貼簿只放得下一句，整頁只有最後按的那顆寫「已複製」。
+// 別處的〔引導討論〕（記下的事每一組）也走這裡：剪貼簿只放得下一句，整頁只有最後按的那顆寫「已複製」。
 // key 要跟收尾的 job:、block: 分得開。回複製成功沒。
 export async function copyAndShow(key, text) {
   copied = { key, text, ok: await toClipboard(text) };

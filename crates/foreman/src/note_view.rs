@@ -6,7 +6,7 @@ use crate::store::snap::Snap;
 use crate::store::{Millis, StoreError};
 use serde_json::{Value, json};
 
-/// 還在清單上的，新記的在前。每則都能移除（B48）；〔開成工作〕還沒接，AI 也還沒猜要併進哪件（`guess` 一律 null）。
+/// 還在清單上的，新記的在前。每則都能移除（B48）；〔建立工作〕還沒接，AI 也還沒猜要併進哪件（`guess` 一律 null）。
 pub fn open(s: &Snap) -> Result<Vec<Value>, StoreError> {
     Ok(s.notes()?.iter().map(|n| {
         json!({

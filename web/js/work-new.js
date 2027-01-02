@@ -1,7 +1,7 @@
 // 新面板的〔新增工作〕（B92）那張表，與〔開指揮線〕（B91）的輸入框。指揮線在程式裡叫統籌工作。
 // 能選什麼照整包的 `new_job`；規則以後端（store/lane.rs）為準，這裡先擋的只有沒填、太長、沒選。
 // 表開著時不整張重建：只更新選項、錯誤與按鈕，打到一半的字與游標才不會不見。關掉再打開字還在，重新整理就沒了。
-// 〔還沒開成工作的事〕的〔開成工作〕也打開這張（openFromNote）：先填好那條的內容，送出時多帶 note，後端開好同一筆把那條記成開成這件。
+// 〔尚未建立工作的事項〕的〔建立工作〕也打開這張（openFromNote）：先填好那條的內容，送出時多帶 note，後端開好同一筆把那條記成開成這件。
 import { fill, h, icon } from './dom.js';
 import { draft, isPending, resultFor, setDraft } from './act.js';
 import { button, isEnter, rowState, tell, whyLine } from './rows.js';
@@ -24,7 +24,7 @@ const tooLong = (s, max) => (size(s) > max ? `最多 ${max} 個字，目前 ${si
 // stream：選了「不分專案（某條主線）」時那條；under：選的子專案掛的主線；note：從哪一條記下的事開的（{id, line}），一般開的是 null。
 export const emptyForm = () => ({ title: '', purpose: '', type: null, project: '', stream: null, parent: null, under: null, note: null });
 
-// 〔新增工作〕開得了嗎（有開得了的類型）：入口與〔開成工作〕都看這個。
+// 〔新增工作〕開得了嗎（有開得了的類型）：入口與〔建立工作〕都看這個。
 export const canNew = (snapshot) => typesOf(snapshot?.new_job ?? null).length > 0;
 
 // 從一條記下的事填好的表：要做什麼用看得懂的那句（沒有用全文第一行，超過 TITLE_MAX 截掉），為什麼用全文，專案照那條（不分專案留空給你選）。
@@ -125,7 +125,7 @@ export function renderNew(view, model, env) {
   if (open) paint();
 }
 
-// 〔開成工作〕：把表換成那條的內容再打開；表裡有別的沒送出的字就照原本的打開，說明那行問你換不換。
+// 〔建立工作〕：把表換成那條的內容再打開；表裡有別的沒送出的字就照原本的打開，說明那行問你換不換。
 export function openFromNote(n) {
   if (!now || !typesOf(now.choices).length) return;
   if (dirty(form, n)) asking = n;
@@ -246,22 +246,22 @@ function paint() {
   foot(view, env);
 }
 
-// 表頭下面那行：從哪一條記下的事開的、〔不連這條〕；或表裡有別的字時問換不換；或連的那條已經不在清單上。
+// 表頭下面那行：從哪一條記下的事開的、〔取消關聯〕；或表裡有別的字時問換不換；或連的那條已經不在清單上。
 function noteLine(view) {
   const notes = Array.isArray(view.snapshot?.notes) ? view.snapshot.notes : null;
   const busy = ['start', 'hold'].some((key) => isPending({ code: 'B92', scope: SCOPE, key }));
   // 表開著時那條被別處處理掉（AI 劃掉、另一個分頁開成別件）：不自己拿掉連結，不然接著送出就多開一件；
-  // 照樣連著讓後端決定（別件就整筆退回，剛才那一送其實開好了就回原本那件），這行寫明，要當一般工作送出由你按〔不連這條〕。送出中不算：這一送本來就會讓它離開清單。
+  // 照樣連著讓後端決定（別件就整筆退回，剛才那一送其實開好了就回原本那件），這行寫明，要當一般工作送出由你按〔取消關聯〕。送出中不算：這一送本來就會讓它離開清單。
   const missing = Boolean(form.note && notes && !busy && !notes.some((n) => n?.id === form.note.id));
   if (asking && notes && !notes.some((n) => n?.id === asking.id)) asking = null;
-  const unlink = () => act('不連這條', 'unlink', () => { form = { ...form, note: null }; paint(); });
+  const unlink = () => act('取消關聯', 'unlink', () => { form = { ...form, note: null }; paint(); });
   const act = (label, key, onClick) => h('button', { class: 'btn sm line', type: 'button', 'data-k': `new:note:${key}`, on: { click: onClick } }, label);
   const say = (text, ...acts) => [h('p', {}, text), acts.length ? h('div', { class: 'nw-note-acts' }, acts) : null];
-  const line = asking ? say(`表裡還有沒送出的字。要換成「${short(noteForm(form, asking).note.line)}」嗎？`,
-    act('換成這條', 'swap', () => { form = noteForm(form, asking); asking = null; bad = {}; open.keys = {}; refill(); paint(); }),
-    act('保留原本的', 'keep', () => { asking = null; paint(); }))
-    : missing ? say(`連的「${short(form.note.line)}」已經不在清單上了（被劃掉、開成別件，或剛才送出時其實已經開好了），送出可能會被退回；要當一般工作送出，按〔不連這條〕`, unlink())
-      : form.note ? say(`這張是從記下的事開的：「${short(form.note.line)}」，送出後它會從清單拿掉`, unlink()) : null;
+  const line = asking ? say(`表單中有尚未送出的內容。是否取代為「${short(noteForm(form, asking).note.line)}」？`,
+    act('取代', 'swap', () => { form = noteForm(form, asking); asking = null; bad = {}; open.keys = {}; refill(); paint(); }),
+    act('保留原內容', 'keep', () => { asking = null; paint(); }))
+    : missing ? say(`關聯的「${short(form.note.line)}」已不在清單上（已移除、已建立為其他工作，或先前送出時實際上已建立），送出可能遭退回；如要以一般工作送出，請按〔取消關聯〕`, unlink())
+      : form.note ? say(`此表單由記下的事項建立：「${short(form.note.line)}」，送出後該項目將從清單移除`, unlink()) : null;
   once('note', [asking?.id ?? null, form.note?.id ?? null, missing], () => fill(open.parts.note, line));
   open.parts.note.hidden = !line;
 }

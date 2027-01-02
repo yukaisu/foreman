@@ -514,7 +514,7 @@ fn a_question_already_fixed_elsewhere_goes_back_to_that_job() {
     let why = refused(repick_later(&w, id, q, "c", "a"));
     assert_eq!(
         why,
-        format!("{new} 還在照「全通路週榜」改，等它做完或放棄再改")
+        format!("{new} 仍在依「全通路週榜」修改，請待其完成或放棄後再變更")
     );
     assert_eq!(jobs(&w), count);
 
@@ -530,7 +530,7 @@ fn a_question_already_fixed_elsewhere_goes_back_to_that_job() {
     };
     assert_ne!(again, new);
     assert_eq!(opened(repick_later(&w, id, q, "b", "a")), again);
-    assert!(refused(repick_later(&w, id, q, "c", "a")).contains("還在照「全通路週榜」改"));
+    assert!(refused(repick_later(&w, id, q, "c", "a")).contains("仍在依「全通路週榜」修改"));
 
     // 都放棄了：原本那件又能另開。
     drop_job(&w, again);
@@ -549,7 +549,7 @@ fn after_the_new_job_is_done_another_option_opens_again() {
     assert!(matches!(status(&w, new), Status::Done));
     assert_eq!(
         refused(repick_later(&w, id, q, "b", "a")),
-        "已經照「全通路週榜」做完了"
+        "已依「全通路週榜」完成"
     );
     let third = opened(repick_later(&w, id, q, "c", "a"));
     assert_ne!(third, new);
@@ -627,7 +627,7 @@ fn refused_repicks_later_write_nothing() {
     );
     assert_eq!(
         refused(repick_later(&w, id, q, "b", "a")),
-        "它是步驟表改版的工作，改選不會另開"
+        "此為步驟表更新工作，變更選項不會另建工作"
     );
     w.exec("DELETE FROM upgrades WHERE job_id = ?1", [id]);
 
@@ -853,7 +853,7 @@ fn merged_into_another_while_wrapping_is_refused() {
     let count = jobs(&w);
     assert_eq!(
         refused(repick_later(&w, id, q, "b", "a")),
-        "這件已經併進別件了，要改請到那件改"
+        "此工作已併入其他工作，請至該工作修改"
     );
     assert_eq!(jobs(&w), count);
     same(&w);

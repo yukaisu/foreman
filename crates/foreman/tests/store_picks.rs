@@ -928,7 +928,7 @@ fn where_to_fixed_and_no_copy() {
         done: true,
         ..going.clone()
     };
-    let no = "統籌工作改選不會另開，要再做就另開一件";
+    let no = "統籌工作變更選項不會另建工作，如需繼續請另建工作";
     // 說明、狀態、去處、PR 已合併、另開過的那件、另開會被擋、該得到的。
     type Row<'a> = (
         &'a str,

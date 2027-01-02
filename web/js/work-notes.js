@@ -33,7 +33,7 @@ const quote = (v) => {
   return s.length > QUOTE_MAX ? `${s.slice(0, QUOTE_MAX).join('')}…` : s.join('');
 };
 
-// 〔帶我討論〕複製的那句，只在這裡組。g 是 noteGroupsOf 的一組；at 是整包的 discuss（{exe, db}），沒給就用 foreman 這個名字。
+// 〔引導討論〕複製的那句，只在這裡組。g 是 noteGroupsOf 的一組；at 是整包的 discuss（{exe, db}），沒給就用 foreman 這個名字。
 // 指令那邊的正本是 crates/foreman/src/cmd_note（`note discuss --project <名>`、`--no-project`、`--db`），
 // tests/cli_note.rs 照這裡的樣子真的跑一次；兩邊改一邊要跟著改另一邊。
 export function talkLine(g, at) {
@@ -145,7 +145,7 @@ function foldBox(key, open, head, acts, body, cls) {
   return { el: h('div', { class: `nt-g${cls ? ` ${cls}` : ''}` }, h('div', { class: 'nt-h' }, fold, acts), inner), inner, fold };
 }
 
-// 一組：組頭可收合、寫幾條、右邊〔帶我討論〕；攤開先列 FIRST 條，其餘收在「下面還有 N 條」。
+// 一組：組頭可收合、寫幾條、右邊〔引導討論〕；攤開先列 FIRST 條，其餘收在「下面還有 N 條」。
 function groupBox(g, ctx, view) {
   const key = g.project ?? NONE;
   const talk = talkOf(g, key, ctx);
@@ -160,8 +160,8 @@ function groupBox(g, ctx, view) {
   return box.el;
 }
 
-// 〔帶我討論〕：acts 放組頭右邊，raw 是複製不了時才出現的那句原文（那組會攤開，看得到它）。
-// B79 是收尾〔帶我討論〕那一顆：只複製、不送後端，所以不受連線、配對影響（always）。
+// 〔引導討論〕：acts 放組頭右邊，raw 是複製不了時才出現的那句原文（那組會攤開，看得到它）。
+// B79 是收尾〔引導討論〕那一顆：只複製、不送後端，所以不受連線、配對影響（always）。
 function talkOf(g, key, ctx) {
   const t = {};
   const ck = `note:${key}`;
@@ -169,7 +169,7 @@ function talkOf(g, key, ctx) {
     const ok = await copyAndShow(ck, talkLine(g, ctx.snapshot.discuss));
     if (!ok && t.box?.inner.hidden) t.box.fold.click();
   };
-  const btn = button(ctx, null, null, 'B79', '帶我討論', { cls: 'line', always: true, attrs: { 'data-k': `note:talk:${key}` }, onClick });
+  const btn = button(ctx, null, null, 'B79', '引導討論', { cls: 'line', always: true, attrs: { 'data-k': `note:talk:${key}` }, onClick });
   t.acts = h('div', { class: 'talk' }, h('span', { 'aria-live': 'polite', 'data-copied': ck }), btn);
   t.raw = h('code', { class: 'raw', 'data-copied': ck });
   return t;

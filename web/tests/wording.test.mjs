@@ -198,6 +198,7 @@ const KEPT = [
   ['lists.js', '還沒答 ', HOME],
   ['lists.js', '本週（還沒收工）', HOME],
   ['lists.js', '沒成功：瀏覽器不讓複製', HOME],
+  ['work-notes.js', '還沒開成工作的 ', PASTE],
 ];
 
 test('面板沒有漏改的口語', async () => {

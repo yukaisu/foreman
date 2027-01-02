@@ -282,7 +282,7 @@ impl Reader {
         Ok(rows(self.conn(), &sql, [id])?.pop())
     }
 
-        /// 三天內移除的（還取得回來的），最近移除的在前。
+    /// 三天內移除的（還取得回來的），最近移除的在前。
     pub fn notes_dropped(&self, now: Millis) -> Result<Vec<NoteRow>, StoreError> {
         let sql = format!(
             "{COLUMNS} WHERE n.state = 'dropped' AND n.closed_at >= ?1 ORDER BY n.closed_at DESC, n.id DESC"

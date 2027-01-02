@@ -318,7 +318,7 @@ fn sending_the_same_again_gives_back_the_first() {
     assert_ne!(w.open(new("fix")), second);
 }
 
-/// 從記下的事開的（〔開成工作〕）：開好同一筆把那條記成開成它、發整頁的通知；那條已經不在清單上整筆不寫、
+/// 從記下的事開的（〔建立工作〕）：開好同一筆把那條記成開成它、發整頁的通知；那條已經不在清單上整筆不寫、
 /// 不多開一件（同一條在兩個分頁各按一次）；10 分鐘內同樣內容重送回原本那件時，也記到那件，同一條重送照做了。
 #[test]
 fn opening_from_a_note_marks_it_and_a_gone_note_opens_nothing() {
@@ -353,7 +353,7 @@ fn opening_from_a_note_marks_it_and_a_gone_note_opens_nothing() {
         title: "別的標題".to_string(),
         ..new("fix")
     };
-    w.no_new_from(other, a, "這一條已經不在清單上了，沒有開");
+    w.no_new_from(other, a, "此項目已不在清單上，未建立工作");
     // 回應在路上斷掉、過了防連按的 5 秒再按：同一條、同樣內容回原本那件，照做了、不說「沒有開」。
     w.now.store(NOW + 11_000, Ordering::SeqCst);
     let resent = h.open_lane_job_from(new("fix"), Some(a)).unwrap();

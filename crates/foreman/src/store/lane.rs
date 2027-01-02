@@ -116,7 +116,7 @@ fn current(tx: &Connection, table: &str) -> Result<Option<(Snapshot, Frozen)>, S
 }
 
 /// 從網頁開一件。檢查與寫入同一筆交易，任何一項不過什麼都沒寫。
-/// `note` 是從哪一條記下的事開的（網頁〔開成工作〕），一般開的是 `None`。
+/// `note` 是從哪一條記下的事開的（網頁〔建立工作〕），一般開的是 `None`。
 pub(in crate::store) fn open_new(
     conn: &mut Connection,
     now: Millis,
@@ -206,7 +206,7 @@ fn note_opened(
     };
     match notes::open_in(tx, now, n, job, By::Web)? {
         notes::NoteDone::Done(_) => Ok(()),
-        notes::NoteDone::Refused(why) => no(format!("{why}，沒有開")),
+        notes::NoteDone::Refused(why) => no(format!("{why}，未建立工作")),
     }
 }
 

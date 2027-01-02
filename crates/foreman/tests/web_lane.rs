@@ -110,7 +110,7 @@ fn a_refused_new_job_says_why_and_writes_nothing() {
     assert_eq!(dump(&w.db), before);
 }
 
-/// 從記下的事開的（〔開成工作〕帶 `note`）：開好那條記成開成那件；那條已經不在清單上整句照回、什麼都沒寫；
+/// 從記下的事開的（〔建立工作〕帶 `note`）：開好那條記成開成那件；那條已經不在清單上整句照回、什麼都沒寫；
 /// `note` 不是編號不收。
 #[test]
 fn a_new_job_from_a_note_takes_it_off_the_list() {
@@ -132,7 +132,7 @@ fn a_new_job_from_a_note_takes_it_off_the_list() {
     input["title"] = json!("別的標題");
     let said = press_new(&w, input.clone());
     let want = json!({"format": 4, "ok": false, "error": "refused", "reason": "told",
-        "raw": "這一條已經不在清單上了，沒有開"});
+        "raw": "此項目已不在清單上，未建立工作"});
     assert_eq!(said, want);
     input["note"] = json!("3");
     assert_eq!(press_new(&w, input)["reason"], "failed");

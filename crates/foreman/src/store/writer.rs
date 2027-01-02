@@ -134,7 +134,7 @@ enum Request {
         SyncSender<Result<Option<DigestOpened>, StoreError>>,
     ),
     /// 新面板開一件工作、把一件升級成子專案（規則在 `lane.rs`）。
-    /// 新面板開一件；第二格是從哪一條記下的事開的（〔開成工作〕），一般開的是 `None`。
+    /// 新面板開一件；第二格是從哪一條記下的事開的（〔建立工作〕），一般開的是 `None`。
     LaneNew(
         Box<LaneNew>,
         Option<i64>,
