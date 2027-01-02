@@ -2285,7 +2285,6 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
-  // 原本首頁 12-30 還在用的六樣，新面板各找得到一次。額度用有帳號的 normal；系統提醒另外塞一則。
   // 子專案那排（normal 的 findmybook 登記了三個）：只在選了一個專案時出，按鈕上的未結束等於點下去的張數，疊加、再點拿掉；
   // 只看要你處理時不出、按回來是整個專案；整個算進 findmybook 的專案（這裡改一條指揮線的專案來演）底下那條指揮線〔只看底下〕
   // 之後專案還是 findmybook。手機寬度不寫「已完成」，1200 打開〔小事清單〕照樣寫。最後塞 12 個長名字量版面，截圖 work-subs-*.png。
@@ -2391,6 +2390,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
+  // 原本首頁 12-30 還在用的六樣，新面板各找得到一次。額度用有帳號的 normal；系統提醒另外塞一則。
   async function parity(b) {
     const r = { bad: [], consoleErrors: [], n: 0 };
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`原本首頁的六樣：${what}`); };

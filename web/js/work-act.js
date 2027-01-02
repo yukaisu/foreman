@@ -222,9 +222,11 @@ export function subPick(job, ctx, rs) {
   const entry = objects(ctx.snapshot?.subprojects).find((g) => g.project === home || objects(g.covers).some((c) => c.project === home));
   const names = objects(entry?.names).map((n) => n.name).filter((n) => typeof n === 'string');
   const auto = job.sub?.auto ? `自動（照標題：${job.sub.auto}）` : '自動（照標題分不到）';
-  const choices = [['auto', auto], ...names.map((n) => [`name:${n}`, n])];
   const key = `sub:${job.id}`;
   const now = job.sub?.picked ? `name:${job.sub.name}` : 'auto';
+  // 挑過的名字已經不在名單上（登記改了、算進去的專案換了）：照樣列出來當現在的值，選「自動」才按得下去、清得掉。
+  const gone = job.sub?.picked && !names.includes(job.sub.name) ? [[now, `${job.sub.name}（不在名單上了）`]] : [];
+  const choices = [['auto', auto], ...gone, ...names.map((n) => [`name:${n}`, n])];
   const picked = (v) => (v === 'auto' ? null : v.slice(5));
   const said = (i) => (i.sub === null ? '完成：改回照標題算' : `完成：改成「${i.sub}」`);
   const send = button(ctx, rs, job, 'B103', '改子專案', { input: () => (draft(key) && draft(key) !== now ? { sub: picked(draft(key)) } : null), draftKeys: [key], okText: (_r, i) => said(i) });

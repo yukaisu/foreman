@@ -395,6 +395,13 @@ test('改子專案：後端給了 B103 才畫；選項是自動加名單，選�
   assert.deepEqual(sent.map((b) => [b.button, b.action, b.input]), [['B103', 'sub_set', { sub: null }], ['B103', 'sub_set', { sub: '室內定位' }]]);
   j.sub = { project: 'findmybook', name: '找書本體', picked: false, auto: null };
   assert.equal(select().kids.filter(Boolean)[0].textContent, '自動（照標題分不到）');
+  // 挑過的名字已經不在名單上：照樣列成現在的值，選「自動」按得下去、清得掉。
+  j.sub = { project: 'findmybook', name: '舊分類', picked: true, auto: '找書本體' };
+  assert.deepEqual(select().kids.filter(Boolean).map((o) => o.textContent), ['自動（照標題：找書本體）', '舊分類（不在名單上了）', ...names]);
+  assert.equal(pick().disabled, true, '還是挑舊分類時按不動');
+  setDraft('sub:412', 'auto');
+  await press(pick());
+  assert.deepEqual(sent.at(-1).input, { sub: null });
 });
 
 test('開指揮線：接上的輸入框畫在更多的最後一格；沒接上不留空的更多', () => {

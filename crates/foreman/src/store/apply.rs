@@ -893,7 +893,7 @@ pub(super) fn move_job(
     Ok(applied)
 }
 
-/// 改標題、主線、類型。跟 `move_job` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易；狀態讀不回來的在 `commit` 回 `BadState`。
+/// 改標題、主線、類型、子專案。跟 `move_job` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易；狀態讀不回來的在 `commit` 回 `BadState`。
 pub(super) fn edit_job(
     conn: &mut Connection,
     now: Millis,
@@ -906,7 +906,7 @@ pub(super) fn edit_job(
 }
 
 /// 改成跟現在一樣的不收（白白加版本號會讓別人的畫面過期）。標題、主線不讀表、不看狀態：做完、放棄了的都改得了。
-/// `why`、`editor`（為什麼改、是不是編輯器裡的 AI 下的）只記進改主線那筆歷史。
+/// `why`、`editor`（為什麼改、是不是編輯器裡的 AI 下的）只記進改主線、改子專案那筆歷史；子專案的規則在 `plan_sub`。
 fn plan_edit(
     tx: &Transaction,
     row: &Loaded,

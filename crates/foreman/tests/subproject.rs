@@ -593,18 +593,20 @@ fn the_snapshot_carries_each_jobs_sub_and_matches_list() {
     ] {
         assert_eq!(has(id), want, "工作 {id} 的 B103");
     }
-    // 按下去：沒帶 `sub` 這一欄不當成改回、什麼都不寫；帶了名字照改，件數跟著變。
-    let version = readable(reader.job(rest).unwrap().unwrap()).row.version;
+    // 按下去：帶了名字照改，件數跟著變；之後沒帶 `sub` 這一欄不當成改回，挑過的留著、什麼都不寫。
     let body = |input: Json| {
+        let version = readable(reader.job(rest).unwrap().unwrap()).row.version;
         json!({"format": 4, "button": "B103", "action": "sub_set", "job": rest, "version": version,
                "check": null, "input": input})
     };
+    let (reply, _) = foreman::web::press::once(&db, &h, &body(json!({"sub": "admin"})), NOW);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(said(reader.sub_of(rest).unwrap()), "shop/admin:picked");
     let before = dump(&db);
     let (reply, _) = foreman::web::press::once(&db, &h, &body(json!({})), NOW);
     assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["reason"], "failed", "{reply}");
     assert_eq!(dump(&db), before, "沒帶 sub 卻寫了東西");
-    let (reply, _) = foreman::web::press::once(&db, &h, &body(json!({"sub": "admin"})), NOW);
-    assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(said(reader.sub_of(rest).unwrap()), "shop/admin:picked");
     let listed: BTreeMap<String, i64> = (reader.subprojects().unwrap().into_iter())
         .map(|r| (r.name, r.jobs))

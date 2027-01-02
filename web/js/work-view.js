@@ -3,7 +3,7 @@
 import { fill, h, icon } from './dom.js';
 import { toClipboard } from './wrap.js';
 import { autoArea, choices, priorityButton, renderAct, reopenRow } from './work-act.js';
-import { COLUMN_NAME as COLUMN, COLUMNS, effort, haltText, kidsLine, leadsShown, subsOf, subsShown, visible } from './work-data.js';
+import { COLUMN_NAME as COLUMN, COLUMNS, effort, groupList, haltText, kidsLine, leadsShown, subsShown, visible } from './work-data.js';
 
 const $ = (id) => document.getElementById(id);
 const TYPE = { feature: ['功能開發', 'feat'], fix: ['修正錯誤', 'fix'], topic: ['討論與選型', 'disc'], measure: ['量測', 'meas'], document: ['文件', 'docu'] };
@@ -124,19 +124,9 @@ function subsRow(model, env) {
   }));
 }
 
-// 分組清單的組：有子專案的專案照子專案分（沒分到的歸專案名那組，選了子專案時不畫），其他一個專案一組，照上面那排的順序。
+// 分組清單的組（怎麼分在 work-data.js 的 groupList），這裡補上每組的件數。
 function groupsOf(model, cards, env) {
-  const picked = env.pick.subs ?? new Set();
-  return model.projects.flatMap(({ name }) => {
-    const mine = cards.filter((c) => c.project === name);
-    const subs = subsOf(model, name);
-    if (!subs?.length) return [{ key: name, title: name, cards: mine }];
-    // 上面那排沒出（〔全部〕、只看要你處理、只看指揮線底下）時會跨專案，組名連專案一起寫，兩個專案都有「後台」才分得開。
-    const all = !subsShown(model, env.pick);
-    const parts = subs.filter((s) => !picked.size || picked.has(s.id)).map((s) => ({ key: s.id, title: all ? `${name}・${s.name}` : s.name, cards: mine.filter((c) => c.sub === s.id), sub: s }));
-    if (!picked.size) parts.push({ key: name, title: name, cards: mine.filter((c) => !c.sub) });
-    return parts;
-  }).map((g) => ({ ...g, meta: [`未結束 ${g.cards.length}`, g.sub ? done(g.sub) : null] }));
+  return groupList(model, cards, env.pick).map((g) => ({ ...g, meta: [`未結束 ${g.cards.length}`, g.sub ? done(g.sub) : null] }));
 }
 
 export function renderBoard(model, env) {

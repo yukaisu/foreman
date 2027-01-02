@@ -6,7 +6,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { classify, tabCount } from '../js/board.js';
 import { okHere } from '../js/dom.js';
 import { BLOCKED_LABEL, KIND_LABEL } from '../js/text.js';
-import { alertsOf, columnOf, detailOf, dueOf, effort, FIND_MAX, findOf, hits, judge, keepView, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, noticeCount, QUICK, quotaOf, savedView, statusOf, subsOf, subsShown, tidyPick, turnOf, unseen, viewDefault, visible, wrapCountOf } from '../js/work-data.js';
+import { alertsOf, columnOf, detailOf, dueOf, effort, FIND_MAX, findOf, groupList, hits, judge, keepView, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, noticeCount, QUICK, quotaOf, savedView, statusOf, subsOf, subsShown, tidyPick, turnOf, unseen, viewDefault, visible, wrapCountOf } from '../js/work-data.js';
 import { wrapOf } from '../js/wrap.js';
 
 const tz = 'Asia/Taipei';
@@ -269,6 +269,22 @@ test('子專案篩選：點幾個疊加幾個；沒選是整個專案；〔全�
   assert.deepEqual(ids({ project: null, subs: new Set(['shop/定位']) }), [1, 2, 5, 8]);
   assert.equal(subsShown(m, pick({ project: 'shop' })).length, 3);
   for (const p of [{ project: null }, { project: 'shop', turn: 'new' }, { project: 'shop', lead: 6 }]) assert.equal(subsShown(m, pick(p)), null, JSON.stringify(p));
+});
+
+test('分組清單：選了一個專案時組名只寫子專案；〔全部〕、只看要你處理、只看指揮線底下時連專案寫，兩個專案都有「後台」分得開', () => {
+  const snap = subsSnap();
+  snap.subprojects.push({ project: 'lib', covers: [], names: [{ name: '後台', scopes: ['admin'], rest: 1 }] });
+  snap.jobs.push(job({ id: 9, project: 'lib', sub: { project: 'lib', name: '後台', picked: false, auto: '後台' } }));
+  const m = modelOf(snap, { now, tz });
+  const titles = (p) => groupList(m, visible(m.cards, pick(p)), pick(p)).filter((g) => g.cards.length).map((g) => [g.title, g.cards.map((c) => c.id).sort()]);
+  assert.deepEqual(titles({ project: 'shop' }), [['後台', [1]], ['本體', [2, 5]]]);
+  assert.deepEqual(titles({ project: 'shop', subs: new Set(['shop/本體']) }), [['本體', [2, 5]]]);
+  // 只看要你處理、只看指揮線底下時篩出哪幾張另有測試，這裡拿全部的卡只看組名。
+  const names = (p) => groupList(m, m.cards, pick(p)).filter((g) => g.cards.length).map((g) => g.title);
+  for (const p of [{ project: null }, { project: 'shop', turn: 'new' }, { project: 'shop', lead: 6 }]) {
+    const got = names(p);
+    assert.ok(got.includes('shop・後台') && got.includes('lib・後台') && !got.includes('後台'), JSON.stringify([p, got]));
+  }
 });
 
 test('指揮線那排出哪幾條：全部、選了專案只列那個專案的、只看新的或看過的時只列那一種', () => {

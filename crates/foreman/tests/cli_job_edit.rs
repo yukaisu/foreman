@@ -8,7 +8,7 @@
 mod store_common;
 mod web_store;
 
-use foreman::store::{Act, Actor, Check, MainlineSet, SubRest, SubprojectSet, Words};
+use foreman::store::{Act, Actor, Check, MainlineSet, Move, SubRest, SubprojectSet, Words};
 use foreman_core::criteria::Report;
 use foreman_core::decide::Event;
 use serde_json::json;
@@ -714,19 +714,48 @@ fn the_sub_can_be_picked_and_put_back_and_a_wrong_name_lists_the_real_ones() {
     );
 }
 
-/// 根本不能挑子專案的（這裡是專案沒登記子專案）：只看時先講原因、結束碼 1，不印照抄就能下的那行，什麼都沒寫。
+/// 根本不能挑子專案的三種（專案沒登記子專案、指揮線、已結束）：只看時先講原因、結束碼 1，
+/// 不印照抄就能下的那行，什麼都沒寫。
 #[test]
 fn a_job_that_cannot_have_a_sub_says_why_before_the_line() {
+    let mut bare = World::empty("edit-sub-cannot-bare");
+    let plain = bare.open("a", "庫存", FLOW, false);
+    let bare = Site::new(bare);
+
     let mut w = World::empty("edit-sub-cannot");
-    let job = w.open("a", "庫存", FLOW, false);
+    w.h.set_subproject(SubprojectSet {
+        project: Words::new("foreman").unwrap(),
+        name: Words::new("後台").unwrap(),
+        scopes: Vec::new(),
+        projects: Vec::new(),
+        rest: Some(SubRest::Plain),
+    })
+    .unwrap();
+    // 指揮線的表：有開著的子工作格。
+    let lead_table = "title = \"統籌\"\nname = \"lead-demo\"\nformat = 12\n\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\n";
+    let lead = w.open("lead", "統籌", lead_table, true);
+    let gone = w.open("gone", "不要了的", FLOW, false);
+    w.mv(
+        gone,
+        Move::Drop {
+            reason: Words::new("不要了").unwrap(),
+        },
+    );
     let s = Site::new(w);
-    let id = job.to_string();
-    let before = dump(&s.db);
-    let (code, said) = s.run(&s.db, "editor", &[&id, "--sub", "後台"]);
-    assert_eq!(code, Some(1), "{said}");
-    assert!(said.contains("沒有登記子專案，沒得挑"), "{said}");
-    assert!(!said.contains("--seen"), "不該印照抄就能下的那行：{said}");
-    assert_eq!(dump(&s.db), before);
+
+    for (site, job, why) in [
+        (&bare, plain, "沒有登記子專案，沒得挑"),
+        (&s, lead, "是指揮線，指揮線不分子專案"),
+        (&s, gone, "已經結束了，結束的不改子專案"),
+    ] {
+        let id = job.to_string();
+        let before = dump(&site.db);
+        let (code, said) = site.run(&site.db, "editor", &[&id, "--sub", "後台"]);
+        assert_eq!(code, Some(1), "{why}：{said}");
+        assert!(said.contains(why), "{why}：{said}");
+        assert!(!said.contains("--seen"), "不該印照抄就能下的那行：{said}");
+        assert_eq!(dump(&site.db), before, "{why}");
+    }
 }
 
 fn said_of(s: &Site, id: &str) -> String {

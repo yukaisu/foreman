@@ -344,7 +344,7 @@
       },
       {
         "id": 434, "code": null, "version": 21, "changed_at": 1796716800000,
-        "title": "後台店內配置頁改版", "project": "findmybook", "sub": {"project": "findmybook", "name": "後台", "picked": false, "auto": "後台"}, "stream": "找書", "moved_from": null,
+        "title": "後台店內配置頁改版", "project": "findmybook", "sub": {"project": "findmybook", "name": "後台", "picked": true, "auto": "找書本體"}, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796608800000, "state": "waiting",
         "you": null,
