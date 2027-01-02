@@ -459,6 +459,53 @@ pub enum Event {
         to: usize,
         note: String,
     },
+    /// 開著〔做到好〕、停在合併的工作，程式照 `why` 自己退回（只收程式送的，`foreman` 的 `store/grant.rs` 在判斷的同一筆交易送，
+    /// 一般入口送的拒絕）。停在合併關卡：退到那一關的 `reject_to`；正在合時改完成條件、合併那格停成沒做完：退到那格的 `on_fail.back_to`。
+    /// 跟你按的退回不同：退回次數（含衝突的）不歸零、原因不算你說的、歷史記 `AutoReturned` 不記 `Rejected`。
+    /// `head` 是退回時 PR 那一版，`said` 是補的話那種還沒讀到的最後一句的編號（其他種是 `None`），只照抄進歷史，防繞圈用。
+    AutoReturn {
+        run: u64,
+        why: AutoWhy,
+        head: String,
+        said: Option<i64>,
+    },
+}
+
+/// 程式自己退回（`Event::AutoReturn`）的原因，序列化名跟〔做到好〕停下原因的代號一樣（`foreman` 的 `ThroughStop::code`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoWhy {
+    /// 你在〔對話〕說的話還沒有 AI 讀到。
+    WordsWaiting,
+    /// 審完之後完成條件改了。
+    CriteriaChanged,
+    /// 最後一次改完之後沒有再審過。
+    NotReviewed,
+}
+
+impl AutoWhy {
+    /// 交給退回到的那一格的原因（不算你說的）。
+    pub fn reason(self) -> &'static str {
+        match self {
+            AutoWhy::WordsWaiting => {
+                "使用者在〔對話〕補了話，還沒有 AI 照做：照那幾句改，不用改的就不動程式"
+            }
+            AutoWhy::CriteriaChanged => {
+                "審完之後完成條件改了：照新的完成條件再看一次程式，缺的補上"
+            }
+            AutoWhy::NotReviewed => "最後一次改完之後還沒有另一個 AI 審過：照原路走完檢查與審查",
+        }
+    }
+}
+
+/// 程式自己退回時停在哪（`Note::AutoReturned` 的 `from`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoFrom {
+    /// 停在合併關卡。
+    Gate,
+    /// 正在合的時候改了完成條件，合併那格停成沒做完。
+    Running,
 }
 
 /// 接下來要做的事。動手的一方自己從表讀提示詞、時限，這裡不抄。
@@ -841,6 +888,24 @@ pub enum Note {
         main: String,
         places: Vec<ResolvedIn>,
     },
+    /// 第 `step` 格合併關卡照你先前按過〔合併〕（或勾過〔檢查過了就自己合〕）由程式過了：你 `agreed_at`（毫秒）同意的是 `from` 那一版，
+    /// 之後 AI 改過、另一個 AI 審過、沒說要先給你看；同一次寫入後面接 `Approved`。資料檔那層記的，`decide` 不發。
+    AgreedReviewed {
+        step: usize,
+        from: String,
+        agreed_at: i64,
+    },
+    /// 開著〔做到好〕停在合併（`from`），程式照 `why` 自己從第 `step` 格退回第 `to` 格（`Event::AutoReturn`）；
+    /// `head` 是當時 PR 那一版，`said` 是補的話那種的最後一句編號（其他種沒有、不寫出來）。
+    AutoReturned {
+        step: usize,
+        to: usize,
+        why: AutoWhy,
+        head: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<i64>,
+        from: AutoFrom,
+    },
     /// 第 `step` 格收尾關卡因為剩下的事都處理完，由程式過了；同一次寫入後面接 `Approved`。資料檔那層記的，`decide` 不發。
     WrapUpPassed {
         step: usize,
@@ -1079,7 +1144,8 @@ impl Event {
             | Event::Stalled { run, .. }
             | Event::Asked { run, .. }
             | Event::WakeDone { run, .. }
-            | Event::Answered { run } => Some(*run),
+            | Event::Answered { run }
+            | Event::AutoReturn { run, .. } => Some(*run),
             Event::Start
             | Event::Next
             | Event::Cancel
@@ -1541,6 +1607,28 @@ impl<'a> Walk<'a> {
                 }
                 self.reject(step, note)?
             }
+            (
+                S::WaitingYou {
+                    step,
+                    why: Why::Gate,
+                    ..
+                },
+                Event::AutoReturn {
+                    why, head, said, ..
+                },
+            ) if self.gate_ask(step) == Some(crate::table::MERGE) => {
+                self.auto_return(step, AutoFrom::Gate, *why, head, *said)?;
+            }
+            (
+                S::WaitingYou {
+                    step,
+                    why: Why::Broken { .. },
+                    ..
+                },
+                Event::AutoReturn {
+                    why, head, said, ..
+                },
+            ) => self.auto_return(step, AutoFrom::Running, *why, head, *said)?,
             (
                 S::WaitingYou {
                     step,
@@ -2428,6 +2516,48 @@ impl<'a> Walk<'a> {
                 self.job.status = Status::Cancelled;
             }
         }
+        Ok(())
+    }
+
+    /// 程式自己退回（`Event::AutoReturn`）：停在合併關卡退到 `reject_to`，合併那格沒做完退到 `on_fail.back_to`（只收合併那格）。
+    /// 退回次數（含衝突的）不動：「重審幾次不過就停」照樣算得到；原因交給退回到的那一格、不算你說的。
+    fn auto_return(
+        &mut self,
+        s: usize,
+        from: AutoFrom,
+        why: AutoWhy,
+        head: &str,
+        said: Option<i64>,
+    ) -> Result<(), Refusal> {
+        let to = match (from, &self.step(s)?.body) {
+            (
+                AutoFrom::Gate,
+                Body::Gate {
+                    reject_to: Some(name),
+                    ..
+                },
+            ) => self.index(name)?,
+            (
+                AutoFrom::Running,
+                Body::Program {
+                    action,
+                    on_fail: Some(b),
+                    ..
+                },
+            ) if action == crate::table::MERGE => self.index(&b.back_to)?,
+            _ => return Err(Refusal::NotNow),
+        };
+        self.job.lost.remove(&s);
+        self.give_feedback(s, why.reason().to_string(), false);
+        self.notes.push(Note::AutoReturned {
+            step: s,
+            to,
+            why,
+            head: head.to_string(),
+            said,
+            from,
+        });
+        self.job.status = Status::Ready { step: to };
         Ok(())
     }
 

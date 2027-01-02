@@ -109,6 +109,8 @@ pub enum ReturnedBy {
     Retry,
     /// 程式照表退的：哪一格（步驟表裡給人看的名字）。
     Step(String),
+    /// 開著〔做到好〕停在合併，程式自己退回（`Note::AutoReturned`）：不算你退的。
+    Program,
 }
 
 /// 面板要放的那份審查。
@@ -194,6 +196,7 @@ impl Reader {
                     (ReturnedBy::Step(name.to_string()), *to)
                 }
                 Note::Rejected { to: Some(to), .. } => (ReturnedBy::You, *to),
+                Note::AutoReturned { to, .. } => (ReturnedBy::Program, *to),
                 // 重做原格的不算退回：那格自己沒做完。
                 Note::Retried { step, to } if to != step => (ReturnedBy::Retry, *to),
                 // 程式照查原因的 AI 退回：算在停下那格名下，跟照表退回同一種，網頁不用多認一種。

@@ -377,6 +377,8 @@ pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Appli
             Event::HandBack { .. } => Err(StoreError::Refused(Refusal::NotNow)),
             // 改選同理，只由改選那筆交易自己送（`repick`）：不然不經過「能不能改」就能把工作退回去。
             Event::Redo { .. } => Err(StoreError::Refused(Refusal::NotNow)),
+            // 程式自己退回同理，只由判斷它的那筆交易自己送（`grant.rs` 的 `return_by_through`）：不然不經過那幾條條件就能退。
+            Event::AutoReturn { .. } => Err(StoreError::Refused(Refusal::NotNow)),
             // 問了題要帶題目、件數對得上：沒題目的話那一格停著等、卻沒有題可答，永遠卡住。
             Event::Asked { count, .. } if !asks_match(act, count) => {
                 Err(StoreError::Refused(Refusal::NotNow))
@@ -1413,6 +1415,7 @@ fn closing_own(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close
         | Event::Retry { .. }
         | Event::Recover { .. }
         | Event::SendBack { .. }
+        | Event::AutoReturn { .. }
         | Event::SkipAfterMerge { .. }
         | Event::GiveFact { .. }
         | Event::AfterCancelled { .. }

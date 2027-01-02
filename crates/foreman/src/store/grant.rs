@@ -18,6 +18,9 @@
 //!   合併那格照舊用 `approved_heads` 再擋一次。
 //! - 例外：解衝突。同意過（按過〔合併〕、或勾過〔檢查過了就自己合〕）之後只因為跟主分支衝突而換了一版，審過、檢查過就照先前的同意過
 //!   （`conflict_agreed`）：從同意的那一版起只多了主分支的內容與解衝突的那幾處，而且同意之後你沒再按過、說過什麼（`agreed`）。
+//!   比不上解衝突的，AI 又改過、另一個 AI 審過、沒有別人推的提交也照過（`reviewed_agreed`）。
+//! - 開著〔做到好〕停在合併、原因只剩沒再審、改了完成條件、補的話沒讀到：程式自己退回寫程式那格（`return_by_through`），
+//!   同一版同一原因只退一次、每件最多 `MOST_AUTO` 次（`auto_blocked`）。
 //!   過了之後、還沒合掉時也看同一支：暫停再開始時由 `Reader::approved_heads` 擋；改完成條件、取消勾，正在跑的合併當場停下。
 //! - 〔子線計畫審過就直接做〕勾在統籌工作上，底下的停在核准計畫時才看（`lead_plan`）：只看計畫審過沒有，不管勾的時間；
 //!   審計畫的 AI 沒被問過「要不要先給使用者看」、或審過之後又換過步驟表、有人用指令改過完成條件草稿的，不代過：審的人看的不是現在這份。
@@ -61,7 +64,9 @@ use crate::store::{
     Resolved, StoreError, WhichPlan, WillStop, chat, grant_head_current, read::listed_child,
     snap::Side,
 };
-use foreman_core::decide::{Event, Job, Note, Recover, Refusal, Status, Why, replaces_locked};
+use foreman_core::decide::{
+    AutoFrom, AutoWhy, Event, Job, Note, Recover, Refusal, Status, Why, replaces_locked,
+};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, merge_ahead};
 use foreman_core::place::Place;
 use foreman_core::said::{LOOK_FIRST, LOOSENED, look_no, look_tail};
@@ -394,7 +399,7 @@ fn halt_merge(
 
 /// 剛改了完成條件：做到好、或先前的同意（`conflict_agreed`）已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，
 /// 沒有人看過這一版按〔合併〕。收回那一版的同意（〔檢查過了就自己合〕也一起，理由同十三種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
-/// 做到好還開著，它的時間不動：畫面寫的「幾點起」是他按下去那時。
+/// 做到好還開著，它的時間不動：畫面寫的「幾點起」是他按下去那時。做到好自己過的，停下之後同一筆自動退回等檢查（不停在「看過再按」）。
 pub(super) fn criteria_changed(
     tx: &Transaction,
     now: Millis,
@@ -421,10 +426,37 @@ pub(super) fn criteria_changed(
     )?;
     let row = load(tx, job)?;
     let why = "審過之後你改了完成條件，看過再按";
-    match halt_merge(tx, &row, &parse_state(&row)?, why)? {
-        Some(halted) => checked(tx, now, job, Actor::Program, &row, Ok(halted)).map(Some),
-        None => Ok(None),
+    let Some(halted) = halt_merge(tx, &row, &parse_state(&row)?, why)? else {
+        return Ok(None);
+    };
+    let applied = checked(tx, now, job, Actor::Program, &row, Ok(halted))?;
+    if !by_itself {
+        return Ok(Some(applied));
     }
+    // 〔做到好〕自己過的：不停在「看過再按」，退回等檢查（合併那格的 `on_fail.back_to`）。合併可能已經在 GitHub 上完成，
+    // 等檢查那格會先發現已合、走已合的收尾；沒合的話綠了回到合併關卡，由 `return_by_through` 照「改了完成條件」再退回寫程式那格。
+    let row = load(tx, job)?;
+    let (Status::WaitingYou { run, .. }, Some(head)) =
+        (parse_state(&row)?.status, pr_head(tx, job)?)
+    else {
+        return Ok(Some(applied));
+    };
+    let event = Event::AutoReturn {
+        run,
+        why: AutoWhy::CriteriaChanged,
+        head,
+        said: None,
+    };
+    match walk(tx, &row, &event) {
+        Ok(w) => checked(tx, now, job, Actor::Program, &row, Ok(change_of(&row, w))).map(Some),
+        Err(e) => soft(e).map(|_: Option<()>| Some(applied)),
+    }
+}
+
+/// PR 現在那一版；沒有 PR 是 `None`。
+fn pr_head(conn: &Connection, job: JobId) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT head FROM prs WHERE job_id = ?1";
+    Ok(conn.query_row(sql, [job], |r| r.get(0)).optional()?)
 }
 
 /// 還沒談定的事動了（寫進還在談，或改了現在、曾經是還在談的那一條）：先前答應的合併全部收回，正在合的當場停下，`why` 是原因。
@@ -554,7 +586,8 @@ pub(super) fn take_back(
 }
 
 /// 這件停在授權管的關卡、照勾過得了：同一筆交易再寫一次核准（記成程式照授權過），連走到要等外面。
-/// 回寫完的樣子；沒過回 `None`（什麼都沒寫）。做到好開著時過完又停進關卡就再判，最多判表的格數那麼多次。
+/// 回寫完的樣子；沒過回 `None`（什麼都沒寫）。做到好開著時過完又停進關卡就再判，最多判表的格數那麼多次；
+/// 停在合併關卡過不了的，再看程式要不要自己退回（`return_by_through`）。
 pub(in crate::store) fn pass_by_grant(
     tx: &Transaction,
     now: Millis,
@@ -567,6 +600,9 @@ pub(in crate::store) fn pass_by_grant(
         if passed >= most {
             break;
         }
+    }
+    if let Some(returned) = return_by_through(tx, now, job)? {
+        last = Some(returned);
     }
     Ok(last)
 }
@@ -660,11 +696,16 @@ pub(super) fn pass_one(
         Ok(w) => {
             let mut c = change_of(&row, w);
             let by = match &resolved {
-                Some(r) => Note::AgreedPassed {
+                Some(Agreed::Resolved(r)) => Note::AgreedPassed {
                     step,
                     from: r.from.clone(),
                     main: r.main.clone(),
                     places: r.places.clone(),
+                },
+                Some(Agreed::Reviewed { from, at }) => Note::AgreedReviewed {
+                    step,
+                    from: from.clone(),
+                    agreed_at: *at,
                 },
                 None => Note::GrantPassed {
                     step,
@@ -746,14 +787,23 @@ pub(in crate::store) fn agreed(
         .optional()?)
 }
 
-/// 停在合併那關的這一版，先前的同意蓋得到它：那次同意還算數、從那一版起只多了主分支的內容與解衝突的那幾處
-/// （`prs.resolved`，`github/since_agreed.rs` 算的），而且做到好的十三種停下一種都沒中。蓋不到回 `None`，照停著等你按。
+/// 先前的同意是怎麼蓋到停在合併關卡的這一版的（`conflict_agreed`），`pass_one` 照它記哪一種歷史。
+enum Agreed {
+    /// 從同意的那一版起只多了主分支的內容與解衝突的那幾處（`Note::AgreedPassed`）。
+    Resolved(Resolved),
+    /// 同意之後 AI 又改過、另一個 AI 審過（`Note::AgreedReviewed`）：`from` 是同意的那一版，`at` 是同意的時間。
+    Reviewed { from: String, at: Millis },
+}
+
+/// 停在合併那關的這一版，先前的同意蓋得到它：那次同意還算數，而且做到好的十三種停下一種都沒中，再加下面其中一種。蓋不到回 `None`，照停著等你按。
+/// - 從那一版起只多了主分支的內容與解衝突的那幾處（`prs.resolved`，`github/since_agreed.rs` 算的）。
+/// - 比不上的，AI 又改過、另一個 AI 審過（`reviewed_agreed`）。
 fn conflict_agreed(
     tx: &Transaction,
     job: JobId,
     table: &Table,
     state: &Job,
-) -> Result<Option<Resolved>, StoreError> {
+) -> Result<Option<Agreed>, StoreError> {
     let Some(agreed) = agreed(tx, job, false)? else {
         return Ok(None);
     };
@@ -767,9 +817,44 @@ fn conflict_agreed(
         .and_then(|text| serde_json::from_str::<Resolved>(&text).ok())
         .filter(|r| r.from == agreed && r.at == head);
     Ok(match resolved {
-        Some(r) if through_may_merge(tx, job, table, state)? => Some(r),
-        _ => None,
+        Some(r) if through_may_merge(tx, job, table, state)? => Some(Agreed::Resolved(r)),
+        Some(_) => None,
+        None => reviewed_agreed(tx, job, &agreed, &head, table, state)?,
     })
+}
+
+/// 你同意過合併（按過〔合併〕，或只勾〔檢查過了就自己合〕：使用者 01-01 選兩種都算）之後 AI 又改了程式，停在合併的這一版照那次同意過：
+/// 同意還算數（`agreed`：之後你沒再按過、說過什麼）、PR 現在不是同意的那一版、PR 裡沒有任何別人推的提交（有就照舊等你按），
+/// 而且十三種停下一種都沒中（`through_may_merge`）。沒開〔做到好〕時 `by_lists` 一定是真：改到指定的檔、檢查腳本照停，
+/// 審的 AI 只收剛好「不用」（「不用：動到…」也停）。
+fn reviewed_agreed(
+    tx: &Transaction,
+    job: JobId,
+    agreed: &str,
+    head: &str,
+    table: &Table,
+    state: &Job,
+) -> Result<Option<Agreed>, StoreError> {
+    if agreed == head {
+        return Ok(None);
+    }
+    let sql = "SELECT p.others, h.at FROM prs p JOIN history h ON h.job_id = p.job_id AND h.seq = p.agreed_seq \
+         WHERE p.job_id = ?1";
+    let row: Option<(String, Millis)> = tx
+        .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((others, at)) = row else {
+        return Ok(None);
+    };
+    // 讀不懂當成有別人推的。
+    let none = serde_json::from_str::<Vec<OtherCommit>>(&others).is_ok_and(|l| l.is_empty());
+    if !none || !through_may_merge(tx, job, table, state)? {
+        return Ok(None);
+    }
+    Ok(Some(Agreed::Reviewed {
+        from: agreed.to_string(),
+        at,
+    }))
 }
 
 /// 這件照先前的同意自己過了合併那關、之後你沒再同意過、還沒合掉。
@@ -1042,10 +1127,10 @@ pub enum ThroughStop {
     StillTalking(String),
     /// PR 上的不是控制程式自己最後做出來的那一版（分支被倒回更早推的），或還沒確認過。
     NotLatest,
-    /// 最後一次改完之後沒有再審過。
-    NotReviewed,
-    /// 審完之後「怎樣算做完」又改了。
-    CriteriaChanged,
+    /// 最後一次改完之後沒有再審過。開著〔做到好〕時程式會自己退回（`return_by_through`），還停著是因為 `AutoBlocked`。
+    NotReviewed(Option<AutoBlocked>),
+    /// 審完之後「怎樣算做完」又改了。自己退回同 `NotReviewed`。
+    CriteriaChanged(Option<AutoBlocked>),
     /// 舊的步驟表，判不了有沒有改到檢查設定。
     OldTable,
     /// 改到自動檢查的設定或登記的檢查腳本；是哪個檔，只知道有改到時是空的。
@@ -1060,8 +1145,8 @@ pub enum ThroughStop {
     OnlyYou,
     /// 剛談定，程式可能還沒照著改（`sorted::just_settled`）：一行一件。
     JustSettled(String),
-    /// 使用者在〔對話〕說的話還沒有 AI 讀到（審查的格子不收，見 `foreman_core::said::reviews`）。
-    WordsWaiting,
+    /// 使用者在〔對話〕說的話還沒有 AI 讀到（審查的格子不收，見 `foreman_core::said::reviews`）。自己退回同 `NotReviewed`。
+    WordsWaiting(Option<AutoBlocked>),
     /// AI 讀過、卻沒有人分過談定了沒的話（`sorted::unsorted_read`）。
     Unsorted,
 }
@@ -1072,8 +1157,8 @@ impl ThroughStop {
         match self {
             ThroughStop::StillTalking(gists) => ("still_talking", Some(gists)),
             ThroughStop::NotLatest => ("not_latest", None),
-            ThroughStop::NotReviewed => ("not_reviewed", None),
-            ThroughStop::CriteriaChanged => ("criteria_changed", None),
+            ThroughStop::NotReviewed(_) => ("not_reviewed", None),
+            ThroughStop::CriteriaChanged(_) => ("criteria_changed", None),
             ThroughStop::OldTable => ("old_table", None),
             ThroughStop::Guarded(file) => ("guarded", Some(file)),
             ThroughStop::LookFirst(said) => ("look_first", Some(said)),
@@ -1081,11 +1166,56 @@ impl ThroughStop {
             ThroughStop::Others => ("others", None),
             ThroughStop::OnlyYou => ("only_you", None),
             ThroughStop::JustSettled(gists) => ("just_settled", Some(gists)),
-            ThroughStop::WordsWaiting => ("words_waiting", None),
+            ThroughStop::WordsWaiting(_) => ("words_waiting", None),
             ThroughStop::Unsorted => ("unsorted", None),
         }
     }
+
+    /// 程式會自己退回的那三種，卻沒有退、停在這裡的原因（格式說明「`through`」的 `blocked`）；其他種與沒擋的是 `None`。
+    pub fn blocked(&self) -> Option<AutoBlocked> {
+        match self {
+            ThroughStop::NotReviewed(b)
+            | ThroughStop::CriteriaChanged(b)
+            | ThroughStop::WordsWaiting(b) => *b,
+            _ => None,
+        }
+    }
+
+    /// 程式會自己退回的那三種是哪一種、擋下了沒；其他種是 `None`。
+    fn auto(&self) -> Option<(AutoWhy, Option<AutoBlocked>)> {
+        match self {
+            ThroughStop::NotReviewed(b) => Some((AutoWhy::NotReviewed, *b)),
+            ThroughStop::CriteriaChanged(b) => Some((AutoWhy::CriteriaChanged, *b)),
+            ThroughStop::WordsWaiting(b) => Some((AutoWhy::WordsWaiting, *b)),
+            _ => None,
+        }
+    }
 }
+
+/// 開著〔做到好〕停在合併、本來程式會自己退回，卻照舊停下的原因（防繞圈，`auto_blocked`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoBlocked {
+    /// 同一版（補的話那種：同一句話）為同一個原因已經從合併關卡自動退回過一次。
+    SameRound,
+    /// 這件已經從合併關卡自動退回 `MOST_AUTO` 次。
+    TooMany,
+}
+
+impl AutoBlocked {
+    /// 給畫面的代號（格式說明「`through`」的 `blocked`）。
+    pub fn code(self) -> &'static str {
+        match self {
+            AutoBlocked::SameRound => "same_round",
+            AutoBlocked::TooMany => "too_many",
+        }
+    }
+}
+
+/// 每件最多從合併關卡自動退回幾次；到了第 `MOST_AUTO + 1` 次停下等你，免得 AI 每次改出新版本、一直繞。
+/// 為什麼是 3：三種原因各退一次就夠走完（補一句話、照新條件補、重審各一輪）；再多多半是 AI 一直改不到位，繞下去只燒額度。
+/// 什麼時候放寬：工作紀錄裡常見退滿 3 次後你按〔退回去修〕、第 4 輪就過，才調大。
+/// 改這個數要一起改寫死「3 次」的地方：README「程式自己退回的三種」那段、`web/format/README.md` 的 `too_many`、`web/js/text.js` 的 `THROUGH_BLOCKED.too_many`。
+pub const MOST_AUTO: usize = 3;
 
 /// PR 可合、十三種停下一種都沒中。
 fn through_may_merge(
@@ -1195,11 +1325,33 @@ pub(in crate::store) fn code_reviewed(
 /// 做到好照樣停下的十三種，依序看，第一個中的就是原因；認不出來、沒交、讀不懂都算中。
 /// PR 不是可合（還在檢查、被合掉、被關掉）時不回原因，但也不會過（`through_may_merge`）。
 /// 畫面寫「停在合併是因為什麼」讀的也是這一支。拿掉還在談、剛談定這兩種，`tests/store_still_talking.rs` 會紅；沒有人分過的是 `tests/store_unsorted.rs`；其他十種是 `tests/store_through.rs`。
+/// 開著〔做到好〕、第一個中的是程式會自己退回的三種之一，而後面還有別的原因時，回那個別的原因：
+/// 真正擋住自動退回、要你處理的是它，只寫「沒再審」你會以為等一下就自己好。
 pub fn through_stop(
     conn: &Connection,
     job: JobId,
     table: &Table,
     state: &Job,
+) -> Result<Option<ThroughStop>, StoreError> {
+    let first = stop_as(conn, job, table, state, false)?;
+    if first.as_ref().is_some_and(|s| s.auto().is_some())
+        && through_on(conn, job)?
+        && let Some(other) = stop_as(conn, job, table, state, true)?
+    {
+        return Ok(Some(other));
+    }
+    Ok(first)
+}
+
+/// `through_stop` 的本體。`auto` 是真時，程式會自己退回的三種（沒再審、改了完成條件、補的話沒讀到）跳過不回，
+/// 其他照原順序：`return_by_through` 問它「除了那三種還有沒有別的原因要停」。
+/// 那三種在 `auto` 是假時帶 `auto_blocked`：開著〔做到好〕才算（沒開的不會自己退回，不帶）。
+fn stop_as(
+    conn: &Connection,
+    job: JobId,
+    table: &Table,
+    state: &Job,
+    auto: bool,
 ) -> Result<Option<ThroughStop>, StoreError> {
     let Some((others, latest)) = mergeable(conn, job)? else {
         return Ok(None);
@@ -1219,16 +1371,26 @@ pub fn through_stop(
     if clean && !latest {
         return Ok(Some(ThroughStop::NotLatest));
     }
+    let blocked = |why: AutoWhy| -> Result<Option<AutoBlocked>, StoreError> {
+        Ok(match through_on(conn, job)? {
+            true => auto_blocked(conn, job, why)?,
+            false => None,
+        })
+    };
     let CodeReview { reviews, fresh, .. } = code_reviewed(conn, job, table)?;
-    if !fresh {
-        return Ok(Some(ThroughStop::NotReviewed));
+    if !fresh && !auto {
+        return Ok(Some(ThroughStop::NotReviewed(blocked(
+            AutoWhy::NotReviewed,
+        )?)));
     }
     // 沒逐條判過的表不比。
     let locked = state.criteria.locked.as_ref().map(|l| i64::from(l.version));
-    if let Some((_, judged)) = last_note(conn, job, "judged", &reviews)?
+    if !auto
+        && let Some((_, judged)) = last_note(conn, job, "judged", &reviews)?
         && judged != locked
     {
-        return Ok(Some(ThroughStop::CriteriaChanged));
+        let b = blocked(AutoWhy::CriteriaChanged)?;
+        return Ok(Some(ThroughStop::CriteriaChanged(b)));
     }
     // 用新題目審過的，改到哪個檔不停，放鬆了才停（審的人答的那句，`look_first`）；其他照舊看兩份清單。
     let by_lists = !through_on(conn, job)? || !asked_loosened(conn, job)?;
@@ -1257,8 +1419,9 @@ pub fn through_stop(
         return Ok(Some(ThroughStop::JustSettled(gists(&settled))));
     }
     // 排最後：排前面的話，一句「謝謝」會蓋掉審的人說的「先給你看」。
-    if !chat::unsent(conn, job)?.is_empty() {
-        return Ok(Some(ThroughStop::WordsWaiting));
+    if !auto && !chat::unsent(conn, job)?.is_empty() {
+        let b = blocked(AutoWhy::WordsWaiting)?;
+        return Ok(Some(ThroughStop::WordsWaiting(b)));
     }
     let unsorted = !unsorted_read(conn, job)?.is_empty();
     Ok(unsorted.then_some(ThroughStop::Unsorted))
@@ -1288,6 +1451,124 @@ pub(in crate::store) fn asked_loosened(conn: &Connection, job: JobId) -> Result<
         |r| r.get(0),
     )?;
     Ok(reviewed.is_some_and(|r| switched.is_none_or(|s| s < r)))
+}
+
+/// 程式照 `why` 自己退回，這次該不該擋下（防繞圈）：只算從合併關卡退出去的（`from = gate`）；正在合時改完成條件退到等檢查那一筆不算，
+/// 不然回到合併關卡時會被它擋下、不再退回寫程式那格。`return_by_through` 與畫面（`through_stop` 帶的）都問這一支。
+/// - 同一版為同一個原因退過一次：`SameRound`。補的話那種改比最後一句的編號（`Note::AutoReturned` 的 `said`）：中間又說了新的一句算新的一次。
+/// - 已經退過 `MOST_AUTO` 次：`TooMany`。
+pub(in crate::store) fn auto_blocked(
+    conn: &Connection,
+    job: JobId,
+    why: AutoWhy,
+) -> Result<Option<AutoBlocked>, StoreError> {
+    let (head, said) = auto_key(conn, job, why)?;
+    let mut stmt = conn.prepare(
+        "SELECT note FROM history WHERE job_id = ?1 AND kind = 'auto_returned' ORDER BY seq",
+    )?;
+    let notes = stmt
+        .query_map([job], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut times = 0;
+    for text in notes {
+        // 讀不懂的也算退過一次：寧可多停。
+        let Ok(Note::AutoReturned {
+            why: was,
+            head: h,
+            said: s,
+            from,
+            ..
+        }) = serde_json::from_str::<Note>(&text)
+        else {
+            times += 1;
+            continue;
+        };
+        if from != AutoFrom::Gate {
+            continue;
+        }
+        times += 1;
+        let same = match why {
+            AutoWhy::WordsWaiting => s == said,
+            AutoWhy::CriteriaChanged | AutoWhy::NotReviewed => Some(h) == head,
+        };
+        if was == why && same {
+            return Ok(Some(AutoBlocked::SameRound));
+        }
+    }
+    Ok((times >= MOST_AUTO).then_some(AutoBlocked::TooMany))
+}
+
+/// 自己退回時記下的（PR 現在那一版, 補的話那種：還沒讀到的最後一句的編號）。
+fn auto_key(
+    conn: &Connection,
+    job: JobId,
+    why: AutoWhy,
+) -> Result<(Option<String>, Option<i64>), StoreError> {
+    let head = conn
+        .query_row("SELECT head FROM prs WHERE job_id = ?1", [job], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let said = match why {
+        AutoWhy::WordsWaiting => chat::unsent(conn, job)?.last().map(|l| l.id),
+        AutoWhy::CriteriaChanged | AutoWhy::NotReviewed => None,
+    };
+    Ok((head, said))
+}
+
+/// 開著〔做到好〕停在合併關卡，停下的原因只剩程式會自己退回的三種之一（`ThroughStop::auto`）、沒被 `auto_blocked` 擋下：
+/// 同一筆交易退回那一關的 `reject_to`（寫程式那格），〔做到好〕與〔檢查過了就自己合〕都不關（不叫 `sent_back`），退回次數接著算。
+/// 判斷與寫入在這一個函式（見檔頭）。叫的地方：`pass_by_grant` 過不了之後、〔對話〕送一句那筆（`writer.rs` 的 `mark`）。
+/// 回寫完的樣子；沒退回 `None`（什麼都沒寫）。拿掉判斷 `tests/store_through.rs` 自動退回那幾列會紅。
+pub(in crate::store) fn return_by_through(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+) -> Result<Option<Applied>, StoreError> {
+    let row = load(tx, job)?;
+    if super::loan::lent(tx, job)? || !through_on(tx, job)? {
+        return Ok(None);
+    }
+    let state = match parse_state(&row) {
+        Ok(s) => s,
+        Err(e) => return soft(e),
+    };
+    let Status::WaitingYou {
+        step,
+        run,
+        why: Why::Gate,
+    } = state.status
+    else {
+        return Ok(None);
+    };
+    let frozen = match frozen(tx, &row.fingerprint) {
+        Ok(f) => f,
+        Err(e) => return soft(e),
+    };
+    let table = &frozen.table;
+    if gate_ask(ask_at(table, step)) != GateAsk::Kind(GateKind::Merge)
+        || replaces_locked(table, &state, step)
+        || mergeable(tx, job)?.is_none()
+        || stop_as(tx, job, table, &state, true)?.is_some()
+    {
+        return Ok(None);
+    }
+    let Some((why, None)) = stop_as(tx, job, table, &state, false)?.and_then(|s| s.auto()) else {
+        return Ok(None);
+    };
+    let (Some(head), said) = auto_key(tx, job, why)? else {
+        return Ok(None);
+    };
+    let event = Event::AutoReturn {
+        run,
+        why,
+        head,
+        said,
+    };
+    match walk(tx, &row, &event) {
+        Ok(w) => checked(tx, now, job, Actor::Program, &row, Ok(change_of(&row, w))).map(Some),
+        Err(e) => soft(e),
+    }
 }
 
 /// 〔做到好〕過合併那關時的那一版（`grants` 裡 through 的 `head`），開著、而且用問「有沒有放鬆」的題目審過才回（`asked_loosened`）。

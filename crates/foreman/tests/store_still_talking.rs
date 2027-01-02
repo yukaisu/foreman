@@ -633,3 +633,29 @@ fn what_nobody_needs_to_sort_is_not_listed() {
     ];
     assert_eq!(c.asked(), want.map(|(t, o)| (t.to_string(), o)));
 }
+
+/// 〔做到好〕檢查還在跑時補一句：程式自己退回寫程式那格照做，〔做到好〕還開著；審的 AI 分成隨口就合、分成還在談就停。
+/// 拿掉 `grant.rs` 的 `return_by_through`，兩例都停在合併、原因是說的話沒人讀到。
+#[test]
+fn words_said_while_carrying_through_go_back_and_the_review_decides() {
+    for (kind, merges) in [(CASUAL, true), (TALKING, false)] {
+        let c = Case::new(&format!("talking-auto-{kind}"));
+        c.tick(GrantWhat::Through);
+        c.go("ci");
+        c.w.you_said(c.id, "標題改短一點");
+        c.pass();
+        c.runs("code");
+        // 寫程式那格的派工單帶著那句，讀到了。
+        c.w.all_heard(c.id);
+        c.go("review");
+        c.review(true, vec![c.row(&["標題改短一點"], kind, "標題要多短")]);
+        c.go("land");
+        if merges {
+            c.runs("land");
+        } else {
+            c.waits("merge");
+            let talking = ThroughStop::StillTalking("標題要多短".to_string());
+            assert_eq!(c.why(), Some(talking));
+        }
+    }
+}

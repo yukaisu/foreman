@@ -24,7 +24,8 @@ use foreman::store::{
 use foreman::worker::stall::Look;
 use foreman_core::decide::Swap;
 use foreman_core::decide::{
-    EditorPick, Event, Note, RecoverHow, Refusal, ResolvedIn, Skip, Status, WakeWhy, Why,
+    AutoFrom, AutoWhy, EditorPick, Event, Note, RecoverHow, Refusal, ResolvedIn, Skip, Status,
+    WakeWhy, Why,
 };
 use foreman_core::place::Place;
 use foreman_core::table::{Table, parse};
@@ -100,6 +101,8 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Granted { .. } => "granted",
         Note::GrantPassed { .. } => "grant_passed",
         Note::AgreedPassed { .. } => "agreed_passed",
+        Note::AgreedReviewed { .. } => "agreed_reviewed",
+        Note::AutoReturned { .. } => "auto_returned",
         Note::WrapUpPassed { .. } => "wrap_up_passed",
         Note::AutoStarted { .. } => "auto_started",
         Note::ByEditor { .. } => "by_editor",
@@ -555,6 +558,25 @@ fn every_history_note_reads_as_a_chinese_line() {
              src/a.rs 2 處（共 14 行）、b c 1 處（共 0 行）",
         ),
         (
+            Note::AgreedReviewed {
+                step: 2,
+                from: "3f2a91c5d0".into(),
+                agreed_at: 0,
+            },
+            "第 3 格 final 你 1/1 08:00 按過合併的是 3f2a91c；之後 AI 改過、另一個 AI 審過，照你先前的同意合",
+        ),
+        (
+            Note::AutoReturned {
+                step: 2,
+                to: 0,
+                why: AutoWhy::WordsWaiting,
+                head: "3f2a91c5d0".into(),
+                said: Some(4),
+                from: AutoFrom::Gate,
+            },
+            "第 3 格 final 你在〔對話〕說的話還沒有 AI 讀到，自動退回第 1 格 look（〔做到好〕還開著）",
+        ),
+        (
             Note::WrapUpPassed { step: 2 },
             "第 3 格 final 剩下的事都處理完，由程式過了",
         ),
@@ -645,7 +667,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 2 格 extra-check 在編輯器說不改了",
         ),
     ];
-    covers(&samples, note_kind, 63);
+    covers(&samples, note_kind, 65);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(

@@ -229,6 +229,9 @@ fn press(note: &Note) -> Press {
         | Note::PlanLookCleared { .. }
         | Note::GrantPassed { .. }
         | Note::AgreedPassed { .. }
+        | Note::AgreedReviewed { .. }
+        // 程式自己退回：不是你按的。
+        | Note::AutoReturned { .. }
         | Note::WrapUpPassed { .. }
         | Note::AutoStarted { .. }
         | Note::ByEditor { .. }
@@ -367,6 +370,7 @@ pub fn count(
                 | Note::Retried { .. }
                 | Note::Recovered { .. }
                 | Note::Rejected { .. }
+                | Note::AutoReturned { .. }
                 | Note::FactGiven { .. }
                 | Note::WaitsChanged { .. }
                 | Note::Halted { .. }

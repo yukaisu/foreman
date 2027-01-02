@@ -1092,6 +1092,44 @@ fn the_command_turns_away_everyone_but_the_front_tab_ai() {
 
 /// 從指令看合併與放棄：印出 PR、卡上沒人照做的話與「代按不收」、放棄會做什麼與原因，票跟核對用的同一張；
 /// 放棄沒帶原因不印票，底下還有沒結束的子工作時寫會跟著放棄。接手停在合併、小修〔開始〕時不附票（要 AI 先看），也不再說只收他本人在面板按。
+/// 開著〔做到好〕、程式已經自己退回滿 3 次又停在合併：代按說明講得出退滿了，退回次數那行寫「程式自己退回」。
+#[test]
+fn looking_at_a_merge_says_the_program_returned_it_itself() {
+    let mut s = Stage::new("cli-look-auto");
+    let a = s.w.open("a", "加庫存", TABLE, true);
+    for _ in 0..3 {
+        s.pass(a);
+        s.w.approve(a);
+    }
+    s.pass(a);
+    s.w.you_said(a, "按鈕改成藍色");
+    let sql = "INSERT INTO grants (job_id, what, given, head, actor, at) VALUES (?1, 'through', 1, NULL, 'web', ?2)";
+    s.w.exec(sql, [a, ago(300)]);
+    for n in 0..3 {
+        let note = json!({"kind": "auto_returned", "step": 7, "to": 6, "why": "words_waiting", "head": format!("h{n}"), "said": n, "from": "gate"});
+        let sql = "INSERT INTO history (job_id, seq, at, actor, note, version) \
+                   SELECT ?1, max(seq) + 1, 1, 'program', ?2, 1 FROM history WHERE job_id = ?1";
+        s.w.exec(sql, rusqlite::params![a, note.to_string()]);
+    }
+    // 除了沒讀到的那句，別的都不擋：PR 是最新那一版、改到的檔查過了。
+    s.w.exec("UPDATE prs SET latest = 1 WHERE job_id = ?1", [a]);
+    let fact = "UPDATE jobs SET state = json_set(state, '$.facts.guarded', ''), version = version + 1 WHERE id = ?1";
+    s.w.exec(fact, [a]);
+    let o = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(["job", "press", &a.to_string(), "pr_merge"])
+        .args(["--db", s.w.db.to_str().unwrap()])
+        .env("HOME", &s.w.dir)
+        .env("FOREMAN_TEST_AS", "editor")
+        .output()
+        .unwrap();
+    let look =
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(0), "{look}");
+    for want in ["已經自動退回 3 次，這次停下等他", "程式自己退回 3 次"] {
+        assert!(look.contains(want), "少了「{want}」：{look}");
+    }
+}
+
 #[test]
 fn looking_at_a_merge_or_a_drop_prints_what_pressing_does() {
     let mut s = Stage::new("cli-look");

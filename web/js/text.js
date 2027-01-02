@@ -943,7 +943,7 @@ export function reviewedLine(job, r) {
 
 // 「退回重做」：退回寫程式那一步幾次、誰退的。一次都沒有寫「沒有」。
 // 停下後按〔重試〕、或在〔對話〕送一句讓它重做，歷史裡是同一種，分不出來。
-const BACK_BY = { you: '你退回', retry: '你叫它重做' };
+const BACK_BY = { you: '你退回', retry: '你叫它重做', program: '程式自己退回' };
 export function returnedText(list) {
   const rows = listOf(list);
   if (!rows.length) return '沒有';
@@ -1113,10 +1113,16 @@ export const THROUGH_STOP = {
   unsorted: [`你在〔對話〕說的話${UNSORTED}，看過再決定要不要合`],
   other: ['停在合併，等你按'],
 };
+// 本來程式會自己退回、卻照舊停下的原因（`through.stopped.blocked`，格式說明「### `through`」）→ 接在原因後面的一句。不認得、沒有是空字串。
+export const THROUGH_BLOCKED = {
+  same_round: '。同一版已經自動退回過一次，這次停下等你',
+  too_many: '。已經自動退回 3 次，這次停下等你',
+};
+const blockedTail = (stopped) => own(THROUGH_BLOCKED, stopped?.blocked) ?? '';
 export function throughStopText(stopped) {
   const [bare, lead] = own(THROUGH_STOP, stopped?.why) ?? THROUGH_STOP.other;
   const raw = typeof stopped?.raw === 'string' ? stopped.raw.trim() : '';
-  if (!lead || !raw) return bare;
+  if (!lead || !raw) return `${bare}${blockedTail(stopped)}`;
   return typeof lead === 'function' ? lead(raw) : `${lead}${raw}`;
 }
 
@@ -1160,7 +1166,7 @@ export function throughLine(job, timeZone) {
   if (!job.through.stopped) return `開著（${since}）`;
   if (waitingWords(job).length && job.through.stopped.why !== 'still_talking') {
     const { why } = job.through.stopped;
-    if (why === 'words_waiting') return WORDS_ABOVE;
+    if (why === 'words_waiting') return `${WORDS_ABOVE}${blockedTail(job.through.stopped)}`;
     if (why === 'unsorted') return UNSORTED_ABOVE;
     if (why === 'not_latest') return `停下來了：PR 上的不是最新那一版，按〔${settleLabel(job, '合併')}〕會合進這個舊版。要最新的就按〔${atMerge(job) ? '退回去修' : '送回去修'}〕，做到好會跟著停`;
   }

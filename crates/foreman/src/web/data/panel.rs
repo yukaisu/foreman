@@ -96,6 +96,7 @@ fn facts(f: &MergeFacts) -> Value {
             let by = match by {
                 ReturnedBy::You => "you",
                 ReturnedBy::Retry => "retry",
+                ReturnedBy::Program => "program",
                 ReturnedBy::Step(name) => name,
             };
             json!({"by": by, "n": n})

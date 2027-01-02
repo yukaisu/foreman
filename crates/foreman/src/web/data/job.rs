@@ -9,8 +9,8 @@ use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
 use crate::store::sorted::short_quote;
 use crate::store::{
-    AiNow, JobId, Millis, OtherCommit, Read, Readable, ThroughStop, Unreadable, WrapUp, You,
-    grant_head_current, skip_kind,
+    AiNow, AutoBlocked, JobId, Millis, OtherCommit, Read, Readable, ThroughStop, Unreadable,
+    WrapUp, You, grant_head_current, skip_kind,
 };
 use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
@@ -109,8 +109,8 @@ pub fn one(
         Read::Unreadable(u) => unreadable(read, u, side, now),
     };
     let grant = |what: &str| side.grants.iter().find(|g| g.what == what);
-    // merge 那格：勾的那一版已經不是 PR 現在那一版就給沒勾（AI 推了新的一版，再勾一次才算同意新那版）。
-    // 例外是解衝突換的新版：先前勾的還算數、解完會照它自己合，所以還是勾著；停在合併等你按時才變回沒勾。
+    // merge 那格：勾的那一版已經不是 PR 現在那一版就給沒勾。
+    // 例外是先前勾的還算數（解衝突、或 AI 改過之後審過會照它自己合，`store/grant.rs` 的 `conflict_agreed`），所以還是勾著；停在合併等你按時才變回沒勾。
     let merge = grant("merge").map(|g| {
         let (head, pr) = (g.head.as_deref(), side.pr.as_ref());
         g.given
@@ -222,7 +222,9 @@ fn through(s: &Seen, stop: Option<&ThroughStop>) -> Value {
     };
     let (why, raw) = stop.map_or(("other", None), ThroughStop::code);
     let raw = raw.filter(|r| !r.is_empty());
-    let stopped = (s.stopped_at_merge()).then(|| json!({"why": why, "raw": raw}));
+    let blocked = stop.and_then(ThroughStop::blocked).map(AutoBlocked::code);
+    let stopped =
+        (s.stopped_at_merge()).then(|| json!({"why": why, "raw": raw, "blocked": blocked}));
     json!({"at": on.at, "stopped": stopped})
 }
 

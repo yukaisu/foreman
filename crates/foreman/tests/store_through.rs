@@ -1,6 +1,7 @@
 //! 〔做到好〕（through）：按一次，示意圖、計畫、等你按〔開始寫程式〕、合併都由程式同一筆過；方向、小修的〔開始〕、
 //! 超出範圍照停。合併另有十種照樣停（還在談、剛談定另外兩種在 `store_still_talking.rs`），就算〔檢查過了就自己合〕也勾著同一版：PR 不是最新那一版、沒重審、審完改了完成條件、
-//! 舊步驟表、改到檢查設定、審的人說要先給使用者看、開工前說不用畫示意圖卻改到畫面、混進別人的提交、改到專案指定要本人按的檔、使用者在〔對話〕說的話還沒有 AI 讀到。沒按的時候每一關都停。哪幾版算你同意過（`approved_heads`）也在這裡。
+//! 舊步驟表、改到檢查設定、審的人說要先給使用者看、開工前說不用畫示意圖卻改到畫面、混進別人的提交、改到專案指定要本人按的檔、使用者在〔對話〕說的話還沒有 AI 讀到。
+//! 其中沒重審、審完改了完成條件、說的話還沒有 AI 讀到這三種，開著〔做到好〕時先自動退回寫程式那格，同一版再回來、退滿 3 次、或還有別的原因才停。沒按的時候每一關都停。哪幾版算你同意過（`approved_heads`）也在這裡。
 //! 〔停〕收回三種合併的同意、把正在跑的合併停在要你按〔合併〕；在合併那關退回去修也關掉它。只勾〔檢查過了就自己合〕的，
 //! 退回去修、送回去修都把勾拿掉。
 //!
@@ -13,12 +14,13 @@ mod store_common;
 mod web_store;
 
 use foreman::engine::program::github::needs_merge_press;
+use foreman::store::facts::ReturnedBy;
 use foreman::store::{
-    Act, Actor, Check, GrantAct, GrantWhat, JobId, Move, NewJob, OnlyYou, Opening, OtherCommit,
-    PrSaid, Readable, Shelf, StoreError, ThroughStop, Words, through_stop,
+    Act, Actor, AutoBlocked, Check, GrantAct, GrantWhat, JobId, MarkAct, Move, NewJob, OnlyYou,
+    Opening, OtherCommit, PrSaid, Readable, Shelf, StoreError, ThroughStop, Words, through_stop,
 };
 use foreman_core::criteria::{Check as Line, Judged, Report, Verdict};
-use foreman_core::decide::{Effect, Event, Note, Refusal, Status, Why};
+use foreman_core::decide::{AutoFrom, AutoWhy, Effect, Event, Note, Refusal, Status, Why};
 use foreman_core::table::{Body, CONCLUSION, Value as Fact};
 use std::collections::BTreeMap;
 use store_common::{readable, snapshot_of};
@@ -457,6 +459,24 @@ fn head(w: &World, id: JobId) -> Option<String> {
     w.sql.query_row(sql, [id], |r| r.get(0)).unwrap()
 }
 
+/// 程式自己退回的每一筆：（從哪格, 退到哪格, 原因, 從哪裡退）。
+fn auto_returns(w: &World, id: JobId) -> Vec<(String, String, AutoWhy, AutoFrom)> {
+    let table = now(w, id).table.unwrap();
+    let name = |s: usize| table.steps[s].id.clone();
+    (w.reader.history(id).unwrap().into_iter())
+        .filter_map(|h| match h.note {
+            Note::AutoReturned {
+                step,
+                to,
+                why,
+                from,
+                ..
+            } => Some((name(step), name(to), why, from)),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn one_press_goes_from_the_plan_to_the_merge_and_only_stops_at_the_direction() {
     let mut w = World::empty("through_whole");
@@ -564,6 +584,7 @@ fn only_the_mockup_and_start_coding_gates_pass_without_looking_further() {
 }
 
 /// 十種停下（另外兩種見檔頭），〔檢查過了就自己合〕沒勾、勾著同一版各跑一次。拿掉任何一種判斷，那一列會自己合。
+/// 沒重審、審完改了完成條件、說的話沒人讀到三種，程式先自己退回一次（`auto_returns`），同一版再來才停。
 #[test]
 fn ten_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other_tick() {
     let mut w = World::empty("through_stops");
@@ -580,10 +601,10 @@ fn ten_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other_
     };
     use ThroughStop::*;
     let cases: Vec<(&str, String, How, ThroughStop)> = vec![
-        ("沒審程式", without(FULL, "review"), FINE, NotReviewed),
-        ("審完又改", touched, FINE, NotReviewed),
-        ("審完又交 PR", retold, FINE, NotReviewed),
-        ("審完改條件", FULL.into(), FINE, CriteriaChanged),
+        ("沒審程式", without(FULL, "review"), FINE, NotReviewed(None)),
+        ("審完又改", touched, FINE, NotReviewed(None)),
+        ("審完又交 PR", retold, FINE, NotReviewed(None)),
+        ("審完改條件", FULL.into(), FINE, CriteriaChanged(None)),
         ("舊步驟表", old_table(), FINE, OldTable),
         (
             "改到檢查設定",
@@ -675,7 +696,7 @@ fn ten_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other_
             "說的話沒人照做",
             FULL.into(),
             bad(|h| h.said = true),
-            WordsWaiting,
+            WordsWaiting(None),
         ),
         (
             "要先看、說的話也沒人照做：先講要先看",
@@ -695,7 +716,7 @@ fn ten_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other_
             if how.said {
                 w.you_said(id, "謝謝");
             }
-            if want == CriteriaChanged {
+            if want == CriteriaChanged(None) {
                 let event = Event::SetCriteria {
                     items: vec!["乙".to_string()],
                     why: "講清楚".to_string(),
@@ -704,6 +725,26 @@ fn ten_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other_
                 w.event(id, event, Actor::Web { seen });
             }
             pass(&w, id, &how);
+            if let NotReviewed(_) | CriteriaChanged(_) | WordsWaiting(_) = want {
+                // 這三種程式自己退回寫程式那格一次；同一版（說的話：同一句）再走到合併就停下，原因多「已經退回過一次」。
+                // 改了條件的，重審照新條件判過就合。
+                running(&w, id, "code");
+                assert_eq!(auto_returns(&w, id).len(), 1, "{key}");
+                go(&w, id, "ci", &how);
+                pass(&w, id, &how);
+                if want == CriteriaChanged(None) {
+                    running(&w, id, "land");
+                    continue;
+                }
+                at_gate(&w, id, "merge");
+                let again = match want {
+                    NotReviewed(_) => NotReviewed(Some(AutoBlocked::SameRound)),
+                    _ => WordsWaiting(Some(AutoBlocked::SameRound)),
+                };
+                assert_eq!(stop(&w, id), Some(again), "{key}");
+                assert_eq!(auto_returns(&w, id).len(), 1, "{key}");
+                continue;
+            }
             at_gate(&w, id, "merge");
             assert_eq!(stop(&w, id), Some(want.clone()), "{key}");
             assert_eq!(head(&w, id), None, "{key}");
@@ -1232,7 +1273,8 @@ fn stop_takes_back_every_agreement_to_merge_and_halts_the_running_merge() {
     assert!(w.reader.carried_allowed(id).unwrap());
 }
 
-/// 自己過了合併那關、還在合的時候改完成條件：停下等你按〔合併〕，勾著〔檢查過了就自己合〕也停。你自己按過〔合併〕的照合。
+/// 自己過了合併那關、還在合的時候改完成條件：停下、同一筆退回等檢查（開著〔做到好〕，不停在「看過再按」），綠了再退回寫程式那格，
+/// 重審過就合；勾著〔檢查過了就自己合〕也一樣。你自己按過〔合併〕的照合。
 #[test]
 fn changing_the_criteria_while_it_merges_by_itself_stops_it() {
     let mut w = World::empty("through_criteria");
@@ -1250,15 +1292,62 @@ fn changing_the_criteria_while_it_merges_by_itself_stops_it() {
     let merging = w.run(id);
     w.exec("UPDATE prs SET carried_head = 'c3' WHERE job_id = ?1", [id]);
     change(&w, id);
-    let r = now(&w, id);
-    assert!(needs_merge_press(
-        &r.row.job.status,
-        r.table.as_ref(),
-        Some("mergeable")
-    ));
+    // 開著〔做到好〕：不停在「看過再按」，同一筆退回等檢查（合併可能已經在 GitHub 上合掉，等檢查那格先看）。
+    running(&w, id, "ci");
+    let back = ("land".to_string(), "ci".to_string());
+    let running_back = (back.0, back.1, AutoWhy::CriteriaChanged, AutoFrom::Running);
+    assert_eq!(auto_returns(&w, id), std::slice::from_ref(&running_back));
     assert_eq!(told_to_stop(&w, id), [merging]);
     assert!(w.reader.approved_heads(id).unwrap().is_empty());
     assert_eq!(given(&w, id, "through"), Some(true));
+    // 綠了回到合併關卡：審的人看的是舊條件，再退回寫程式那格；退到等檢查那一筆不算「同一版退過」。重審照新條件判過就合。
+    pass(&w, id, &FINE);
+    running(&w, id, "code");
+    let gate_back = (
+        "merge".to_string(),
+        "code".to_string(),
+        AutoWhy::CriteriaChanged,
+        AutoFrom::Gate,
+    );
+    assert_eq!(auto_returns(&w, id), [running_back, gate_back]);
+    go(&w, id, "land", &FINE);
+    running(&w, id, "land");
+
+    // 其實已經合掉了：等檢查看到已合照過，到合併關卡因為 PR 不是可合而停下，由你按〔合併〕收尾。
+    let id = begin(&mut w, "其實合掉了", FULL, true, "ci", &FINE);
+    pass(&w, id, &FINE);
+    change(&w, id);
+    running(&w, id, "ci");
+    let run = w.run(id);
+    let event = Event::Passed {
+        run,
+        facts: BTreeMap::new(),
+        children: None,
+        report: Report::default(),
+    };
+    w.h.apply(Act {
+        pr: Some(pr(&FINE, "merged")),
+        ..Act::new(id, event, Actor::Program)
+    })
+    .unwrap();
+    at_gate(&w, id, "merge");
+    assert_eq!(auto_returns(&w, id).len(), 1);
+
+    // 沒開〔做到好〕、只勾〔檢查過了就自己合〕的：不自己退回，跟以前一樣。
+    let id = begin(&mut w, "勾著沒開", FULL, false, "ci", &FINE);
+    for _ in 0..3 {
+        if step(&w, id) == "ci" {
+            break;
+        }
+        w.approve(id);
+        go(&w, id, "ci", &FINE);
+    }
+    send(&w, id, GrantWhat::Merge, true, None).unwrap();
+    pass(&w, id, &FINE);
+    running(&w, id, "land");
+    change(&w, id);
+    running(&w, id, "land");
+    assert!(auto_returns(&w, id).is_empty());
 
     // 同一版先自己過、檢查紅了重做卻沒改到程式、審的人說要先看，最後是你按的：照合。
     let id = begin(&mut w, "你按的", FULL, true, "land", &FINE);
@@ -1667,16 +1756,8 @@ fn with_the_new_review_only_loosening_stops_not_the_files_it_touches() {
             how(touches, "", None),
             Some(LookFirst("動到合併判斷，沒有放鬆".into())),
         ),
-        // 另外四種照舊停：話還在談、沒畫過示意圖（`with_ui` 的表，這裡用不到）、不是最新、別人推的。
-        (
-            "新：說的話沒人照做",
-            LOOSENED_PROMPT,
-            How {
-                said: true,
-                ..how("不用", "", Some(""))
-            },
-            Some(WordsWaiting),
-        ),
+        // 另外三種照舊停：話還在談、沒畫過示意圖（`with_ui` 的表，這裡用不到）、不是最新、別人推的。
+        // 說的話沒人照做改成程式自己退回，見 `three_reasons_return_by_themselves_without_counting_as_yours`。
         (
             "新：不是最新",
             LOOSENED_PROMPT,
@@ -1778,4 +1859,103 @@ fn a_review_under_the_old_prompt_still_stops_after_switching_until_reviewed_agai
         stop(&w, id),
         Some(ThroughStop::Guarded("scripts/checks.sh".into()))
     );
+}
+
+/// 程式自己退回不是你退的：各格退回次數接著算、〔做到好〕與〔檢查過了就自己合〕都還開著、合併卡寫「程式自己退回」、
+/// 寫程式的 AI 拿到的原因不標成你說的。補的話那種比的是同一句：中間又說了新的一句照退（〔對話〕送一句那筆就退），
+/// 一件第 4 次要退時停下。拿掉 `auto_blocked` 的次數上限，最後那段會一直退。
+#[test]
+fn three_reasons_return_by_themselves_without_counting_as_yours() {
+    let mut w = World::empty("through_auto");
+    let id = begin(&mut w, "補的話", FULL, true, "ci", &FINE);
+    fail(&w, id);
+    go(&w, id, "ci", &FINE);
+    send(&w, id, GrantWhat::Merge, true, None).unwrap();
+    let backs_before = now(&w, id).row.job.backs;
+    assert!(!backs_before.is_empty());
+    w.you_said(id, "標題改短一點");
+    pass(&w, id, &FINE);
+    running(&w, id, "code");
+    let r = now(&w, id);
+    assert_eq!(r.row.job.backs, backs_before, "退回次數接著算");
+    let gate = r
+        .table
+        .as_ref()
+        .unwrap()
+        .steps
+        .iter()
+        .position(|s| s.id == "merge");
+    let fed = (r.row.job.feedback.iter()).find(|f| Some(f.from) == gate);
+    let fed = fed.expect("合併那關交給寫程式那格的原因");
+    assert!(!fed.by_you, "不標成你說的");
+    assert_eq!(fed.reason, AutoWhy::WordsWaiting.reason());
+    assert_eq!(given(&w, id, "through"), Some(true));
+    assert_eq!(given(&w, id, "merge"), Some(true));
+    let walked = w.reader.walked(&r.row).unwrap();
+    let facts = (w
+        .reader
+        .merge_facts(&r.row, r.table.as_ref().unwrap(), &walked))
+    .unwrap();
+    let returned = [(ReturnedBy::Step("ci".into()), 1), (ReturnedBy::Program, 1)];
+    assert_eq!(facts.returned, returned);
+
+    // 同一句還沒讀到（這裡沒有真的派工）：回到合併就停，原因多「已經退回過一次」。
+    go(&w, id, "ci", &FINE);
+    pass(&w, id, &FINE);
+    at_gate(&w, id, "merge");
+    let same = ThroughStop::WordsWaiting(Some(AutoBlocked::SameRound));
+    assert_eq!(stop(&w, id), Some(same));
+    // 又說了新的一句：〔對話〕送出那一筆就退。
+    let text = "顏色也換一下".to_string();
+    let said =
+        w.h.mark(MarkAct::Say {
+            job: id,
+            text,
+            now: 1,
+        })
+        .unwrap();
+    running(&w, id, "code");
+    assert_eq!(said, Some(now(&w, id).row.version), "回退回後的版本號");
+    // 第 3 次照退；第 4 次停下。
+    go(&w, id, "ci", &FINE);
+    w.you_said(id, "再短一點");
+    pass(&w, id, &FINE);
+    running(&w, id, "code");
+    go(&w, id, "ci", &FINE);
+    w.you_said(id, "好像還是太長");
+    pass(&w, id, &FINE);
+    at_gate(&w, id, "merge");
+    let many = ThroughStop::WordsWaiting(Some(AutoBlocked::TooMany));
+    assert_eq!(stop(&w, id), Some(many));
+    assert_eq!(auto_returns(&w, id).len(), 3);
+
+    // 還有別的原因要停（審的人說要先看）：不退，卡上寫擋住的那個原因，不寫沒重審（沒重審等一下會自己退，要你看的是這個）。
+    let extra = "id = \"touch\"\nkind = \"ai\"\nprompt = \"p/a.md\"\nkeeps_changes = true\n\n\
+                 [[step]]\nid = \"collect-again\"\nkind = \"program\"\naction = \"collect-changes\"";
+    let touched = insert(FULL, "ci", extra);
+    let how = How {
+        look: Some("要：改到登入"),
+        ..FINE
+    };
+    let id = begin(&mut w, "也要先看", &touched, true, "ci", &how);
+    pass(&w, id, &how);
+    at_gate(&w, id, "merge");
+    let look = ThroughStop::LookFirst("要：改到登入".into());
+    assert_eq!(stop(&w, id), Some(look));
+    assert!(auto_returns(&w, id).is_empty());
+
+    // 沒開〔做到好〕、只勾〔檢查過了就自己合〕：補的話照停，不自己退回。
+    let id = begin(&mut w, "沒開", FULL, false, "ci", &FINE);
+    for _ in 0..3 {
+        if step(&w, id) == "ci" {
+            break;
+        }
+        w.approve(id);
+        go(&w, id, "ci", &FINE);
+    }
+    send(&w, id, GrantWhat::Merge, true, None).unwrap();
+    w.you_said(id, "標題改短一點");
+    pass(&w, id, &FINE);
+    at_gate(&w, id, "merge");
+    assert!(auto_returns(&w, id).is_empty());
 }
