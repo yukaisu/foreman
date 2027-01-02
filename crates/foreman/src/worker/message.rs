@@ -15,6 +15,7 @@ use crate::engine::program::github::ci_log::OrderCi;
 use crate::guard::prints::Watch;
 use crate::read_file::{self, RUN_FILE_MAX, is_odd, read_regular};
 pub use crate::store::chat::{AiSaid, ChatLine, Heard};
+use crate::store::opinion::{Opinion, OpinionQuestion};
 use crate::store::prevent_rows::Prevented;
 use crate::store::said::Image;
 pub use crate::store::said::{
@@ -202,7 +203,7 @@ pub struct Order {
     /// 沒問過（舊版控制程式寫的）是空的，那一段不印、派工單一字不差。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<Answered>,
-    /// 這件 AI 先替使用者選的題（到期照建議答掉的、使用者之後改選過的）：題目多一段「AI 先替使用者選的」（`parts.rs`），
+    /// 這件 AI 先替使用者選的題（到期或當場照建議答掉的、沿用使用者之前選的、使用者之後改選過的）：題目多一段「AI 先替使用者選的」（`parts.rs`），
     /// 每個 AI 格子都帶，審的 AI 才不會把改選的當成沒照計畫。這次進格問的在 `answers`，不重複。沒有（舊版控制程式寫的）是空的、不印。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub picks: Vec<Picked>,
@@ -243,6 +244,14 @@ pub struct Order {
     /// 沒寫（舊版控制程式寫的）不要。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub explain: bool,
+    /// 討論交看法的那一格：題目多一段請 AI 另交一句結論與要使用者決定的題（`parts.rs` 的 `OPINION_ASK`），說「過」時由 `gave.rs` 查形狀。
+    /// 沒寫（舊版控制程式寫的）不要、不查。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opinion: bool,
+    /// 討論寫結論的那一格：這次討論每一版問過使用者的題，照第一次問的先後（`store/opinion.rs` 的 `asked`）；題目多一段（`parts.rs` 的 `ASKED_HEAD`）。
+    /// 沒問過、別種格子、舊版控制程式寫的是空的，那一段不印。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<OpinionQuestion>,
     /// 這一格的 AI 最多派幾個小幫手（步驟表 `helpers`）；題目多不多〈可以派小幫手〉那段、啟動參數、工人准不准派都照它。沒寫（舊版控制程式寫的）是 0，不准派。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub helpers: u32,
@@ -720,6 +729,10 @@ pub struct FormSaid {
     /// 上面那份第幾筆讀不懂、為什麼（理由同 `said_sorted_bad`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_bad: Option<String>,
+    /// 討論交看法時的一句結論與題目；`None` 是沒交或形狀不對（欄位型別錯）。合不合規矩由 `store/opinion.rs` 的 `problems` 查，
+    /// 不列進讀不懂：別的格子順手多填、填壞的不該整格讀不懂。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opinion: Option<Opinion>,
 }
 
 /// 最後一格交代的一行：引的已有的條（`said`，S 幾）與這次分類的第幾筆（`rows`，從 1 算），
@@ -994,19 +1007,9 @@ impl FormSaid {
         });
         let said_sorted_bad =
             (!sort_bad.is_empty()).then(|| super::chat::cut(&sort_bad.join("；"), PROBLEM_CHARS));
-        // 去處照分類的讀法：有一筆讀不懂就整份當沒交、原因記著，由 `settle.rs` 請它補。
-        let mut settle_bad = Vec::new();
-        let settled = get("settled").filter(|v| !v.is_null()).map(|v| {
-            let rows = good_rows::<SaidSettled>("settled", Some(v), &mut settle_bad);
-            for (k, row) in &rows {
-                if let Err(why) = row.to() {
-                    settle_bad.push(format!("settled 第 {k} 筆：{why}"));
-                }
-            }
-            rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>()
-        });
-        let settled_bad = (!settle_bad.is_empty())
-            .then(|| super::chat::cut(&settle_bad.join("；"), PROBLEM_CHARS));
+        let (settled, settled_bad) = read_settled(get("settled"));
+        let opinion =
+            get("opinion").and_then(|v| serde_json::from_value::<Opinion>(v.clone()).ok());
         let said = FormSaid {
             texts,
             summary,
@@ -1022,6 +1025,7 @@ impl FormSaid {
             questions,
             settled: settled.filter(|_| settled_bad.is_none()),
             settled_bad,
+            opinion,
         };
         (said, bad)
     }
@@ -1083,8 +1087,28 @@ impl FormSaid {
         if self.prevent.is_none() {
             self.prevent = before.prevent;
         }
+        if self.opinion.is_none() {
+            self.opinion = before.opinion;
+        }
         self.summary.fill_from(before.summary);
     }
+}
+
+/// 談定的事的去處，照分類的讀法：有一筆讀不懂就整份當沒交、原因記著（第二個值），由 `settle.rs` 請它補。
+fn read_settled(v: Option<&serde_json::Value>) -> (Option<Vec<SaidSettled>>, Option<String>) {
+    let mut settle_bad = Vec::new();
+    let settled = v.filter(|v| !v.is_null()).map(|v| {
+        let rows = good_rows::<SaidSettled>("settled", Some(v), &mut settle_bad);
+        for (k, row) in &rows {
+            if let Err(why) = row.to() {
+                settle_bad.push(format!("settled 第 {k} 筆：{why}"));
+            }
+        }
+        rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>()
+    });
+    let settled_bad =
+        (!settle_bad.is_empty()).then(|| super::chat::cut(&settle_bad.join("；"), PROBLEM_CHARS));
+    (settled, settled_bad)
 }
 
 /// 把說明卡從 `summary` 拿出來單獨讀：形狀不對當沒交，不能讓整份結果跟著讀不懂。程式填的兩格 AI 寫了也不收。

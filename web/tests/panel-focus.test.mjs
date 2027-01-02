@@ -64,3 +64,21 @@ test('焦點在麵包屑、名字有雙引號時重畫：焦點回到那一段',
   redrawPanel();
   assert.equal(document.activeElement.attrs?.['data-crumb'], '子專案 "A"');
 });
+
+test('焦點在內文的產出檔名時重畫：回到那個字；那一頁沒有它了就落到面板標題', () => {
+  const name = '對 "照" 表.md';
+  let there = true;
+  const body = () => (there ? h('code', { role: 'button', tabindex: 0, 'data-file': name }, name) : h('p', {}, '檔案內容'));
+  openPanel({ key: 'job:fref', crumbs: ['甲'], tabs: [], body });
+  const was = ids.panel.all.find((e) => e.attrs['data-file']);
+  was.focus();
+  redrawPanel();
+  assert.notEqual(document.activeElement, was, '真的重畫過');
+  assert.equal(document.activeElement.attrs?.['data-file'], name);
+  there = false;
+  // 假的 document 用編號只找得到外框：這裡補一個面板標題讓它找。
+  const title = (ids['panel-title'] = new El('h2'));
+  redrawPanel();
+  delete ids['panel-title'];
+  assert.equal(document.activeElement, title);
+});

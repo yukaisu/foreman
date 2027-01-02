@@ -40,17 +40,17 @@ use super::stall::{self, Acted as StallActed, Key as StallKey, StallWrite};
 use super::talks::{self, TalkWrite};
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, ALERT_STALL_FINE, AccountWrite, Act, AlertWrite,
-    Applied, BlockDone, BlockWrite, Brief, BriefAct, By, Changed, ChoreDrop, ChoreDropped,
-    DigestOpened, DropTrial, Dropped, DueAct, DueSet, EditAct, EffectId, GrantAct, HeldDone,
-    HeldWrite, JobId, KeepAct, LaneNew, LaneOpened, LaneWrap, LaneWrapped, Ledger, LedgerAct,
-    LeftoverDone, LeftoverWrite, LoanDone, LoanWrite, LookAct, MainlineDone, MainlineSet, MarkAct,
-    Marked, Millis, MoveAct, NewChild, NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened,
-    Opening, PaceWrite, PickAct, PreventAct, PreventDone, Project, Publish, PublishOutcome,
-    Published, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct, Reopening, RepickLaterAct,
-    SeenWrite, SettleAct, Settled, SettledDone, SettledWrite, StoreError, SubprojectDone,
-    SubprojectSet, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite,
-    TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, WaitDone,
-    WaitWrite, Words, apply, probe,
+    Applied, BlockDone, BlockWrite, BoardTable, Brief, BriefAct, By, Changed, ChoreDrop,
+    ChoreDropped, DigestOpened, DropTrial, Dropped, DueAct, DueSet, EditAct, EffectId, GrantAct,
+    HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened, LaneWrap, LaneWrapped, Ledger,
+    LedgerAct, LeftoverDone, LeftoverWrite, LoanDone, LoanWrite, LookAct, MainlineDone,
+    MainlineSet, MarkAct, Marked, Millis, MoveAct, NewChild, NewJob, NoUpgrade, OpenChildren,
+    OpenDigest, Opened, Opening, PaceWrite, PickAct, PreventAct, PreventDone, Project, Publish,
+    PublishOutcome, Published, PullDone, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct,
+    Reopening, RepickLaterAct, SeenWrite, SettleAct, Settled, SettledDone, SettledWrite,
+    StoreError, SubprojectDone, SubprojectSet, SwitchAct, SwitchBack, TableRefusal, TakeBackAct,
+    TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening,
+    UpgradeWrite, WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -156,6 +156,8 @@ enum Request {
         Box<SettledWrite>,
         SyncSender<Result<SettledDone, StoreError>>,
     ),
+    /// 把舊看板的定案表抄進主線定過的事（規則在 `settled_pull.rs`）。只有人會做。
+    PullSettled(Vec<BoardTable>, SyncSender<Result<PullDone, StoreError>>),
     /// 巡查把一件剩下的事開成工作（規則在 `leftovers.rs`）。
     Leftover(
         Box<LeftoverWrite>,
@@ -648,6 +650,11 @@ impl Handle {
         self.ask(|reply| Request::SettledTo(Box::new(w), reply))
     }
 
+    /// 把舊看板的定案表抄進來；重跑幾次都一樣。有一處不收就整份不存。不發通知：網頁還沒有地方列它。
+    pub fn pull_settled(&self, boards: Vec<BoardTable>) -> Result<PullDone, StoreError> {
+        self.ask(|reply| Request::PullSettled(boards, reply))
+    }
+
     /// 巡查接手一件剩事（收進小事清單或開成小修），或把清單湊成一批。動到哪幾件就發哪幾件的通知。
     pub fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
         self.ask(|reply| Request::Leftover(Box::new(w), reply))
@@ -1067,7 +1074,8 @@ fn serve(
             Request::OpenDigest(act, reply) => {
                 let result = apply::digest::open(&mut conn, clock(), &act);
                 out.answer(&mut conn, reply, result, |d| {
-                    (d.iter().filter(|d| d.new))
+                    // 加進同一天那件的也換了標題、說明、版本號，也要發：沒發的話別的分頁還是舊版，按了先回畫面過期。
+                    (d.iter().filter(|d| d.new || d.joined))
                         .map(|d| job_changed(d.job, d.version))
                         .collect()
                 });
@@ -1134,6 +1142,10 @@ fn serve(
                 out.answer(&mut conn, reply, result, |d| {
                     settle_told(w.job, d.done, d.at_wrap_up)
                 });
+            }
+            Request::PullSettled(boards, reply) => {
+                let result = apply::settled_pull::pull_settled(&mut conn, clock(), &boards);
+                out.answer(&mut conn, reply, result, |_| Vec::new());
             }
             Request::Leftover(w, reply) => {
                 let result = apply::leftovers::write(&mut conn, clock(), &w);
@@ -1810,6 +1822,7 @@ impl Request {
             | Request::Spoken(..)
             | Request::SortSaid(..)
             | Request::SettledTo(..)
+            | Request::PullSettled(..)
             | Request::DropChore(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
@@ -1891,6 +1904,7 @@ impl Request {
             | Request::Spoken(..)
             | Request::SortSaid(..)
             | Request::SettledTo(..)
+            | Request::PullSettled(..)
             | Request::Leftover(..)
             | Request::Prevent(..)
             | Request::OpenAsk(..)

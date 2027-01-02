@@ -15,9 +15,10 @@ import {
 import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
 import { pausedReady, pausedRows, pausedText } from './paused.js';
+import { afterSend, opinionNote } from './work-opinion.js';
 
 // 面板摘要的十五個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
-export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'deleted', 'take', 'conclusion', 'report', 'cancelled', 'others', 'steps', 'did', 'scope'];
+export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'deleted', 'take', 'opinion', 'conclusion', 'report', 'cancelled', 'others', 'steps', 'did', 'scope'];
 
 // openList：打開左欄某一類清單（lists.js 的 openList；由 main.js 交進來，這支不 import lists.js，免得兩支互相 import）。
 // flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。
@@ -226,16 +227,17 @@ function jobSpec(id, from = null) {
     tabs,
     body: (tab) => {
       const top = entry.state === 'bad' ? failLine(entry, () => retry(key, { job: id })) : loadingNow(entry) ? h('p', { class: 'hint' }, '讀取中…') : null;
+      const links = fileLinks(job, data?.outputs);
       switch (data ? tab : 'sum') {
-        case 'plan': return renderMd(halves ? halves.what : data.plan.text);
-        case 'how': return [h('p', { class: 'how-top' }, howTop(!!data.review)), renderMd(halves?.how ?? '')];
-        case 'review': return renderMd(data.review.text);
-        case 'explain': return [explainOld(data) ? warn(EXPLAIN_OLD) : null, renderMd(data.explain.text)];
+        case 'plan': return renderMd(halves ? halves.what : data.plan.text, { links });
+        case 'how': return [h('p', { class: 'how-top' }, howTop(!!data.review)), renderMd(halves?.how ?? '', { links })];
+        case 'review': return renderMd(data.review.text, { links });
+        case 'explain': return [explainOld(data) ? warn(EXPLAIN_OLD) : null, renderMd(data.explain.text, { links })];
         case 'ci': return ciFull(data.ci_files);
         case 'mockup': return mockupBody(data.mockup);
         case 'tests': return testsBody(job, data.tests, ctx);
         case 'outputs': return outputsBody(key, job, data.outputs);
-        case 'chat': return chatBody(data.chat, ctx, job);
+        case 'chat': return chatBody(data.chat, ctx, job, links);
         default: return [top, summaryBody(job, data, ctx)];
       }
     },
@@ -287,9 +289,9 @@ function failedRows(job, d, asks, planned, data, ctx) {
 }
 
 // 方向確認與小修〔開始〕：按鈕送出時核對的是方向全文，卡上就放全文；沒有全文的（舊工作）照舊畫四句短句。
-function directionRows(S, data, w) {
+function directionRows(S, data, w, links = null) {
   const text = str(data?.direction?.text);
-  if (text) return [h('div', { class: 'kv full' }, h('span', { class: 'k' }, '方向全文'), h('div', { class: 'v' }, renderMd(text, { eachLine: true })))];
+  if (text) return [h('div', { class: 'kv full' }, h('span', { class: 'k' }, '方向全文'), h('div', { class: 'v' }, renderMd(text, { eachLine: true, links })))];
   return [kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w)];
 }
 
@@ -374,7 +376,7 @@ function criteriaFold(job, c, stale, stopped, ctx) {
   const k = `critall:${job.id}`;
   const fold = allMet(c, stale);
   const all = ctx.isOpen(k);
-  const toggle = fold ? h('button', { class: 'btn ghost sm', type: 'button', 'data-crit': 'toggle', 'aria-expanded': String(all), on: { click: () => ctx.toggle(k) } }, all ? '收起' : '看每一條') : null;
+  const toggle = fold ? h('button', { class: 'btn ghost sm', type: 'button', 'data-crit': 'toggle', 'data-k': k, 'aria-expanded': String(all), on: { click: () => ctx.toggle(k) } }, all ? '收起' : '看每一條') : null;
   if (fold && !all) return h('div', { class: 'r' }, h('span', {}, `${items.length} 條，它判都達到`), toggle, criteriaEdit(job, c, ctx));
   const merge = job.you?.kind === 'merge';
   return h('div', {}, stale ? h('div', { class: 'crit-stale' }, '判完之後程式又改過') : null, criteriaBlock(job, c, ctx, merge), toggle ? h('div', { class: 'r crit-act' }, toggle) : null);
@@ -426,7 +428,7 @@ function summaryBody(job, data, ctx) {
     case 'first_take':
     case 'conclusion': {
       const text = str(kind === 'conclusion' ? S.conclusion : S.take);
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv(takeWords(job).says, text ? renderMd(text) : null, none), aboutRow(data));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv(takeWords(job).says, text ? renderMd(text, { links: fileLinks(job, data?.outputs) }) : null, none), aboutRow(data));
       break;
     }
     case 'failed':
@@ -436,10 +438,10 @@ function summaryBody(job, data, ctx) {
       rows.push(kv('發生什麼', '這件存的狀態讀不回來，AI 不會再往下做。'), kv('原文', str(d.raw) ? doc(withCodes(d.raw)) : null));
       break;
     case 'confirm_direction':
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('風險', riskLine(job, data?.risk, data?.criteria?.version > 0)), planRow(job, data?.criteria?.version > 0), lookRow(job));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none, fileLinks(job, data?.outputs)), kv('風險', riskLine(job, data?.risk, data?.criteria?.version > 0)), planRow(job, data?.criteria?.version > 0), lookRow(job));
       break;
     case 'confirm_start':
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('怎樣算做完', criteriaBlock(job, data?.criteria, ctx, false), none));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none, fileLinks(job, data?.outputs)), kv('怎樣算做完', criteriaBlock(job, data?.criteria, ctx, false), none));
       break;
     case 'scope':
       rows.push(...scopeRows(S.scope), kv('原本想做', planned));
@@ -492,7 +494,8 @@ function deniedBlock(job, d, ctx) {
   const k = `denied:${job.id}`;
   const open = ctx.isOpen(k);
   const line = kv('被擋', h('div', { class: 'r' }, h('b', {}, `${d.total} 次`),
-    h('button', { class: 'btn ghost sm', type: 'button', 'data-denied': 'toggle', 'aria-expanded': String(open), on: { click: () => ctx.toggle(k) } }, open ? '收起' : '看被擋了什麼')));
+    // data-k：新面板重畫後靠它把焦點還給這顆（work.js 的 remember）；data-denied 給原本首頁與檢查用。
+    h('button', { class: 'btn ghost sm', type: 'button', 'data-denied': 'toggle', 'data-k': k, 'aria-expanded': String(open), on: { click: () => ctx.toggle(k) } }, open ? '收起' : '看被擋了什麼')));
   if (!open) return [line];
   const list = objects(d.recent);
   const order = d.total > list.length ? `下面是最近 ${list.length} 次，新的在上。` : list.length > 1 ? '新的在上。' : '';
@@ -869,6 +872,12 @@ function pushMine(key, text, reply) {
   if (Number.isFinite(reply?.job?.version)) entry.version = reply.job.version;
 }
 
+// 〔送出選的〕（work-opinion.js）送完跟〔回一句〕一樣接在對話最後、切到對話分頁。
+afterSend.said = (job, text, reply) => {
+  pushMine(`job:${job.id}`, text, reply);
+  showTab('chat');
+};
+
 // 寫一段話的格子（送意見、提意見、改方向、對話）：字存在 act.js，重畫照填回。
 function textBox(key, label, placeholder) {
   return h('textarea', {
@@ -1073,6 +1082,8 @@ async function copyText(jobId, key, text, done, failed) {
   copied = { key, say, over: resultFor(jobId) };
   const el = document.querySelector(`[data-copy="${key}"]`);
   if (el) showCopied(el, say);
+  // 新面板那格沒字時不在畫面上：重畫一次，copyRaw 照 copied 把字寫上去。
+  else redrawPanel();
 }
 
 // 〔複製原文〕（B75，只在畫面上動）：讀不出來那件的錯誤原文複製起來；複製不了寫一句。
@@ -1188,7 +1199,7 @@ export function footParts(job, ctx, entry = null) {
       line.push(b(back, say.back, sayTo(job, k, rs)));
       line.push(b('B22', '暫停', { okText: () => '完成：移到「暫停」' }), b('B23', '放棄', { reason: true }));
       if (kind === 'conclusion') notes.push(...conclusionNotes(job, entry?.data?.chat, ctx.tz));
-      else if (job.buttons?.B19) notes.push(say.note);
+      else if (job.buttons?.B19) notes.push(say.note + opinionNote(entry?.data?.summary?.opinion));
       notes.push(...dropNotes(job, ctx));
       break;
     }
@@ -1346,13 +1357,13 @@ function actionFoot(job, ctx, entry = null) {
 
 // 你說的那句 AI 還沒讀到（`read` 是 false）時，下面多一行它什麼時候會讀到（照這件的 `ai.chat_mode`），一般字色。
 // AI 說的照計畫全文那套排版（md.js）；你打的照原字。兩邊都照原文換行，頭尾的空行拿掉：不然一句短話上下會空一大塊。
-function chatBody(chat, ctx, job) {
+function chatBody(chat, ctx, job, links = null) {
   const list = objects(chat);
   if (!list.length) return hint('還沒講過話。');
   const unread = unreadText(job);
   const said = (m) => {
     const text = String(m.text ?? '').replace(/^\s*\n/, '').trimEnd();
-    return m.who === 'you' ? h('div', { class: 'tx' }, text) : renderMd(text);
+    return m.who === 'you' ? h('div', { class: 'tx' }, text) : renderMd(text, { links });
   };
   return list.map((m) => h('div', { class: `msg${m.who === 'you' ? ' me' : ''}` },
     icon(m.who === 'you' ? 'me' : 'chat', m.who === 'you' ? 'plain' : 'run'),
@@ -1463,9 +1474,19 @@ function sizeText(n) {
   return n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 }
 
+// 〔產出〕分頁給不給〔打開〕；內文裡的檔名點不點得動也照它。
+const openable = (f) => f.kind !== 'other';
+
+// 內文裡點得動的產出檔（renderMd 的 links）：沒有打得開的檔回 null。點了先記下要開哪個（畫面先變讀取中），再切到〔產出〕。
+export function fileLinks(job, out) {
+  const names = new Set(objects(out?.files).filter(openable).map((f) => f.name));
+  if (!names.size) return null;
+  return { names, open: (name) => { openFile(`job:${job.id}`, job, name); showTab('outputs'); } };
+}
+
 function outputsBody(key, job, out) {
   const open = files.get(key);
-  if (open) return fileBody(key, open);
+  if (open) return fileBody(key, open, fileLinks(job, out));
   const copyKey = `path:${job.id}`;
   const res = h('span', { class: 'res', 'aria-live': 'polite', 'data-copy': copyKey }, copiedSay(copyKey));
   const copy = () => copyText(job.id, copyKey, out.dir, '已複製', '複製不了：自己選起來複製');
@@ -1474,7 +1495,7 @@ function outputsBody(key, job, out) {
     h('div', { class: 'r' }, h('button', { class: 'btn ghost sm', type: 'button', 'data-button': 'B64', on: { click: copy } }, '複製路徑'), res),
     objects(out.files).map((f) => h('div', { class: 'card file' }, icon(KIND_ICON[f.kind] ?? 'note', 'plain'),
       h('div', {}, h('b', {}, f.name), h('div', { class: 'n' }, [KIND_TEXT[f.kind] ?? f.kind, f.rows !== null && Number.isFinite(f.rows) ? `${f.rows} 列` : sizeText(f.size), clock(f.modified_at, deps.tz)].filter(Boolean).join('，'))),
-      f.kind === 'other' ? null : h('button', { class: 'btn ghost sm', type: 'button', 'data-button': 'B65', on: { click: () => openFile(key, job, f.name) } }, '打開'))),
+      !openable(f) ? null : h('button', { class: 'btn ghost sm', type: 'button', 'data-button': 'B65', on: { click: () => openFile(key, job, f.name) } }, '打開'))),
     hint('點〔打開〕在面板裡看：.md 說明檔排成標題、條列、表格，其他文字照原樣，圖片直接顯示。'),
   ];
 }
@@ -1493,14 +1514,14 @@ async function openFile(key, job, name) {
   redrawIf(key);
 }
 
-function fileBody(key, f) {
+function fileBody(key, f, links) {
   const back = h('button', { class: 'btn ghost sm', type: 'button', on: { click: () => { files.delete(key); redrawPanel(); } } }, '回到清單');
   const head = h('div', { class: 'r' }, h('b', {}, f.name), h('span', { class: 'sp' }), back);
   if (f.state === 'loading') return [head, hint('讀取中…')];
   if (f.state === 'bad') return [head, h('div', { class: 'miss' }, `打不開：${f.reply ? str(f.reply.raw) ?? '後端沒有這個檔' : '連不上'}`)];
   const r = f.reply;
   if (r.kind === 'image') return [head, img(r.url, f.name, 'big')];
-  return [head, r.cut ? hint('檔案太大，只顯示前 200 KB。') : null, /\.md$/i.test(f.name) ? renderMd(r.text ?? '') : doc(r.text ?? '')];
+  return [head, r.cut ? hint('檔案太大，只顯示前 200 KB。') : null, /\.md$/i.test(f.name) ? renderMd(r.text ?? '', { links }) : doc(r.text ?? '')];
 }
 
 // ---- 改版報告面板 ----

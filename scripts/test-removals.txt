@@ -3,3 +3,5 @@
 # 例：crates/foreman/tests/checks_script.rs::old_name	改名成 new_name，內容沒變
 # 只有這次新加的行算數：以前寫的舊行沒有作用，可以隨時刪；同一支再拿掉一次要再寫一行。
 # 好幾個改動同時在檔尾加行而衝突時，兩邊都留就好。
+crates/foreman/tests/spoken_press.rs::the_small_fix_start_is_not_pressed_for_you_even_with_everything_right	改名成 the_small_fix_start_is_pressed_once_he_heard_what_changes：小修的〔開始〕改成能代按，同一支改驗看過才收、沒看與背景不收
+crates/foreman/tests/store_repick.rs::the_same_question_asked_again_after_a_repick_waits_for_you	改名成 the_same_question_asked_again_after_a_repick_keeps_your_pick：改選過的同一題再問改成照你改選的答（沿用），不再停著等

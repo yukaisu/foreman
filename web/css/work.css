@@ -35,11 +35,12 @@ h1,h2,h3,p{margin:0}
 h1{font-size:18px;font-weight:650;letter-spacing:.04em;white-space:nowrap}
 /* 頁名：現在這頁有底，另一頁是連結；數字是等你決定的幾筆 */
 .names{display:flex;align-items:center;gap:6px;min-width:0}
-.pg{display:flex;align-items:center;gap:9px;min-height:36px;padding:0 11px;border:1px solid transparent;border-radius:8px;font-size:18px;font-weight:650;letter-spacing:.04em;white-space:nowrap;text-decoration:none;color:var(--ink-3)}
-a.pg:first-child{padding-left:0}
-a.pg:hover{color:var(--ink);background:rgba(255,255,255,.05)}
-.pg.on{border-color:var(--edge-3);background:linear-gradient(180deg,#34434F,#2A3743);color:var(--ink)}
-.pg .n{padding:0 7px;border:1px solid var(--gold-line);border-radius:5px;font-size:13px;line-height:19px;letter-spacing:0;background:rgba(226,183,100,.16);color:var(--gold-hi)}
+/* 只套頁頂那排：統籌工作的小條外層也叫 pg（rows.js 的 kidsBar，原本首頁共用），不能吃到 18px 不換行 */
+.names .pg{display:flex;align-items:center;gap:9px;min-height:36px;padding:0 11px;border:1px solid transparent;border-radius:8px;font-size:18px;font-weight:650;letter-spacing:.04em;white-space:nowrap;text-decoration:none;color:var(--ink-3)}
+.names a.pg:first-child{padding-left:0}
+.names a.pg:hover{color:var(--ink);background:rgba(255,255,255,.05)}
+.names .pg.on{border-color:var(--edge-3);background:linear-gradient(180deg,#34434F,#2A3743);color:var(--ink)}
+.names .pg .n{padding:0 7px;border:1px solid var(--gold-line);border-radius:5px;font-size:13px;line-height:19px;letter-spacing:0;background:rgba(226,183,100,.16);color:var(--gold-hi)}
 .scope,.mock,.search{border:1px solid rgba(170,198,224,.2);background:rgba(8,12,17,.55)}
 .scope{position:relative;display:flex;flex-wrap:wrap;gap:2px;min-width:0;padding:3px;border-radius:10px;box-shadow:inset 0 1px 3px rgba(0,0,0,.5)}
 .scope:empty{visibility:hidden}
@@ -439,6 +440,8 @@ dt::before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;
 .res{font-size:14px;line-height:1.6}
 .doc{white-space:pre-wrap}
 :is(.raw,.path,.md code){font:12.5px/1.6 ui-monospace,"Noto Sans Mono CJK TC",monospace}
+.md code.fref{color:var(--feat);text-decoration:underline;text-underline-offset:3px;cursor:pointer}   /* 點了打開那個產出檔 */
+.md code.fref:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 :is(.raw,.md pre){display:block;margin:0;padding:8px 10px;border-radius:8px;background:#0C1218;white-space:pre-wrap;overflow-wrap:anywhere}
 .md{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 .md :is(h1,h2,h3,h4,h5,h6){margin-top:8px;font-size:15px;font-weight:650;letter-spacing:0;white-space:normal}
@@ -489,7 +492,11 @@ dt::before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;
 .p5{display:inline-flex;gap:3px;width:120px;margin-right:8px;vertical-align:middle}
 .p5 i{flex:1;height:6px;border-radius:2px;background:#3A4A58}
 .p5 .ok{background:var(--s4)}
-.p5 .no{background:none;box-shadow:inset 0 0 0 1px var(--ink-2)}
+.p5 .no{margin:0;background:none;box-shadow:inset 0 0 0 1px var(--ink-2)}
+/* 統籌工作底下幾件：小條不被旁邊的件數擠窄，放不下時件數換行；超過 10 件照比例，件數少的那段最少 6px（同原本首頁） */
+.kids{display:inline-flex;flex-wrap:wrap;align-items:center;row-gap:4px}
+.kids .p5{flex:none}
+.kids .p5.long i{min-width:6px}
 
 /* 單選題 */
 .ops{display:grid;gap:8px;padding:4px 18px 18px}
@@ -657,3 +664,38 @@ button.crumb{text-decoration:underline;text-decoration-color:var(--edge-3);text-
 .nt-more[open] .mo,.nt-more:not([open]) .less{display:none}
 .nt-gone{margin-top:18px}
 @media (prefers-reduced-motion:reduce){.nt-fold>.ic{transition:none}}
+
+/* 討論交看法：一句結論與要你決定的題（work-opinion.js） */
+.opn{margin-top:14px;border:1px solid rgba(170,198,224,.3);border-radius:12px;background:rgba(20,28,36,.72)}
+.opn :is(h4,h5,p){margin:0}
+.opn header{padding:15px 18px 13px}
+.opn h4{font-size:16px;font-weight:650;line-height:1.5;text-wrap:balance;overflow-wrap:anywhere}
+.opn header p{margin-top:4px;font-size:14px;line-height:1.6;color:var(--ink)}
+.opn-q{padding:14px 18px;border-top:1px solid var(--line)}
+.opn h5{font-size:14px;font-weight:600;line-height:1.6;color:var(--ink);overflow-wrap:anywhere}
+.opn .ops{padding:10px 0 0}
+.op.opn-o{grid-template-columns:15px minmax(0,1fr);text-align:left;color:inherit;font:inherit;cursor:pointer}
+.op.opn-o span{grid-column:2}
+.op.opn-o em{margin-left:8px}
+.op.opn-o:disabled{cursor:default;opacity:.6}
+.op.opn-o:disabled:hover{background:rgba(9,13,18,.22)}
+.op.opn-o:disabled:not(.on):hover{border-color:#3A4A58}
+.op.opn-o:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.opn-f{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:14px 18px;border-top:1px solid var(--line);font-size:14px}
+.opn-f .go:disabled{opacity:.5;cursor:not-allowed}
+@media (max-width:720px){.opn .go{min-height:44px}}
+
+/* 按兩下才送出的按鈕：第一下之後位置不動（照原本首頁 now.css 的兩條先留位置） */
+/* 按鈕先照〔確定…？〕的字留寬度：.go 是橫排，改直排讓看不見的那行疊在下面、高度 0 */
+:is(.go,.btn)[data-room]{flex-direction:column;justify-content:center;gap:0}
+:is(.go,.btn)[data-room]::after{content:attr(data-room);content:attr(data-room) / "";height:0;overflow:hidden;visibility:hidden;font-weight:700}
+/* 結果字收掉時留著同樣寬的空位 */
+.res[data-room]::after{content:attr(data-room);content:attr(data-room) / "";visibility:hidden}
+/* 浮框裡勾選框的確認框排到勾選框上面；理由很長時自己捲，不被浮框切掉 */
+.pop .r.over>.pop{order:-1}
+.pop .r.over>.pop>.sure{display:grid;gap:4px;max-height:min(32vh,200px);overflow:auto;overflow-wrap:anywhere}
+/* 〔做到好〕的確認句：字不貼邊、四角看得到 */
+.fa .due.pop{border-radius:6px;padding:8px 10px;box-shadow:none}
+/* 做到好開著時「做到好中」與〔停〕靠右，〔到編輯器處理〕緊接在後 */
+.thr-on{display:flex;align-items:center;gap:8px;margin-left:auto}
+.thr-on~.go.end{margin-left:0}

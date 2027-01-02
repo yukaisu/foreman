@@ -205,6 +205,7 @@ fn press(note: &Note) -> Press {
         | Note::Retitled { .. }
         | Note::StreamChanged { .. }
         | Note::BriefChanged { .. }
+        | Note::DigestJoined { .. }
         | Note::TypeChanged { .. }
         | Note::ChildAdded { .. }
         | Note::AddRefused { .. }

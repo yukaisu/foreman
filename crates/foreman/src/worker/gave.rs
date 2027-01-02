@@ -18,6 +18,7 @@ use super::message::{CriteriaSaid, FormSaid, Order, Outcome};
 use super::outputs::{FILES, MOCKUPS};
 use super::prevent;
 use super::{FROM_USER, TO_USER};
+use crate::store::opinion;
 use crate::store::prevent_rows::Prevented;
 use crate::store::said::Image;
 use crate::workspace::remove_tree;
@@ -121,6 +122,11 @@ pub fn check(
     let before = out.short.len();
     prevent::check(order, form.prevent.as_ref(), work, &mut out);
     out.prevent_short = out.short[before..].to_vec();
+    // 討論交看法：一句結論與題目是這一格主要交的，不合格照少交請補，補完還不合格算沒做完（不照說明卡那種照樣放行）。
+    // 拿掉這段 tests/opinion.rs 會紅。
+    if order.opinion {
+        out.short.extend(opinion::problems(form.opinion.as_ref()));
+    }
     if order.check_first && form.start_check.is_none() {
         out.short.push(
             "能不能自己做（放進 start_check：go 與 why 都要寫，填了 look_on 就要是真的有的日子）"
