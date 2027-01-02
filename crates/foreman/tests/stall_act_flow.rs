@@ -1,6 +1,7 @@
 //! 看 AI 有沒有卡住的 AI 看完之後，巡查照答案動手（`store/stall.rs` 的 `act`）：判卡住就叫停、同一格換一次執行重做，
 //! 同一次進格第二次就停下等你；看不出來、沒看成、看過 3 次又響停下等你；判沒卡住、看的 AI 沒派出去或自己撞額度、
-//! 看的時候它又動了都不打斷（重複同一動作那種照樣動手）；工作已經不在那次執行記「已經往下走」，每一列只動手一次。
+//! 看的時候它又動了都不打斷（重複同一動作、做滿 90 分鐘那兩種照樣動手）；做滿 90 分鐘那種連續 3 回沒派出去停下等你；
+//! 工作已經不在那次執行記「已經往下走」，每一列只動手一次。
 //!
 //! 邊界：用 `stall_flow.rs` 的 `Rig`（假的系統、時間、做事與看的工人；真的資料檔、寫入、`Watcher`）。
 //! 狀態機收不收、第幾次停的每一格在 `foreman-core/tests/decide_scenarios.rs`，這裡只演資料檔那層判得對、送得到、記得下。
@@ -8,12 +9,13 @@
 //! `action IS NULL` 才寫）；做事那支不在時回「下一輪再判」那道（同一輪前面的「工人不見就重派」已經先換了執行，演不出來）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::stall_flow::{AI1, MIN, Rig, SEC, quiet_key, rig};
+use crate::stall_flow::{AI1, MIN, Rig, SEC, long_key, quiet_key, rig};
 use foreman::engine::Dispatch;
 use foreman::store::read::Reader;
 use foreman::store::stall::{Action, Key, Ring, StallCheck, State};
 use foreman::store::{Actor, JobId, Read, StoreError};
 use foreman::worker::message::{read_order, run_dir};
+use foreman::worker::stall::{LONG_MIN, long_words};
 use foreman_core::decide::{Event, Refusal, Status, Why};
 use serde_json::{Value, json};
 use store_common::send;
@@ -305,4 +307,108 @@ fn only_the_program_may_say_stalled() {
         );
     }
     assert_eq!(r.running(job).1, run);
+}
+
+/// 做滿 90 分鐘那種：響的時候它可能一直在動，看的時候又動了也照答案動手；判卡住就停掉重做。
+/// 把它歸進「安靜」那種、照又動了判（`store/stall.rs` 的 `judge`），這裡會記成不打斷而紅。
+#[test]
+fn a_long_ring_acts_even_while_it_keeps_moving() {
+    let mut r = rig("act-long");
+    let (job, run) = r.handed(AI1);
+    let key = long_key(job, run, 1);
+    r.looking(key);
+    r.ticks(&[(job, run)], 1, Some(r.t));
+    r.answer(key, json!({"kind": "passed"}), STUCK);
+    r.tick_after(SEC);
+    let c = r.rows(job, run).into_iter().find(|c| c.key == key).unwrap();
+    assert_eq!(c.action, Some(Action::Again));
+    assert_ne!(r.running(job).1, run, "沒換一次執行");
+}
+
+/// 做滿 90 分鐘那種看完 3 次都說沒卡住、第 4 回（360 分鐘）又響：停下等你，原因寫做滿 360 分鐘與前 3 次。
+#[test]
+fn a_fourth_long_ring_waits_for_you_with_how_long() {
+    let mut r = rig("act-long-capped");
+    let (job, run) = r.handed(AI1);
+    let handed = r.t;
+    for k in 1..=3 {
+        r.put(long_key(job, run, k), State::Done);
+    }
+    r.busy(&[(job, run)], 4 * LONG_MIN * MIN);
+    r.until("第 4 回沒停下", |r| {
+        matches!(r.status(job), Status::WaitingYou { .. })
+    });
+    let capped = r
+        .rows(job, run)
+        .into_iter()
+        .find(|c| c.key == long_key(job, run, 4));
+    let capped = capped.expect("沒排第 4 回");
+    assert_eq!(
+        (capped.state, capped.action),
+        (State::Capped, Some(Action::Stop))
+    );
+    let (_, reason) = r.stopped(job);
+    let words = long_words(4);
+    assert!(
+        reason.contains(&format!("已經請另一個 AI 看過 3 次，又響了（{words}）")),
+        "{reason}"
+    );
+    assert_eq!(words, format!("這一格做滿 {} 分鐘", 4 * LONG_MIN));
+    assert_eq!(reason.matches("判斷：沒卡住").count(), 3, "{reason}");
+    assert!(r.t >= handed + 4 * LONG_MIN * MIN);
+}
+
+/// 做滿 90 分鐘那種連續 3 回都沒派出去（排不到、看的 AI 撞額度）：派不出去等於看不出來，停下等你。
+/// 前兩回照舊不打斷；中間有一回看成了不算連續；安靜那種連續沒派出去照舊不打斷。拿掉 `unseen_in_a_row` 這裡紅。
+#[test]
+fn three_unseen_long_rounds_in_a_row_wait_for_you() {
+    let mut r = rig("act-long-unseen");
+    let (job, run) = r.handed(AI1);
+    for k in 1..=3 {
+        r.put(long_key(job, run, k), State::GaveUp);
+    }
+    r.sql(&format!(
+        "UPDATE stall_checks SET why = '排了 30 分鐘還沒派出去', detail = '{}' WHERE job_id = {job} AND mark = 3",
+        long_words(3)
+    ));
+    r.tick_after(SEC);
+    let got: Vec<_> = r.rows(job, run).iter().map(|c| c.action).collect();
+    assert_eq!(
+        got,
+        [
+            Some(Action::Unseen),
+            Some(Action::Unseen),
+            Some(Action::Stop)
+        ]
+    );
+    let (_, reason) = r.stopped(job);
+    assert!(
+        reason.contains("連續 3 回都沒能去看")
+            && reason.contains("這一格做滿 270 分鐘")
+            && reason.contains("排了 30 分鐘還沒派出去"),
+        "{reason}"
+    );
+
+    let (seen, srun) = r.handed(AI1);
+    r.put(long_key(seen, srun, 1), State::GaveUp);
+    r.put(long_key(seen, srun, 2), State::Done);
+    r.put(long_key(seen, srun, 3), State::GaveUp);
+    r.put(long_key(seen, srun, 4), State::GaveUp);
+    let (quiet, qrun) = r.handed(AI1);
+    for mark in 1..=3 {
+        r.put(quiet_key(quiet, qrun, mark), State::GaveUp);
+    }
+    // 第 1 回看成、之後連續 3 回沒派出去：算的是最近 3 回，照樣停下。
+    let (later, lrun) = r.handed(AI1);
+    r.put(long_key(later, lrun, 1), State::Done);
+    for k in 2..=4 {
+        r.put(long_key(later, lrun, k), State::GaveUp);
+    }
+    r.tick_after(SEC);
+    assert!(
+        matches!(r.status(later), Status::WaitingYou { .. }),
+        "第 1 回看成過，之後連續 3 回沒派出去卻沒停下"
+    );
+    assert_eq!(r.running(seen).1, srun, "中間看成過一回還停下");
+    assert_eq!(r.running(quiet).1, qrun, "安靜那種連續沒派出去就停下");
 }

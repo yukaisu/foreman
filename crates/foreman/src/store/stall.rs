@@ -11,7 +11,9 @@
 use super::{ALERT_STALL_FINE, Act, Actor, Applied, JobId, Millis, StoreError};
 use super::{apply, checkup};
 use crate::worker::checkup::when;
-use crate::worker::stall::{LOOKS_MAX, Look, QUIET_MIN, REPEAT_MIN, look_code, look_word};
+use crate::worker::stall::{
+    LONG_MIN, LOOKS_MAX, Look, QUIET_MIN, REPEAT_MIN, UNSEEN_MAX, look_code, look_word,
+};
 use foreman_core::decide::{Event, Note, Status};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
@@ -62,7 +64,7 @@ impl State {
 pub enum Ring {
     /// 滿 15 分鐘沒有新動作。
     Quiet,
-    /// 一格做太久（之後的改動才產生，先放好免得重建表）。
+    /// 一格每做滿 `stall::LONG_MIN` 分鐘；第幾回是做滿了幾個 `LONG_MIN`（不是時刻）。
     Long,
     /// 同一個動作得到同樣結果出現滿 `stall::REPEAT_MIN` 次；第幾回是那一種第一次回來的時刻。
     Repeat,
@@ -127,7 +129,7 @@ pub struct StallCheck {
     pub action: Option<Action>,
     /// 沒看成是額度的事（排不到、看的 AI 自己撞額度），不是那件工作的事。
     pub no_fault: bool,
-    /// 為什麼響的細節（第 76 版起）：只有 `Repeat` 那種寫一行白話，派查的 AI 時原樣帶給它；其他是空的。
+    /// 為什麼響的細節（第 76 版起）：`Repeat` 與 `Long` 那種寫一行白話，派查的 AI 時原樣帶給它；`Quiet` 是空的。
     pub detail: Option<String>,
 }
 
@@ -224,7 +226,7 @@ pub(super) fn running_lookers(conn: &Connection) -> Result<usize, StoreError> {
 /// 寫看 AI 有沒有卡住那一列（巡查的工人層寫）。不動工作、不加版本號。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StallWrite {
-    /// 響了：還沒有這一列才寫。`detail` 是為什麼響的細節（只有 `Repeat` 那種有）。
+    /// 響了：還沒有這一列才寫。`detail` 是為什麼響的細節（`Repeat`、`Long` 那種有）。
     Queue {
         key: Key,
         now: Millis,
@@ -506,7 +508,8 @@ fn judge(tx: &Transaction, c: &StallCheck, doer_alive: bool) -> Result<Option<Pl
     }
     // 看的這段時間又動了：判斷時它還安靜，現在已經不是那個狀況。重複同一動作那種響的時候它本來就一直在動，
     // 照這樣判每一列都會被當成又動了、永遠不重做，所以不判（tests/stall_act_flow.rs 的
-    // a_repeat_ring_acts_even_while_it_keeps_moving 守著）。滿 90 分鐘那種還沒有地方會排。
+    // a_repeat_ring_acts_even_while_it_keeps_moving 守著）。做滿幾分鐘那種要抓的正是一直在動卻沒往前走的，
+    // 一樣不判（tests/stall_act_flow.rs 一直有輸出做滿 90 分鐘判卡住那支守著）。
     match k.ring {
         Ring::Quiet => {
             let last: Option<Millis> = tx.query_row(
@@ -524,6 +527,9 @@ fn judge(tx: &Transaction, c: &StallCheck, doer_alive: bool) -> Result<Option<Pl
         (State::Done, Some(Look::Stuck)) => Plan::Stalled(looked_said(c)),
         (State::Done, Some(Look::Fine)) => Plan::Nothing(Action::None),
         (State::Done, Some(Look::Unsure) | None) => Plan::Broken(stop_reason(c, &[])),
+        (State::GaveUp, _) if c.no_fault && unseen_in_a_row(tx, c)? => {
+            Plan::Broken(unseen_reason(c))
+        }
         (State::GaveUp, _) if c.no_fault => Plan::Nothing(Action::Unseen),
         (State::GaveUp, _) => Plan::Broken(stop_reason(c, &[])),
         (State::Capped, _) => Plan::Broken(stop_reason(c, &of_run(tx, k.job, k.run)?)),
@@ -603,13 +609,50 @@ fn looked_said(c: &StallCheck) -> String {
     format!("另一個 AI 看過：{found}{advice}")
 }
 
+/// 同一次執行做滿幾分鐘那種，到這一列為止最近 `UNSEEN_MAX` 回都沒派出去（`no_fault` 的沒看成）：派不出去等於看不出來，
+/// 不停的話擋多久，卡住的 AI 就跑多久。安靜、重複那兩種響的時刻不固定，沒有「連續幾回」，沒派出去照舊不打斷。
+/// 拿掉它 tests/stall_act_flow.rs 連續 3 回沒派出去那支紅。
+fn unseen_in_a_row(tx: &Transaction, c: &StallCheck) -> Result<bool, StoreError> {
+    match c.key.ring {
+        Ring::Long => {}
+        Ring::Quiet | Ring::Repeat => return Ok(false),
+    }
+    let rows = of_run(tx, c.key.job, c.key.run)?;
+    let mut longs: Vec<&StallCheck> = (rows.iter())
+        .filter(|r| r.key.ring == Ring::Long && r.key.mark <= c.key.mark)
+        .collect();
+    longs.sort_by_key(|r| r.key.mark);
+    let last = &longs[longs.len().saturating_sub(UNSEEN_MAX)..];
+    Ok(last.len() == UNSEEN_MAX && (last.iter()).all(|r| r.state == State::GaveUp && r.no_fault))
+}
+
+/// 連續幾回沒派出去、停下等你的原因。
+fn unseen_reason(c: &StallCheck) -> String {
+    // 原因自己帶句號時拿掉，不印成「…了。）」。
+    let why = c
+        .why
+        .as_deref()
+        .unwrap_or("沒寫原因")
+        .trim_end_matches('。');
+    format!(
+        "另一個 AI 連續 {UNSEEN_MAX} 回都沒能去看它有沒有卡住（最近一回：{}，{why}），看不出它有沒有卡住，先停下等你。",
+        ring_said(c)
+    )
+}
+
+/// 為什麼叫它去看，一句白話：有存細節（重複那種寫是什麼動作、回來的開頭；做滿幾分鐘那種寫做滿幾分鐘）就用細節，
+/// 沒有用 `Ring::words`。帶給查的 AI（`stall_round.rs`）與停下原因共用。
+pub fn ring_said(c: &StallCheck) -> String {
+    match (c.key.ring, c.detail.as_deref()) {
+        (Ring::Repeat | Ring::Long, Some(detail)) => detail.to_string(),
+        (Ring::Quiet | Ring::Repeat | Ring::Long, _) => c.key.ring.words().to_string(),
+    }
+}
+
 /// 停下等你時的原因（看不出來、沒看成、看過 3 次又響）。`rows` 是這次執行所有的列（看過 3 次那種列前幾次用）。
 pub fn stop_reason(c: &StallCheck, rows: &[StallCheck]) -> String {
-    // 重複那種寫存下來的細節（是什麼動作、回來的開頭），你不用自己翻紀錄找重複了什麼。
-    let ring = match (c.key.ring, c.detail.as_deref()) {
-        (Ring::Repeat, Some(detail)) => detail,
-        _ => c.key.ring.words(),
-    };
+    // 寫存下來的細節（重複了什麼、做滿幾分鐘），你不用自己翻紀錄。
+    let ring = ring_said(c);
     match c.state {
         State::GaveUp => {
             let why = sentence(Some(c.why.as_deref().unwrap_or("沒寫原因")));
@@ -647,11 +690,12 @@ pub fn before_line(c: &StallCheck) -> Option<String> {
         State::Todo | State::Running | State::Skipped | State::Capped => return None,
     };
     let found = c.found.clone().unwrap_or_default();
-    Some(format!(
-        "{}　{}　{what}　{found}",
-        when(Some(c.at)),
-        c.key.ring.words()
-    ))
+    // 做滿幾分鐘那種的細節只有一句，寫出來分得出是第幾回；重複那種的細節太長，一列一行放不下。
+    let ring = match (c.key.ring, c.detail.as_deref()) {
+        (Ring::Long, Some(detail)) => detail,
+        (Ring::Quiet | Ring::Repeat | Ring::Long, _) => c.key.ring.words(),
+    };
+    Some(format!("{}　{ring}　{what}　{found}", when(Some(c.at))))
 }
 
 /// 給人看的五種（`job show` 歷史、網頁摘要；代號是網頁格式說明那份的正本）。`skipped` 不給人看。
@@ -890,11 +934,10 @@ fn misses_part(misses: &[Miss], shown: usize) -> String {
 }
 
 /// 提醒裡講的是整種訊號的標準，所以帶門檻的數字（從常數來，標準改了跟著改）；`Ring::words` 是給查的 AI 看的白話，不帶數字。
-/// 做很久那種還沒有門檻常數，先用白話。
 pub fn ring_name(ring: Ring) -> String {
     match ring {
         Ring::Quiet => format!("{QUIET_MIN} 分鐘沒有新動作"),
-        Ring::Long => Ring::Long.words().to_string(),
+        Ring::Long => format!("每做滿 {LONG_MIN} 分鐘"),
         Ring::Repeat => format!("同一動作重複 {REPEAT_MIN} 次"),
     }
 }

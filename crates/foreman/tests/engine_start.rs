@@ -7,7 +7,8 @@
 //! 3. 要等的被放棄：下一輪停在第 0 格等你；人核准就從第 0 格走（還有別件沒做完、時間沒到也一樣）；
 //!    另一件停下後放得掉。
 //! 4. 時限（AI 格子）：從交給工人那一刻算，差一毫秒不判、滿了判沒做完並記一筆叫停，下一輪叫停交給 hand。
-//! 5. AI 格子沒寫時限：用預設的 120 分鐘，差一毫秒不判、滿了判沒做完並叫停；沒交給工人（沒有 hand）不判。
+//! 5. AI 格子沒寫時限：有人看的（一般的表）走到 600 分鐘都不判；沒人看的（紅隊表）用預設的 120 分鐘，差一毫秒不判、
+//!    滿了判沒做完並叫停；寫了時限的沒交給工人（沒有 hand）不判。統籌工作起來看沒寫時限也是 120，直接問 `ai_limit`。
 //! 6. 巡查隔了 30 秒以上才回來（含重開巡查）：那一輪不判，起點算到回來那一刻，再滿時限才判。
 //! 7. 時限（程式格子）：對外動作一直出錯、跨輪還在跑的，從開始做那一刻算，滿了判沒做完。
 //! 8. 按過開始的工作被手改到開始不了（執行編號用完）：送開始被拒，記一次錯，之後幾輪不再送也不再記。
@@ -26,7 +27,7 @@ use engine_common::{
     open_effects, started, status, tables_dir,
 };
 use foreman::engine::outside::{AppendLog, Outside};
-use foreman::engine::{DEFAULT_AI_MIN, Engine, Hand, NoHand, Report, Store};
+use foreman::engine::{DEFAULT_UNWATCHED_MIN, Engine, Hand, NoHand, Report, Store, ai_limit};
 use foreman::load::Load;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
@@ -244,7 +245,7 @@ fn ai_step_over_its_limit_is_broken_and_stopped() {
 }
 
 #[test]
-fn ai_step_without_a_limit_stops_at_120_minutes_once_handed_out() {
+fn a_watched_ai_step_without_a_limit_is_never_timed_out() {
     let (db, writer, clock) = setup("timeout-none");
     let t0 = NOW + 1_000;
     clock.set(t0);
@@ -252,34 +253,71 @@ fn ai_step_without_a_limit_stops_at_120_minutes_once_handed_out() {
     let free = h.open_job(started(AI1, "沒寫時限")).unwrap();
     let mut e = engine(&db, &h, ScriptHand::default());
     // 每 20 秒走一輪：隔 30 秒以上會被當成巡查停過、重新算。
-    assert_eq!(
-        DEFAULT_AI_MIN, 120,
-        "改預設值要連 README 與步驟表範例一起改"
-    );
-    let limit = 120 * MIN;
-    let rounds = limit / 20_000;
-    for at in (0..rounds).map(|i| i * 20_000).chain([limit - 1]) {
+    let end = 600 * MIN;
+    for at in (0..=end / 20_000).map(|i| i * 20_000) {
         let r = tick_at(&mut e, &clock, t0 + at);
-        assert!(r.timed_out.is_empty(), "交出去 {at} 毫秒就判逾時");
+        assert!(
+            r.timed_out.is_empty(),
+            "有人看的格子交出去 {at} 毫秒就判逾時"
+        );
     }
     assert_eq!(status(&db, free), Status::Running { step: 0, run: 1 });
-    let r = tick_at(&mut e, &clock, t0 + limit);
-    assert_eq!(r.timed_out, vec![(free, 1)], "滿 120 分鐘那輪判沒做完");
-    assert_eq!(status(&db, free), timed_out_after(120, 2));
-    tick_at(&mut e, &clock, t0 + limit + 1_000);
-    assert_eq!(e.hand().stops, vec![(free, 1)], "叫停交給了工人");
+    assert!(e.hand().stops.is_empty(), "沒有叫停");
+    println!("改後：有人看的 AI 格子沒寫時限，做 600 分鐘還在跑（改由另一個 AI 每 90 分鐘看一次）");
 
-    // 沒有 hand：AI 那筆一直沒交出去，排隊的時間不算。
+    // 寫了時限的沒有 hand：AI 那筆一直沒交出去，排隊的時間不算。
     let (db, writer, clock) = setup("timeout-queued");
     clock.set(t0);
     let h = writer.handle();
-    let queued = h.open_job(started(AI1, "沒交出去")).unwrap();
+    let queued = h.open_job(started(AI1_LIMIT, "沒交出去")).unwrap();
     let mut e = engine(&db, &h, NoHand);
-    for i in 0..=rounds + 3 {
+    for i in 0..=6 {
         let r = tick_at(&mut e, &clock, t0 + i * 20_000);
         assert!(r.timed_out.is_empty(), "還沒交給工人就判了");
     }
     assert_eq!(status(&db, queued), Status::Running { step: 0, run: 1 });
+}
+
+#[test]
+fn an_unwatched_ai_step_without_a_limit_stops_at_120_minutes() {
+    let (db, writer, clock) = setup("timeout-redteam");
+    let t0 = NOW + 1_000;
+    clock.set(t0);
+    let h = writer.handle();
+    let redteam = AI1.replace("format = 1\n", "format = 6\nredteam = true\n");
+    let job = h.open_job(started(&redteam, "紅隊沒寫時限")).unwrap();
+    let mut e = engine(&db, &h, ScriptHand::default());
+    assert_eq!(
+        DEFAULT_UNWATCHED_MIN, 120,
+        "改預設值要連 README 與步驟表範例一起改"
+    );
+    let limit = 120 * MIN;
+    for at in (0..limit / 20_000).map(|i| i * 20_000).chain([limit - 1]) {
+        let r = tick_at(&mut e, &clock, t0 + at);
+        assert!(r.timed_out.is_empty(), "交出去 {at} 毫秒就判逾時");
+    }
+    assert_eq!(status(&db, job), Status::Running { step: 0, run: 1 });
+    let r = tick_at(&mut e, &clock, t0 + limit);
+    assert_eq!(r.timed_out, vec![(job, 1)], "滿 120 分鐘那輪判沒做完");
+    assert_eq!(status(&db, job), timed_out_after(120, 2));
+    tick_at(&mut e, &clock, t0 + limit + 1_000);
+    assert_eq!(e.hand().stops, vec![(job, 1)], "叫停交給了工人");
+    println!("改後：紅隊表的 AI 格子沒寫時限，照舊滿 120 分鐘停下");
+}
+
+/// 時限怎麼算只有 `ai_limit` 一處（巡查與派工單的題目都叫它）：有人看的沒寫是空的，沒人看的沒寫是 120，寫了照寫的。
+#[test]
+fn the_limit_is_left_out_only_where_someone_watches() {
+    let table = |text: &str| foreman_core::table::parse(text).unwrap();
+    assert_eq!(ai_limit(&table(AI1), 0), None, "有人看的沒寫");
+    assert_eq!(ai_limit(&table(AI1_LIMIT), 0), Some(1), "寫了照寫的");
+    let redteam = AI1.replace("format = 1\n", "format = 6\nredteam = true\n");
+    assert_eq!(ai_limit(&table(&redteam), 0), Some(120), "紅隊表沒寫");
+    let lead = "title = \"統籌\"\nname = \"lead\"\nformat = 15\n\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\nprompt = \"wake.md\"\n";
+    assert_eq!(ai_limit(&table(lead), 0), Some(120), "統籌工作起來看沒寫");
+    let lead30 = format!("{lead}timeout_min = 30\n");
+    assert_eq!(ai_limit(&table(&lead30), 0), Some(30), "統籌工作起來看寫了");
+    assert_eq!(ai_limit(&table(PROG1_LIMIT), 0), None, "程式格子不歸這裡管");
 }
 
 #[test]

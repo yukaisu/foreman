@@ -374,6 +374,7 @@ fn talk_raw_fits() {
         assert!(!raw.contains('\n'), "{raw}");
     }
     assert!(talk_raw(Ring::Repeat, &big, &[]).starts_with("「同一動作重複 6 次」"));
+    assert!(talk_raw(Ring::Long, &big, &[]).starts_with("「每做滿 90 分鐘」"));
     let raw = talk_raw(Ring::Quiet, &[7, 7, 8], &[]);
     assert!(raw.contains("工作 #7（2 次）、#8。"), "{raw}");
     let one = Miss {

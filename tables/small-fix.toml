@@ -120,7 +120,6 @@ kind = "ai"
 label = "實作"
 prompt = "prompts/small/implement.md"
 model = "opus"
-timeout_min = 120
 reads = ["brief"]
 gives = ["pr"]
 keeps_changes = true
