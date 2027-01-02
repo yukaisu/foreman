@@ -3212,6 +3212,14 @@ fn who_can_see_the_project_decides_push_or_keep_here() {
         ),
         ("找不到", vec![("repo", missing)], Want::Here(UNKNOWN)),
         (
+            "403 在第二行",
+            vec![(
+                "repo",
+                json!({"error": "warning: x\ngh: Forbidden (HTTP 403)"}),
+            )],
+            Want::Here(UNKNOWN),
+        ),
+        (
             "看不懂",
             vec![("repo", json!("<html>"))],
             Want::Here(UNKNOWN),
@@ -3394,10 +3402,10 @@ fn what_would_block_a_push_does_not_block_keeping_here() {
     }
 }
 
-/// 存好之後檔不見了、或換成別的分支打包的：一天後不刪、停下寫原因。
+/// 存好之後檔不見了、換成別的分支打包的、檔頭後面壞掉的：一天後不刪、停下寫原因。
 #[test]
 fn a_kept_file_that_went_missing_or_changed_keeps_the_folders() {
-    for case in ["gone", "other"] {
+    for case in ["gone", "other", "cut"] {
         let s = site(&format!("here-lost-{case}"));
         s.opened(1);
         ai_writes(&s, "src/lib.rs", "pub fn a() { 7; }\n");
@@ -3406,6 +3414,11 @@ fn a_kept_file_that_went_missing_or_changed_keeps_the_folders() {
         let file = bundle_path(&s);
         if case == "gone" {
             std::fs::remove_file(&file).unwrap();
+        } else if case == "cut" {
+            // 只留檔頭（到第一個空行）再多幾個位元組：讀得出那一顆，拿不回東西。
+            let bytes = std::fs::read(&file).unwrap();
+            let end = bytes.windows(2).position(|w| w == b"\n\n").unwrap() + 2;
+            std::fs::write(&file, &bytes[..end + 10]).unwrap();
         } else {
             let c = s.control(1);
             let tree = sh_git(&c, &["rev-parse", "origin/main^{tree}"]);
@@ -3441,7 +3454,7 @@ fn a_kept_file_that_went_missing_or_changed_keeps_the_folders() {
         assert_eq!(got.state, "stuck", "{case}：{got:?}");
         assert!(
             got.detail
-                .contains("存好的檔不見了，或裡面不是存好的那一顆"),
+                .contains("存好的檔不見了、壞了，或裡面不是存好的那一顆"),
             "{case}：{got:?}"
         );
         assert!(s.ai(1).exists() && s.control(1).exists(), "{case}");

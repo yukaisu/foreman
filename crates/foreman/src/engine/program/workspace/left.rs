@@ -475,7 +475,7 @@ pub fn differ(control: &Path, was: &Shape, now: &Shape) -> Vec<String> {
         }
     }
     if was.bundle != now.bundle {
-        out.push("存好的檔不見了，或裡面不是存好的那一顆".to_string());
+        out.push("存好的檔不見了、壞了，或裡面不是存好的那一顆".to_string());
     }
     out
 }
@@ -602,6 +602,14 @@ pub fn bundle_head(control: &Path, bundle: &Path) -> Option<String> {
     let (sha, name) = lines.next()?.split_once(' ')?;
     let sane = sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit());
     (lines.next().is_none() && sane && name.starts_with("refs/heads/")).then(|| sha.to_string())
+}
+
+/// 存好的檔記進 `Shape.bundle` 的樣子：「裡面那一顆 整個檔的 SHA-256」。只記那一顆不夠：檔壞在檔頭後面照樣讀得出那一顆
+/// （`git bundle verify` 也只看檔頭），整個檔的雜湊才認得出來。讀不到回 `None`。
+pub fn bundle_seal(control: &Path, bundle: &Path) -> Option<String> {
+    let head = bundle_head(control, bundle)?;
+    let bytes = std::fs::read(bundle).ok()?;
+    Some(format!("{head} {}", hash(&bytes)))
 }
 
 /// 這次放棄存好的檔（`<keep>-<放棄的時間>.bundle`）：同一件再放棄一次是另一個檔，不會蓋掉上一次的。

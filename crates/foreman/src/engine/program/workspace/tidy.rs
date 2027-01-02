@@ -42,7 +42,7 @@
 //!    - 別人也看得到（公開、內部、不止一個帳號、有邀請中的、GitHub 回沒權限或找不到、遠端不在 GitHub）→ 存成這台的檔
 //!      `<keep>-<放棄的時間>.bundle`（`save_here`，只裝主分支沒有的提交），不推，下面分岔、拿掉的提交、`.github/`、金鑰那幾道都不走
 //!      （推上去才要查）。先清上次留下的半份與鎖檔；檔已經在（同一次放棄重試）→ 裡面那一顆在 HEAD 的歷史裡才重存，接不上的卡住、不蓋。
-//!      先試寫一次，寫不進去（硬碟滿、沒權限）→ 再試；之後 git 才回錯、`verify` 沒過 → 卡住。`mark("tidy:saved-here")`。
+//!      先試寫 1 MB，寫不進去（硬碟已經滿、沒權限）→ 再試；之後 git 才回錯（含打包到一半才滿）、`verify` 沒過 → 卡住。`mark("tidy:saved-here")`。
 //!      派工單沒有 `dropped` 那格（升級前排的）→ 沒地方放，卡住、不推。
 //!    - 問不到（連不上、`gh` 沒登入或沒裝）→ 再試，不推也不存。
 //!    - 只有你看得到：遠端同名分支不在、或是 HEAD 的祖先 → 推（只往前推）；兩邊分岔 → 卡住。
@@ -63,7 +63,7 @@
 //! 1. 三種資料夾都不在 → 只剩暫存處，清完交 `done`。控制程式那份不在、記的卻是在 → 卡住。
 //! 2. 有 `tidy-deleting`、AI 那份不在、記的是在 → 上次比過、刪到一半被砍，接著刪。其他情況有這個記號，先刪掉再從頭比。
 //! 3. 有程式在兩份裡（讀 `/proc`，列不出來也算）→ 交 `todo`、不帶 `tidy_saved`，巡查往後 5 分鐘。
-//! 4. 重量一次跟 `left` 整份一樣（存成檔的，檔裡那一顆也要一樣：`git bundle list-heads` 唯一那一行）→ 寫 `tidy-deleting` → `workspace::remove_copies`（AI 那份、控制程式那份、`.kept-` 舊份、暫存處、
+//! 4. 重量一次跟 `left` 整份一樣（存成檔的，檔裡那一顆與整個檔的雜湊也要一樣：`left::bundle_seal`）→ 寫 `tidy-deleting` → `workspace::remove_copies`（AI 那份、控制程式那份、`.kept-` 舊份、暫存處、
 //!    歸屬記號，`cleanup:ai`、`cleanup:control`）→ 刪 `.left.json` → `done`「兩份資料夾已刪」。
 //! 5. 不一樣（含存好的檔不見了、裡面換成別的）、記下的樣子讀不懂、不見、不是這次放棄的 → `stuck`，原因寫哪一份哪裡不一樣，
 //!    資料夾都留著，什麼都不存。存好的檔兩段都不刪：放棄錯了拿回來用。
@@ -476,9 +476,10 @@ fn measure(
     };
     let mut shape = left::measure(&ws.ai, control, &kept_copies(&ws.ai, job)?, &froms)?;
     // 第二段：存成檔的，再讀一次檔裡那一顆（檔不見、讀不出、換成別的都會跟記下的不一樣，`differ` 寫得出原因）。
+    // 裡面那一顆加上整個檔的雜湊（`left::bundle_seal`）：檔壞在檔頭後面也認得出來。
     if before.is_some_and(|b| b.bundle.is_some()) {
         shape.bundle = (ws.dropped.as_ref())
-            .and_then(|d| left::bundle_head(control, &left::bundle_file(&d.keep, d.since)));
+            .and_then(|d| left::bundle_seal(control, &left::bundle_file(&d.keep, d.since)));
     }
     Ok(shape)
 }
@@ -534,8 +535,8 @@ fn settle_left(
         return Ok(Left::Again);
     }
     if let Some(file) = bundle {
-        match left::bundle_head(control, file) {
-            Some(h) if h == saved_head => left.bundle = Some(h),
+        match left::bundle_seal(control, file) {
+            Some(seal) if seal.split(' ').next() == Some(saved_head) => left.bundle = Some(seal),
             _ => return Ok(Left::Again),
         }
     }
@@ -1270,8 +1271,9 @@ fn save_here(
         true
     };
     if fresh {
-        // 先試寫一次：硬碟滿、沒權限晚點再試；試寫過了 git 才回錯的，再試也一樣，卡住。
-        if let Err(e) = std::fs::write(&part, b"") {
+        // 先試寫一次（真的寫 1 MB 進硬碟，空檔在硬碟滿時照樣建得出來）：硬碟已經滿了、沒權限晚點再試；
+        // 試寫過了 git 才回錯的（含打包到一半才滿），再試多半一樣，卡住等你看。
+        if let Err(e) = probe(&part) {
             return Ok(Kept::Later(unwritable(&part, &e)));
         }
         let main = workspace::main_ref(&ws.project.branch);
@@ -1326,6 +1328,16 @@ fn restore(ws: &OrderWorkspace, bundle: &Path, b: &str) -> String {
         "git -C {repo} fetch origin && {}",
         fetch_cmd(&ws.project.path, bundle, b, b)
     )
+}
+
+/// 在存好的檔那個位置真的寫 1 MB 再刪掉：寫得進去才打包。
+fn probe(part: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(part)?;
+    f.write_all(&vec![0u8; 1 << 20])?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::remove_file(part)
 }
 
 /// 存好的檔寫不進去的那句（晚點再試）。

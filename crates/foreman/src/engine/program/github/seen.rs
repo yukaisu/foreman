@@ -99,9 +99,16 @@ pub fn seen_by_others(gh: &Gh) -> Seen {
 
 /// 問一條、讀成 JSON；問不到或答得出「查不出來」的直接回最後結果。
 fn ask(gh: &Gh, what: SeenAsk) -> Result<Value, Seen> {
-    let out = match gh_ok(gh.who_sees(what)) {
+    let asked = gh.who_sees(what);
+    // 整段錯誤訊息都看：`gh` 有時在 HTTP 那行前面先印一行警告，`gh_ok` 只留第一行。
+    if let Ok(o) = &asked
+        && o.code != 0
+        && refused(&o.stderr)
+    {
+        return Err(Seen::Others(Why::Unknown));
+    }
+    let out = match gh_ok(asked) {
         Ok(out) => out,
-        Err(Step::Flaky(why)) if refused(&why) => return Err(Seen::Others(Why::Unknown)),
         Err(Step::Flaky(why)) => return Err(Seen::Retry(Later::Flaky(why))),
         Err(Step::LoggedOut) => return Err(Seen::Retry(Later::LoggedOut)),
         Err(Step::NoGh) => return Err(Seen::Retry(Later::NoGh)),
