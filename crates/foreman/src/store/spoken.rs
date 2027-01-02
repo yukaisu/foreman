@@ -352,12 +352,22 @@ const DROP: &str = "放棄";
 /// 「放棄」前面的這幾種講法是在說不要這件，不是不要放棄：拿掉再看剩下的。長的放前面，先拿掉。
 const DROP_PHRASES: &[&str] = &["不要做了", "不要了", "不做了", "不用了", "不需要了"];
 /// 拿掉上面那幾種之後，還有任一個就算帶否定。看單字不看詞：一個詞一個詞補，總有換個講法漏掉的
-/// （「不要放棄」「不用放棄」「不放棄」「沒有要放棄」）。代價是「沒問題，放棄」這種也擋，他多說一次。
-const DROP_NOT: &[char] = &['不', '沒', '別', '免', '甭'];
-/// 要晚點或捨不得：「明天再放棄」「放棄之前先跟我講」「放棄太可惜了」。
-const DROP_LATER: &[&str] = &["再", "留", "晚", "之前", "以前", "可惜", "太早"];
+/// （「不要放棄」「不用放棄」「不放棄」「沒有要放棄」「無需放棄」「勿放棄」）。簡體的「没」也算。
+/// 代價是「沒問題，放棄」「無所謂，放棄」這種也擋，他多說一次。
+const DROP_NOT: &[char] = &[
+    '不', '沒', '没', '別', '别', '免', '甭', '無', '无', '勿', '莫', '毋', '未',
+];
+/// 英文的否定字（整個字、不分大小寫；`don't` 的撇號前後都算字界）。
+const DROP_NOT_EN: &[&str] = &["no", "not", "don", "dont", "never", "nope"];
+/// 要晚點或捨不得：「明天再放棄」「放棄之前先跟我講」「放棄太可惜了」「暫緩放棄」。
+const DROP_LATER: &[&str] = &[
+    "再", "留", "晚", "之前", "以前", "可惜", "太早", "暫緩", "稍後", "改天", "下週", "下周",
+    "下次", "以後",
+];
+/// 附條件或在選：「如果 CI 一直紅就放棄」「放棄還是繼續」「放棄或繼續做」。
+const DROP_IF: &[&str] = &["如果", "要是", "假如", "萬一", "的話", "還是", "或"];
 
-/// 放棄時不算答應：沒說「放棄」；拿掉「放棄」前面的「不要了」這類之後，在問、猶豫，或帶否定、要晚點的字。
+/// 放棄時不算答應：沒說「放棄」；拿掉「放棄」前面的「不要了」這類之後，在問、猶豫，或帶否定、要晚點、附條件或在選的字。
 /// 只擋得到字面上的，「明天處理掉」這種意思上的擋不到。
 fn not_dropping(text: &str) -> bool {
     let Some(at) = text.find(DROP) else {
@@ -366,7 +376,14 @@ fn not_dropping(text: &str) -> bool {
     let (head, tail) = text.split_at(at);
     let head = (DROP_PHRASES.iter()).fold(head.to_string(), |h, p| h.replace(p, ""));
     let rest = format!("{head}{tail}");
-    unsure(&rest) || rest.contains(DROP_NOT) || DROP_LATER.iter().any(|w| rest.contains(w))
+    let english = rest.split(|c: char| !c.is_ascii_alphabetic());
+    let english_no = english
+        .map(str::to_ascii_lowercase)
+        .any(|w| DROP_NOT_EN.contains(&w.as_str()));
+    unsure(&rest)
+        || rest.contains(DROP_NOT)
+        || english_no
+        || (DROP_LATER.iter().chain(DROP_IF)).any(|w| rest.contains(w))
 }
 
 /// 退回時他只叫了這件、沒說要改什麼：拿掉開場的「接手」這類字之後，剩下的只有編號

@@ -394,12 +394,25 @@ fn drop_lines(f: &Found, note: &str) -> Result<Vec<String>, StoreError> {
         None => {}
     }
     out.push(
-        "還沒推的改動先推到 GitHub 上這件的分支，分支不刪，之後找得回；還沒開分支的（計畫階段）沒有東西可推。"
+        "有 GitHub 分支的，還沒推的改動先推到這件的分支，分支不刪，之後找得回；還沒開分支的（計畫階段）、專案沒接 GitHub 的沒有地方可推。"
             .to_string(),
     );
     out.push(
         "一天後，AI 改程式用的兩份資料夾這一天沒人動過才刪；動過就留著等他自己處理。".to_string(),
     );
+    if let Read::Ok(r) = &f.read
+        && let Some(run) = r.row.job.status.run()
+    {
+        let kids = f.reader.children(r.row.id, run)?;
+        if !kids.is_empty() {
+            let ids: Vec<String> = kids.iter().map(ToString::to_string).collect();
+            out.push(format!(
+                "底下還沒結束的 {} 件（工作 {}）會跟著放棄。",
+                kids.len(),
+                ids.join("、")
+            ));
+        }
+    }
     let flags = &table::buttons(&seen)["B23"];
     if flags["settles"] == serde_json::json!(true) {
         let job = match &f.read {

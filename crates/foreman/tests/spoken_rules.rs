@@ -576,6 +576,7 @@ fn dropping_needs_the_word_and_no_not_or_later() {
         "對，放棄",
         "放棄吧",
         "這件放棄",
+        "note 寫好了，放棄",
     ] {
         last(give_up(), &after_told(text), None);
     }
@@ -611,6 +612,26 @@ fn dropping_needs_the_word_and_no_not_or_later() {
         "放棄以前問我",
         "放棄太可惜了，留著",
         "現在放棄太早",
+        "無需放棄",
+        "無須放棄",
+        "勿放棄",
+        "莫放棄",
+        "毋須放棄",
+        "未必要放棄",
+        "没有要放棄",
+        "別放棄啦",
+        "don't 放棄",
+        "No，放棄不行",
+        "not 放棄",
+        "如果 CI 一直紅就放棄",
+        "要是不過就放棄",
+        "放棄還是繼續",
+        "放棄或繼續做",
+        "測不過的話就放棄",
+        "暫緩放棄",
+        "稍後放棄",
+        "改天放棄",
+        "下週放棄",
     ] {
         last(give_up(), &after_told(text), Some(No::Unsure));
     }

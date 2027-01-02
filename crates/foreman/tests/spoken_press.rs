@@ -20,7 +20,7 @@ use foreman::inbox::spoken::{
 use foreman::inbox::wire::PressAsk;
 use foreman::store::codes::label;
 use foreman::store::read::Reader;
-use foreman::store::spoken::{BUTTONS, NOT_LISTED, No, SpokenWrite, ticket};
+use foreman::store::spoken::{At, BUTTONS, NOT_LISTED, No, SpokenWrite, button, ticket};
 use foreman::store::{
     Actor, By, HistoryRow, JobId, Millis, Read, SettleAct, SettleHow, StoreError,
 };
@@ -756,16 +756,29 @@ fn a_drop_after_the_pr_closed_or_on_an_undecided_job_is_refused() {
 
     let u = s.w.open("u", "改排序", TABLE, false);
     assert_eq!(readable(&s.w, u).row.place, Place::Undecided);
+    // 票照放棄那顆的算法算（名單認不到這件，`ticket_note` 用不了）：檢查拿掉時會收，才驗得到擋的是「還沒決定去處」。
+    let t = {
+        let reader = Reader::open(&s.w.db).unwrap();
+        let now = ago(s.minute);
+        let (read, side) = data::for_press(&reader, u, now).unwrap().unwrap();
+        let seen = data::seen(&read, &side, now);
+        let b = button("place_drop", At::Card).unwrap();
+        let check = spoken_check(b, row_of(b).unwrap(), &seen, Some("不做了")).unwrap();
+        ticket(
+            &label(u, reader.code(u).unwrap().as_deref()),
+            readable(&s.w, u).row.version,
+            "place_drop",
+            &check,
+        )
+    };
+    let said = format!("{} 放棄吧", label(u, None));
     s.round();
-    s.you(&format!("{} 放棄吧", label(u, None)));
-    let got = s.press_with(
-        u,
-        "place_drop",
-        &format!("{} 放棄吧", label(u, None)),
-        Some("x"),
-        Some("不做了"),
-        false,
-    );
+    s.you(&format!("接手 {u}"));
+    s.ran(&format!("foreman job press {u} place_drop --note 不做了"));
+    s.result(&format!("代按票：{t}"));
+    s.said("要放棄嗎？");
+    s.you(&said);
+    let got = s.press_with(u, "place_drop", &said, Some(&t), Some("不做了"), false);
     assert!(
         matches!(got, Err(StoreError::SpokenRefused { .. })),
         "{got:?}"
@@ -1078,7 +1091,7 @@ fn the_command_turns_away_everyone_but_the_front_tab_ai() {
 }
 
 /// 從指令看合併與放棄：印出 PR、卡上沒人照做的話與「代按不收」、放棄會做什麼與原因，票跟核對用的同一張；
-/// 放棄沒帶原因不印票。接手停在合併、小修〔開始〕時不附票（要 AI 先看），也不再說只收他本人在面板按。
+/// 放棄沒帶原因不印票，底下還有沒結束的子工作時寫會跟著放棄。接手停在合併、小修〔開始〕時不附票（要 AI 先看），也不再說只收他本人在面板按。
 #[test]
 fn looking_at_a_merge_or_a_drop_prints_what_pressing_does() {
     let mut s = Stage::new("cli-look");
@@ -1091,6 +1104,7 @@ fn looking_at_a_merge_or_a_drop_prints_what_pressing_does() {
     let f = s.w.open("f", "匯出的欄名寫錯", START_FLOW, true);
     s.pass(f);
     s.w.you_said(a, "按鈕改成藍色");
+    let (p, _) = s.w.parent("p", "整理首頁", &["換字", "換圖"]);
     let (db, dir) = (s.w.db.clone(), s.w.dir.clone());
     let run = |args: &[&str]| {
         let o = Command::new(env!("CARGO_BIN_EXE_foreman"))
@@ -1142,6 +1156,10 @@ fn looking_at_a_merge_or_a_drop_prints_what_pressing_does() {
         Some(s.ticket_note(a, "place_drop", Some(why))),
         "{look}"
     );
+
+    let (code, look) = run(&["press", &p.to_string(), "place_drop", "--note", why]);
+    assert_eq!(code, Some(0), "{look}");
+    assert!(look.contains("底下還沒結束的 2 件"), "{look}");
 
     for id in [a, f] {
         let (code, took) = run(&["takeover", &id.to_string()]);
