@@ -2604,10 +2604,12 @@ pub(super) fn repick_at(
         )?,
         _ => 0,
     };
-    if !merged && picks::superseded(conn, row.id, q_id)? {
+    // 合併過的也要擋：合併後改選另開（`repick_later.rs`）同一題問過兩次時，兩筆各自能另開一件
+    // （拿掉這兩道 `tests/store_repick_later.rs`「同一題問兩次」會紅）。〔確定改選〕碰到合併過的本來就不收，原因不影響它。
+    if picks::superseded(conn, row.id, q_id)? {
         return Ok((picks::Can::Not(picks::NEWER), merged));
     }
-    if !merged && picks::asked_again_now(conn, row.id, q_id, job)? {
+    if picks::asked_again_now(conn, row.id, q_id, job)? {
         return Ok((picks::Can::Not(picks::NEWER), merged));
     }
     let now = picks::Now {
