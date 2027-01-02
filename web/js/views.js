@@ -1082,6 +1082,8 @@ async function copyText(jobId, key, text, done, failed) {
   copied = { key, say, over: resultFor(jobId) };
   const el = document.querySelector(`[data-copy="${key}"]`);
   if (el) showCopied(el, say);
+  // 新面板那格沒字時不在畫面上：重畫一次，copyRaw 照 copied 把字寫上去。
+  else redrawPanel();
 }
 
 // 〔複製原文〕（B75，只在畫面上動）：讀不出來那件的錯誤原文複製起來；複製不了寫一句。

@@ -707,3 +707,59 @@ test('另一個 AI 在查停下的原因：總表那列沒有類別標籤，寫�
   const failed = jobRow({ ...jobOf(471), state: 'failed' }, 'you', ctx);
   assert.equal(failed.querySelector('.kind')?.textContent, '失敗了');
 });
+
+// 按兩下的按鈕第一下之後不移位（真的位置由 web-check-work.mjs 量；這裡守排的順序與留位置的那格在不在）。
+const kidIndex = (root, pred) => root.kids.findIndex((k) => k instanceof El && (pred(k) || k.all.some(pred)));
+
+test('〔更多〕裡按第一下〔放棄〕：原因框排在那排按鈕上面，浮框往上長、按鈕不被推走', async () => {
+  show(normal());
+  closePop();
+  byK(foot(470), 'pop:more').click();
+  await press(foot(470).querySelector('[data-button="B23"]'));
+  const pop = foot(470).querySelector('.pop');
+  const reason = kidIndex(pop, (e) => e.classList.contains('reason'));
+  const btn = kidIndex(pop, (e) => e.attrs['data-button'] === 'B23');
+  assert.ok(reason >= 0, '按第一下後有原因框');
+  assert.ok(reason < btn, `原因框（第 ${reason} 格）要在〔放棄〕那排（第 ${btn} 格）前面`);
+});
+
+test('按第一下收掉的結果字與提醒：那一行還在、帶著舊字留位置，底部那塊不縮', async () => {
+  show(normal());
+  const j = jobOf(470);
+  // 提醒：「先寫一句」之後他改了那格，提醒收掉但留位置。
+  setDraft('chat:470', '');
+  (await import('../js/act.js')).hint(j, '你打的字還沒送出', 'chat:470');
+  setDraft('chat:470', '改了');
+  const tip = foot(470).querySelector('[data-room="你打的字還沒送出"]');
+  assert.ok(tip, '提醒收掉時那行還在');
+  assert.equal(tip.textContent, '');
+  // 結果字：上一顆成功的「完成」，按別顆第一下時收掉，那格照樣畫出來。
+  await press(popped(421, 'wait').querySelector('[data-button="B22"]'));
+  const done = resultFor(421);
+  assert.equal(done?.phase, 'ok');
+  const b23 = () => foot(421).querySelector('[data-button="B23"]') ?? popped(421, 'more').querySelector('[data-button="B23"]');
+  await press(b23());
+  const said = foot(421).querySelector(`[data-room="${done.text}"]`);
+  assert.ok(said, '收掉的結果字那格還在');
+  assert.equal(said.textContent, '');
+});
+
+test('做到好開著時「做到好中」與〔停〕排在〔更多〕後面；沒開時照原位', () => {
+  show(normal());
+  const acts = () => foot(421).querySelector('.acts');
+  const off = acts();
+  assert.equal(off.querySelector('.thr-on'), null);
+  assert.ok(kidIndex(off, (e) => e.attrs['data-button'] === 'B83') < kidIndex(off, (e) => e.attrs['data-k'] === 'pop:more'));
+  jobOf(421).through = { at: view.now - DAY / 24, stopped: null };
+  const on = acts();
+  const box = on.querySelector('.thr-on');
+  assert.ok(box, '開著時有 .thr-on');
+  assert.ok(box.querySelector('[data-button="B83"]'), '〔停〕在 .thr-on 裡');
+  assert.match(box.textContent, /做到好中/);
+  assert.ok(on.kids.indexOf(box) > kidIndex(on, (e) => e.attrs['data-k'] === 'pop:more'), '排在〔更多〕後面');
+  assert.ok(on.kids.indexOf(box) < kidIndex(on, (e) => e.attrs['data-k'] === 'session'), '〔到編輯器處理〕緊接在後');
+  // 停下來、後端沒給〔停〕（暫停、已結束）：沒東西可搬，不畫空的靠右框把〔到編輯器處理〕擠走。
+  jobOf(421).through = { at: view.now - DAY / 24, stopped: { why: 'look_first' } };
+  delete jobOf(421).buttons.B83;
+  assert.equal(acts().querySelector('.thr-on'), null);
+});
