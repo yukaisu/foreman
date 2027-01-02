@@ -60,7 +60,7 @@ const { LISTS } = await import('../js/lists.js');
 const { openOther, otherView } = await import('../js/work-other.js');
 const { wrapOf, wrapRows } = await import('../js/wrap.js');
 const { opinionBlock, opinionReply } = await import('../js/work-opinion.js');
-const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, laneNote, NOT_DRAWN, priorityButton, renderAct, reopenRow, sessionText, SETTLE_MS, waitInput, WAITS, WHAT_MAX } = await import('../js/work-act.js');
+const { autoArea, choices, closePop, ownArea, codeOf, forgetJob, goLabel, laneNote, NOT_DRAWN, priorityButton, renderAct, reopenRow, sessionText, SETTLE_MS, waitInput, WAITS, WHAT_MAX } = await import('../js/work-act.js');
 
 const DAY = 86_400_000;
 const dir = new URL('../fixtures/', import.meta.url);
@@ -426,6 +426,34 @@ test('自動開始的兩個開關：送相反的值；被擋著的件數與讀�
   assert.match(area().textContent, /還沒開始：#421。讀不到用量：cswap 沒回/, '讀不到用量只講一次');
   s.when_met = null;
   assert.equal(autoArea(view, true, env), null);
+});
+
+test('〔工具自己合〕：收著只有那顆鈕；打開送相反的值，管哪幾個專案照後端列的寫；沒給就不畫', async () => {
+  const fx = normal();
+  const s = show(fx);
+  const area = (open = true) => { const root = new El('div'); root.append(...ownArea(view, open, env).filter(Boolean)); return root; };
+  assert.equal(area(false).querySelector('[data-button]'), null);
+  assert.match(area(false).textContent, /^工具自己合：開/);
+  const on = area().querySelector('[data-button="B103"]');
+  assert.equal(on.attrs['aria-checked'], 'true');
+  assert.match(area().textContent, /管 claude-config、foreman 兩個專案。〔開始〕和核准計畫照舊等你按/);
+  assert.match(area().textContent, /這些專案的工作照舊等你按〔合併〕/);
+  await press(on);
+  assert.deepEqual(sent.map((b) => [b.action, b.job, b.input]), [['own_merge_set', null, { on: false }]]);
+  // 關著：字跟著換、送出的是打開；只標了一個專案時不寫「兩個」。
+  s.own_merge = { on: false, projects: ['foreman'] };
+  assert.match(area(false).textContent, /^工具自己合：關/);
+  assert.match(area().textContent, /管 foreman 一個專案。/);
+  assert.match(area().textContent, /這個專案的工作照舊等你按/);
+  await press(area().querySelector('[data-button="B103"]'));
+  assert.deepEqual(sent.at(-1).input, { on: true });
+  s.own_merge = { on: false, projects: [] };
+  assert.match(area().textContent, /管 還沒有標成自己的工具的專案。/);
+  // 沒配對：按不動、寫原因。
+  show(fx, { paired: false });
+  assert.ok(area().querySelectorAll('[data-button]').every((e) => e.disabled));
+  view.snapshot.own_merge = null;
+  assert.equal(ownArea(view, true, env), null);
 });
 
 test('等什麼、為什麼還沒開始，都寫得出來', () => {

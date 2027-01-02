@@ -1062,6 +1062,15 @@ test('agreedLine：只勾〔檢查過了就自己合〕、停在合併、有話�
   for (const [name, j] of none.slice(1)) assert.equal(agreedLine(j, yours), null, name);
 });
 
+test('agreedLine：〔工具自己合〕管到、停下來的，照後端給的原因寫；沒停下的照舊看勾了沒', () => {
+  const job = (own) => ({ you: { kind: 'merge' }, grants: { merge: false }, through: null, words: [], own });
+  const loose = { why: 'look_first', raw: '放鬆了：以前回覆超過 40 行就擋下，合進去之後只印出提醒' };
+  assert.equal(agreedLine(job({ stopped: loose })), '停下來了：審的人說要先給你看——放鬆了：以前回覆超過 40 行就擋下，合進去之後只印出提醒');
+  assert.equal(agreedLine(job({ stopped: { why: 'not_reviewed', raw: null } })), '停下來了：最後一次改完之後，還沒有另一個 AI 審過');
+  assert.equal(agreedLine(job({ stopped: null })), null, '管到、沒停下：不寫');
+  assert.equal(agreedLine(job(null)), null, '沒管到：不寫');
+});
+
 test('失敗卡「另一個 AI」那列：五種狀態、三種判斷、過了預計時間、認不得的不畫', () => {
   const say = (c, now = NOW) => checkupText(c, now, TZ);
   const due = NOW + 49 * MIN; // 12/9 10:49

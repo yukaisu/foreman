@@ -435,7 +435,7 @@ export function ownArea(view, open, env) {
   const ctx = { up: view.transport === 'up', snapshot: s };
   const rs = rowState('own_merge');
   const names = Array.isArray(o.projects) ? o.projects.filter((p) => typeof p === 'string') : [];
-  const n = names.length === 2 ? '兩' : String(names.length);
+  const n = ['', '一', '兩', '三'][names.length] ?? `${names.length} `;
   const these = names.length ? `${names.join('、')} ${n}個專案` : '還沒有標成自己的工具的專案';
   const all = !ctx.up ? 'offline' : s.paired !== true ? 'unpaired' : s.buttons_open !== true ? 'buttons_off' : null;
   return [
