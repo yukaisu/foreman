@@ -1,7 +1,7 @@
 // 新面板（work.html）的資料：整包首頁資料進、要畫的結構出。純函式，不碰畫面、不讀真的時鐘；時間與時區由呼叫端給。
 // 每件多一包 `card`（類型、在哪一欄、說明各列）時用它；沒有時只寫現有欄位說得出來的，說不出來的不給、畫面就不畫。
 import { isOpenNotice } from './board.js';
-import { ago, blockedLabel, CHECKING_SAY, checkingDue, headline, HELD_BY, idleFrom, KIND_LABEL, lasted, monthDay, resetText, retryName, retrySentence, spanLabel, stepSay, sysLines, throughSince, TRACKS, waited, waitsText, waitText, whenLabel, withCodes } from './text.js';
+import { ago, blockedLabel, CHECKING_SAY, checkingDue, dateLabel, headline, HELD_BY, idleFrom, KIND_LABEL, lasted, monthDay, partsIn, resetText, retryName, retrySentence, spanLabel, stepSay, sysLines, throughSince, TRACKS, waited, waitsText, waitText, whenLabel, withCodes } from './text.js';
 
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -229,10 +229,29 @@ function ageOf(since, now) {
   return { text, level: days >= 7 ? 3 : days >= 3 ? 2 : 1 };
 }
 
-// 同一欄：新的、看過還沒回、其他三組；前兩組等最久的在前，都照編號小的在前。
+// 截止日那格。due 是台北日期「2027-01-08」；days 是今天（照 tz）到那天差幾天，過了是負的；剩 3 天以內、今天、過了 soon 是真。
+// 格式不對、不存在的日期（2/30、13 月）回 null，畫面就不畫：超出的日或月 Date.UTC 會進位，進位後月份一定對不上。
+export function dueOf(due, now, tz) {
+  const m = typeof due === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(due) : null;
+  if (!m || !Number.isFinite(now)) return null;
+  const at = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  if (new Date(at).getUTCMonth() !== +m[2] - 1) return null;
+  const t = partsIn(now, tz);
+  const days = Math.round((at - Date.UTC(t.y, t.m - 1, t.d)) / DAY);
+  const on = dateLabel(due);
+  return { days, soon: days <= 3, text: days > 0 ? `剩 ${days} 天（${on}）` : days === 0 ? `今天到期（${on}）` : `過了 ${-days} 天（${on}）` };
+}
+// 幾件在等它：後端給的整數，不是正整數的當 0。
+const behindOf = (card) => (Number.isInteger(card?.behind) && card.behind > 0 ? card.behind : 0);
+// 說明「截止日」那列：兩樣都沒有回 null（不出這列）；只有人在等也寫，才知道它擋著別件。
+const dueLine = (due, n) => (due || n ? `${due ? due.text : '沒填'}${n ? `・後面 ${n} 件在等它` : ''}` : null);
+
+// 同一欄：新的、看過還沒回、其他三組；組裡截止日近的在前，再來前兩組等最久的在前，都照編號小的在前。
 const RANK = { new: 0, seen: 1 };
 const rank = (c) => RANK[c.turn] ?? 2;
-const order = (a, b) => rank(a) - rank(b) || (a.turn ? (a.since ?? Infinity) - (b.since ?? Infinity) : 0) || a.id - b.id;
+// 截止日近的在前（過了是負的，最前），沒寫的在後；都沒寫算平手（Infinity - Infinity 是 NaN，接 || 0）。
+const byDue = (a, b) => (a.due?.days ?? Infinity) - (b.due?.days ?? Infinity) || 0;
+const order = (a, b) => rank(a) - rank(b) || byDue(a, b) || (a.turn ? (a.since ?? Infinity) - (b.since ?? Infinity) : 0) || a.id - b.id;
 
 // 指揮線（程式裡叫統籌工作）底下幾件：{total, done, cancelled}；後端沒給的當 0 件。
 const kidsOf = (job) => {
@@ -299,7 +318,7 @@ export function modelOf(snapshot, { now, tz, left = new Map(), fresh = null }) {
       name: nameOf(job), type: str(job.card?.type), step: track ? track.names[track.at] : null, through: throughOf(job, tz), column: columnOf(job),
       lead, leadName: lead === null ? null : leads.get(lead).name, project: projectOf(job), title: str(job.title) ?? '',
       sub: subAt.has(subId(job.sub)) ? subId(job.sub) : null, subName: str(job.sub?.name),
-      priority: job.card?.priority === true,
+      priority: job.card?.priority === true, due: dueOf(job.card?.due, now, tz), behind: behindOf(job.card),
     });
   }
   for (const c of cards) if (c.sub) subAt.get(c.sub).open += 1;
@@ -452,6 +471,7 @@ export function detailOf(job, { now, tz, stalled = false, left = null, all = nul
     ['origin', '起因', str(c.origin)],
     ['progress', '目前進度', str(c.progress) ?? str(job.ai?.doing)],
     ['stuck', '卡在哪裡', live() ?? str(c.stuck) ?? stuck()],
+    ['due', '截止日', dueLine(dueOf(c.due, now, tz), behindOf(c))],
     ['todo', '你要做的', (st.kind === 'need' && !st.odd ? str(c.todo) : null) ?? st.todo],
     ['after', st.kind === 'need' ? '完成之後' : '接下來', str(c.after)],
   ];

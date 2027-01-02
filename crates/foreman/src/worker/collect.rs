@@ -334,7 +334,7 @@ impl Collector for GitChanged {
         let (control, ai) = Self::places(order)?;
         clear_locks(&workspace::git_dir(&control))?;
         let name = entry_ref(&order.step_name, order.entry);
-        // 工人裡第一個碰這份 `.git` 的指令給時限：設定被換成管道時馬上停下說原因，不等格子的時限（AI 格子多半是 120 分鐘）。
+        // 工人裡第一個碰這份 `.git` 的指令給時限：設定被換成管道時馬上停下說原因，不等格子的時限或另一個 AI 來看（每做滿 90 分鐘才看一次）。
         let begun = workspace::read_ref_soon(&control, &name)?.is_some();
         // 上一次檢查被砍的先還原：下面照 `ai-tree` 還原 AI 那份，它可能被測試改過。進格的 ref 不受影響。
         if let Some(why) = rerun_mark::undo_or_say(&control)? {

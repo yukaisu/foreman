@@ -16,7 +16,6 @@ label = "照交代做"
 prompt = "prompts/report/do.md"
 model = "opus"
 conversation = "do"
-timeout_min = 480
 helpers = 4
 gives = ["take"]
 column = "make"

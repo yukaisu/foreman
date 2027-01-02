@@ -11,6 +11,7 @@ mod web_store;
 
 use foreman::cmd_job::settled::parse;
 use foreman::cmd_job::shell_word;
+use foreman::store::said::GaveSettled;
 use foreman::store::{Move, SettledGo, SettledLine, SettledWrite, Words};
 use said_common::Desk;
 use serde_json::json;
@@ -494,4 +495,103 @@ fn mainline_settled_before_any_is_registered() {
         (code, out.as_str()),
         (Some(0), "主線「工具與留程」還沒有定過的事。\n")
     );
+}
+
+/// 照討論的步驟表開 C1024，分好那四條，走到寫結論交了這份去處、停在看結論（`then`：交件之後、複製資料檔之前還要做什麼）。
+fn at_conclusion(
+    test: &str,
+    lines: Vec<(Vec<i64>, SettledGo)>,
+    then: impl FnOnce(&web_store::World, foreman::store::JobId),
+) -> Desk {
+    Desk::with(test, web_store::TOPIC_SEEN, |w, job| {
+        said(w, job);
+        w.give(job, "take", "先不要換", Vec::new());
+        w.approve(job);
+        // 分好的那四列 seq 就是 S 幾（`said`）。
+        let gave = (lines.into_iter())
+            .map(|(ns, to)| GaveSettled {
+                said: ns.iter().map(|&n| (n, n)).collect(),
+                rows: Vec::new(),
+                to,
+            })
+            .collect();
+        w.conclude(job, "先不換引擎。", gave, 1);
+        then(w, job);
+    })
+}
+
+fn stock() -> SettledGo {
+    SettledGo::Main {
+        topic: "搜尋結果的庫存".to_string(),
+        body: "只顯示有或沒有；沒貨的排最後面".to_string(),
+        replace: false,
+    }
+}
+
+fn demo() -> SettledGo {
+    SettledGo::Here {
+        why: "只有這次示範用".to_string(),
+    }
+}
+
+const AT_CLOSE: &str = "：結論那段有寫，按〔收掉〕就寫進去";
+
+/// 停在看結論、結論那段蓋住全部還沒交代的條：`job settled` 每條標「按〔收掉〕就寫進去」、不叫人交代，`job show` 也不接；
+/// 只蓋住一部分時「交代」照印、註明標了的不用。
+#[test]
+fn settle_at_close_job_settled_marks_what_closing_writes() {
+    let d = at_conclusion(
+        "settled-cli-close-all",
+        vec![(vec![1, 2], stock()), (vec![3], demo())],
+        |_, _| {},
+    );
+    let (code, out) = settled(&d, None, "editor");
+    assert_eq!(code, Some(0), "{out}");
+    let marked = out.lines().filter(|l| l.ends_with(AT_CLOSE)).count();
+    assert_eq!(marked, 3, "{out}");
+    assert!(!out.contains("--file"), "全都標了還叫人交代：\n{out}");
+    let shown = show(&d, "C1024");
+    assert!(
+        shown.contains(
+            "還有 3 件談定的事沒交代：結論最後那段寫了其中 3 件的去處，按〔收掉〕就寫進去"
+        ),
+        "{shown}"
+    );
+    assert!(!shown.contains("--file"), "{shown}");
+
+    let d = at_conclusion("settled-cli-close-some", vec![(vec![1], demo())], |_, _| {});
+    let (_, out) = settled(&d, None, "editor");
+    let marked: Vec<&str> = out.lines().filter(|l| l.ends_with(AT_CLOSE)).collect();
+    assert!(marked.len() == 1 && marked[0].starts_with("  S1 "), "{out}");
+    assert!(
+        out.contains("交代（標「按〔收掉〕就寫進去」的不用）："),
+        "{out}"
+    );
+    assert!(show(&d, "C1024").contains("--file"));
+}
+
+/// 按〔收掉〕前編輯器先交代了 S1（AI 那份 S1、S2 同一行）：收掉後 `job settled`、`job show` 都說 AI 那段有幾條沒寫進去。
+#[test]
+fn settle_at_close_job_settled_says_what_closing_skipped() {
+    let d = at_conclusion(
+        "settled-cli-close-skip",
+        vec![(vec![1, 2], stock()), (vec![3], demo())],
+        |w, job| {
+            w.at(2_990);
+            let first = SettledLine {
+                line: 1,
+                said: vec![1],
+                to: demo(),
+            };
+            let lines = vec![first];
+            w.h.settle_to(SettledWrite { job, lines }).unwrap();
+            w.close_conclusion(job);
+        },
+    );
+    let say = "結論最後那段是按〔收掉〕前 AI 交的，有 1 條沒寫進去（S2），以這裡列的為準";
+    let (_, out) = settled(&d, None, "editor");
+    assert!(out.contains(say), "{out}");
+    assert!(out.contains("談定的 1 件還沒交代："), "{out}");
+    assert!(!out.contains(AT_CLOSE), "收掉了還在說按〔收掉〕：\n{out}");
+    assert!(show(&d, "C1024").contains(&format!("{say}。")));
 }
