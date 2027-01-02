@@ -255,13 +255,13 @@ test('選項寫 skip: false || x 照樣算不跑', () => {
   assert.deepEqual(jsTests("test('甲', { skip: false || process.env.CI }, () => {});\ntest('乙', { skip: false, timeout: 5 }, () => {});\n").map((x) => x.skip), [true, false]);
 });
 
-test('A 檔刪掉一支不跑的、B 檔新加同名不跑的：刪掉的不能抵，兩支都要寫', (t) => {
-  const s = repo(t, { [RS]: '#[test]\n#[ignore]\nfn same() {}\n#[test]\nfn other() {}\n', [RS2]: rs('keep') });
+test('A 檔刪掉一支不跑的、B 檔把同名的改成不跑：刪掉的不能抵，B 那支也要寫', (t) => {
+  const s = repo(t, { [RS]: '#[test]\n#[ignore]\nfn same() {}\n#[test]\nfn other() {}\n', [RS2]: rs('keep', 'same') });
   s.put(RS, rs('other'));
   s.put(RS2, `${rs('keep')}#[test]\n#[ignore]\nfn same() {}\n`);
-  // 同名出現在 B 檔：A 檔那支算搬到別檔，不是刪掉，所以照樣可以抵，過。
-  green(s.run());
-  s.put(RS2, `${rs('keep')}#[test]\n#[ignore]\nfn same() {}\n#[test]\n#[ignore]\nfn same() {}\n`);
-  // B 檔多兩支：一支是搬來的，另一支是新加的不跑，要寫。
+  s.add(LIST, `${RS}::same\t這支測的行為拿掉了`);
+  // A 檔那支是刪掉（B 檔原本就有同名、不算搬來），拿來抵 B 檔新跳過的就會漏掉 B 那支。
   red(s.run(), `${RS2}::same`);
+  s.add(LIST, `${RS2}::same\t改成不跑的理由`);
+  green(s.run());
 });
