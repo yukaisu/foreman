@@ -45,7 +45,7 @@ pub use apply::chore_home::Elsewhere;
 pub use apply::conclusion::{Conclusion, SAID_MAX, SeenWrite};
 pub use apply::due::DueRow;
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
-pub use apply::grant::{ThroughStop, is_plan_review, through_stop};
+pub use apply::grant::{AutoBlocked, ThroughStop, is_plan_review, through_stop};
 pub use apply::lane::{
     LaneChoices, LaneProject, PURPOSE_MAX as LANE_PURPOSE_MAX, SAME_MS as LANE_SAME_MS,
     TABLES as LANE_TABLES, TITLE_MAX as LANE_TITLE_MAX,

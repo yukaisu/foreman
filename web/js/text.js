@@ -943,7 +943,7 @@ export function reviewedLine(job, r) {
 
 // 「退回重做」：退回寫程式那一步幾次、誰退的。一次都沒有寫「沒有」。
 // 停下後按〔重試〕、或在〔對話〕送一句讓它重做，歷史裡是同一種，分不出來。
-const BACK_BY = { you: '你退回', retry: '你叫它重做' };
+const BACK_BY = { you: '你退回', retry: '你叫它重做', program: '程式自己退回' };
 export function returnedText(list) {
   const rows = listOf(list);
   if (!rows.length) return '沒有';

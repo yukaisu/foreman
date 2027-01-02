@@ -9,8 +9,8 @@ use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
 use crate::store::sorted::short_quote;
 use crate::store::{
-    AiNow, JobId, Millis, OtherCommit, Read, Readable, ThroughStop, Unreadable, WrapUp, You,
-    grant_head_current, skip_kind,
+    AiNow, AutoBlocked, JobId, Millis, OtherCommit, Read, Readable, ThroughStop, Unreadable,
+    WrapUp, You, grant_head_current, skip_kind,
 };
 use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
@@ -222,7 +222,9 @@ fn through(s: &Seen, stop: Option<&ThroughStop>) -> Value {
     };
     let (why, raw) = stop.map_or(("other", None), ThroughStop::code);
     let raw = raw.filter(|r| !r.is_empty());
-    let stopped = (s.stopped_at_merge()).then(|| json!({"why": why, "raw": raw}));
+    let blocked = stop.and_then(ThroughStop::blocked).map(AutoBlocked::code);
+    let stopped =
+        (s.stopped_at_merge()).then(|| json!({"why": why, "raw": raw, "blocked": blocked}));
     json!({"at": on.at, "stopped": stopped})
 }
 

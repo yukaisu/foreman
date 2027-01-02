@@ -22,7 +22,7 @@ use crate::worker::account_switch::AccountSwitch;
 use crate::worker::stall::{LOOKS_MAX, Look};
 use foreman_core::card::type_name;
 use foreman_core::decide::{
-    Note, RecoverHow, STUCK_HOURS, Skip, Status, WakeWhy, Why, wake_again_after,
+    AutoWhy, Note, RecoverHow, STUCK_HOURS, Skip, Status, WakeWhy, Why, wake_again_after,
 };
 use foreman_core::place::Place;
 use foreman_core::said::depth_name;
@@ -465,6 +465,15 @@ pub fn conclusion_line(c: &Conclusion) -> String {
             plain(said)
         ),
         None => format!("結論第 {} 版，還沒給使用者看過", c.n),
+    }
+}
+
+/// 程式自己退回的原因，一句話（`Note::AutoReturned`）。
+fn auto_why(why: AutoWhy) -> &'static str {
+    match why {
+        AutoWhy::WordsWaiting => "你在〔對話〕說的話還沒有 AI 讀到",
+        AutoWhy::CriteriaChanged => "審過之後你改了完成條件",
+        AutoWhy::NotReviewed => "最後一次改完還沒審過",
     }
 }
 
@@ -925,6 +934,22 @@ pub fn note(n: &Note, steps: &Steps) -> String {
                 list.join("、")
             )
         }
+        Note::AgreedReviewed {
+            step,
+            from,
+            agreed_at,
+        } => format!(
+            "{} 你 {} 按過合併的是 {}；之後 AI 改過、另一個 AI 審過，照你先前的同意合",
+            steps.name(*step),
+            taipei::day_clock(*agreed_at),
+            from.get(..7).unwrap_or(from)
+        ),
+        Note::AutoReturned { step, to, why, .. } => format!(
+            "{} {}，自動退回{}（〔做到好〕還開著）",
+            steps.name(*step),
+            auto_why(*why),
+            steps.name(*to)
+        ),
         Note::WrapUpPassed { step } => {
             format!("{} 剩下的事都處理完，由程式過了", steps.name(*step))
         }

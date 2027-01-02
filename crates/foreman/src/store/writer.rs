@@ -2193,7 +2193,8 @@ fn clear_alert(
     Ok(changed > 0)
 }
 
-/// 使用者自己的記帳，一筆交易。不碰 `jobs`、不加版本號。回那件現在的版本號（頁面層的是 `None`）。
+/// 使用者自己的記帳，一筆交易。不碰 `jobs`、不加版本號，例外是〔對話〕送一句讓開著〔做到好〕停在合併的工作自己退回
+/// （`grant::return_by_through`）。回那件現在的版本號（頁面層的是 `None`）。
 fn mark(conn: &mut Connection, act: &MarkAct) -> Result<Marked, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version = |job: JobId| -> Result<Option<i64>, StoreError> {
@@ -2261,7 +2262,12 @@ fn mark(conn: &mut Connection, act: &MarkAct) -> Result<Marked, StoreError> {
         MarkAct::Say { job, text, now } => {
             let v = version(*job)?;
             super::apply::write_you(&tx, *job, text, *now)?;
-            v
+            // 開著〔做到好〕停在合併、這一句讓它該自己退回的（例如先前同一句退過一次、停著，現在又說了新的一句）：同一筆退回，
+            // 不等下一筆寫入。退回了回退回後的版本號。
+            match super::apply::grant::return_by_through(&tx, *now, *job)? {
+                Some(returned) => Some(returned.version),
+                None => v,
+            }
         }
         MarkAct::CountPress { day, stale } => {
             tx.execute(

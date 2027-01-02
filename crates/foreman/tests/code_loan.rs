@@ -784,12 +784,12 @@ fn a_review_before_the_hand_back_is_not_fresh() {
         through_stop(&w.sql, id, r.table.as_ref().unwrap(), &r.row.job).unwrap()
     };
     let id = open(&mut w, "fresh", "gate merge");
-    assert_ne!(stop(&w, id), Some(ThroughStop::NotReviewed));
+    assert_ne!(stop(&w, id), Some(ThroughStop::NotReviewed(None)));
     done(&take(&w, id, TAB));
     done(&hand_back(&w, id, TAB));
-    assert_eq!(stop(&w, id), Some(ThroughStop::NotReviewed));
+    assert_eq!(stop(&w, id), Some(ThroughStop::NotReviewed(None)));
     go(&w, id, "running ci");
-    assert_ne!(stop(&w, id), Some(ThroughStop::NotReviewed));
+    assert_ne!(stop(&w, id), Some(ThroughStop::NotReviewed(None)));
 }
 
 /// 只有拿走的那個分頁能交還、還原；別的分頁要明說換過來。還原開始後不收交還；換了分頁，新分頁做得完還原。

@@ -18,8 +18,8 @@
 use foreman_core::criteria::{Criteria, Locked};
 use foreman_core::decide::Swap;
 use foreman_core::decide::{
-    ChildSpec, EditorPick, Effect, Feedback, Job, MergeDoubt, Note, RecoverHow, ResolvedIn, Skip,
-    Status, Wake, WakeSeen, WakeWhy, Was, Why,
+    AutoFrom, AutoWhy, ChildSpec, EditorPick, Effect, Feedback, Job, MergeDoubt, Note, RecoverHow,
+    ResolvedIn, Skip, Status, Wake, WakeSeen, WakeWhy, Was, Why,
 };
 use foreman_core::place::Place;
 use foreman_core::table::Value;
@@ -1085,6 +1085,37 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"agreed_passed","step":6,"from":"a1","main":"m2","places":[{"path":"src/a.rs","n":2,"lines":14}]}"#,
         ),
         (
+            Note::AgreedReviewed {
+                step: 6,
+                from: "a1".into(),
+                agreed_at: 1_700_000_000_000,
+            },
+            r#"{"kind":"agreed_reviewed","step":6,"from":"a1","agreed_at":1700000000000}"#,
+        ),
+        (
+            Note::AutoReturned {
+                step: 6,
+                to: 2,
+                why: AutoWhy::WordsWaiting,
+                head: "b2".into(),
+                said: Some(7),
+                from: AutoFrom::Gate,
+            },
+            r#"{"kind":"auto_returned","step":6,"to":2,"why":"words_waiting","head":"b2","said":7,"from":"gate"}"#,
+        ),
+        (
+            // 補的話以外沒有 `said`，不寫出來。
+            Note::AutoReturned {
+                step: 5,
+                to: 4,
+                why: AutoWhy::CriteriaChanged,
+                head: "b2".into(),
+                said: None,
+                from: AutoFrom::Running,
+            },
+            r#"{"kind":"auto_returned","step":5,"to":4,"why":"criteria_changed","head":"b2","from":"running"}"#,
+        ),
+        (
             Note::WrapUpPassed { step: 9 },
             r#"{"kind":"wrap_up_passed","step":9}"#,
         ),
@@ -1322,6 +1353,8 @@ fn note_index(note: &Note) -> usize {
         Note::Stalled { .. } => 64,
         Note::Redone { .. } => 65,
         Note::RepickedLater { .. } => 66,
+        Note::AgreedReviewed { .. } => 67,
+        Note::AutoReturned { .. } => 68,
     }
 }
 
@@ -1375,7 +1408,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 67, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 69, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

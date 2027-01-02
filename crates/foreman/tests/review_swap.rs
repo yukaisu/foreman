@@ -482,7 +482,7 @@ fn a_swap_loosens_nothing_about_what_may_merge() {
         w.f.tick_after(1_000);
     }
     assert_eq!(w.talks("implement").len(), 8);
-    assert_eq!(through(&w), Some(ThroughStop::NotReviewed));
+    assert_eq!(through(&w), Some(ThroughStop::NotReviewed(None)));
     assert_eq!(w.stop().0, "approve-merge");
     let look = ThroughStop::LookFirst("要：改到登入".to_string());
     assert_eq!(through(&w), Some(look), "審過了，剩前一個 AI 說要先看");
@@ -533,7 +533,7 @@ fn after_a_pass_the_new_reviewer_is_no_longer_new_and_a_change_needs_review() {
         ai(|s, n| s == "code-review" && n <= 6),
     );
     assert_eq!(w.past("start-ok").0, "approve-merge");
-    assert_ne!(through(&w), Some(ThroughStop::NotReviewed), "審過了");
+    assert_ne!(through(&w), Some(ThroughStop::NotReviewed(None)), "審過了");
     let row = w.f.row(w.job);
     let run = row.job.status.run().unwrap();
     let note = "欄名改短一點".to_string();
@@ -550,7 +550,7 @@ fn after_a_pass_the_new_reviewer_is_no_longer_new_and_a_change_needs_review() {
         w.f.tick_after(1_000);
     }
     assert_eq!(w.talks("code-review").len(), 7, "還沒再審");
-    assert_eq!(through(&w), Some(ThroughStop::NotReviewed));
+    assert_eq!(through(&w), Some(ThroughStop::NotReviewed(None)));
     assert_eq!(w.stop().0, "approve-merge");
     assert_eq!(w.talks("code-review")[6..], same("code-reviewer#2", 2));
     let first: Vec<_> = (w.took_over("code-review")[6..].iter())

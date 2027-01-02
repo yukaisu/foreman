@@ -122,7 +122,7 @@ fn carrying_through_stops() {
     c.waits("merge");
     assert_eq!(c.why(), Some(ThroughStop::Unsorted));
     c.w.you_said(c.id, "謝謝");
-    assert_eq!(c.why(), Some(ThroughStop::WordsWaiting));
+    assert_eq!(c.why(), Some(ThroughStop::WordsWaiting(None)));
     let (_, last) = listed(&c);
     c.press_seen(last).unwrap();
     c.runs("land");
@@ -202,4 +202,19 @@ fn sending_it_back_only_looks_at_what_no_ai_has_read() {
         c.w.event(c.id, Event::SendBack { run, note }, Actor::Web { seen });
         c.runs(if unread { "code" } else { "ci" });
     }
+}
+
+/// 〔做到好〕檢查還在跑時補一句、程式自己退回之後，AI 讀過卻沒有人分（表裡的審查過了但沒分）：照停，不因為退回過就合。
+#[test]
+fn words_sent_back_by_themselves_still_wait_when_no_one_sorts_them() {
+    let c = Case::new("unsorted-auto");
+    c.tick(GrantWhat::Through);
+    c.go("ci");
+    c.w.you_said(c.id, SAID);
+    c.pass();
+    c.runs("code");
+    c.w.all_heard(c.id);
+    c.go("land");
+    c.waits("merge");
+    assert_eq!(c.why(), Some(ThroughStop::Unsorted));
 }

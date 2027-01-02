@@ -448,8 +448,8 @@ fn each_of_the_ten_stops_still_stops() {
     let (normal, blind, old) = (TABLE.to_string(), without_review(), old_table());
     let cases = [
         ("不是最新", &normal, bad(|h| h.latest = false), NotLatest),
-        ("沒有審程式那格", &blind, fine(), NotReviewed),
-        ("審完改條件", &normal, fine(), CriteriaChanged),
+        ("沒有審程式那格", &blind, fine(), NotReviewed(None)),
+        ("審完改條件", &normal, fine(), CriteriaChanged(None)),
         ("舊步驟表", &old, fine(), OldTable),
         (
             "改到檢查設定",
@@ -471,15 +471,15 @@ fn each_of_the_ten_stops_still_stops() {
             bad(|h| h.yours = true),
             ThroughStop::OnlyYou,
         ),
-        ("說的話沒人讀到", &normal, fine(), WordsWaiting),
+        ("說的話沒人讀到", &normal, fine(), WordsWaiting(None)),
     ];
     for (name, table, how, want) in cases {
         let id = pressed(&mut w, name, table);
         go(&w, id, "ci", &how);
-        if want == CriteriaChanged {
+        if want == CriteriaChanged(None) {
             criteria(&w, id);
         }
-        if want == WordsWaiting {
+        if want == WordsWaiting(None) {
             w.you_said(id, "謝謝");
         }
         agree_again(&w, id);
