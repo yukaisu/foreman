@@ -236,7 +236,9 @@ fn from_the_digest(t: &mut T, _: Option<&str>, ready: &dyn Fn(&T)) -> Got {
             title: "某工具可以直接裝外掛".to_string(),
             purpose: "看用不用得上".to_string(),
             about: "新版可以用網址裝".to_string(),
+            quote: "一句話：新版可以用網址裝".to_string(),
         },
+        gather: false,
     };
     t.h.open_digest(act).map(|o| o.unwrap().job).map_err(plain)
 }

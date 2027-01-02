@@ -850,3 +850,230 @@ fn reopening_one_from_the_digest_never_makes_two() {
         "{got:?}"
     );
 }
+
+/// 一天只有「今天值得讀的」`n` 則：代號 k1～kn，網址各不同（同一個網址不管哪天都算同一則）。
+fn many(tag: &str, n: usize) -> Value {
+    let entries: Vec<Value> = (1..=n)
+        .map(|i| {
+            json!({"key": format!("k{i}"), "title": format!("{tag}第{i}則"), "source": "zenn",
+                "url": format!("https://example.com/{tag}/{i}"), "what": format!("{tag} 第 {i} 則的重點")})
+        })
+        .collect();
+    json!({"sections": [{"key": "highlights", "name": "今天值得讀的", "entries": entries}]})
+}
+
+fn id_of(reply: &Value) -> JobId {
+    reply["job"]["id"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("{reply}"))
+}
+
+/// 那件的標題、目標、說明。
+fn brief_of(p: &Page, job: JobId) -> (String, String, String) {
+    let sql = "SELECT title, purpose, about FROM jobs WHERE id = ?1";
+    let got =
+        p.w.sql
+            .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+    got.unwrap()
+}
+
+fn kinds(p: &Page, job: JobId) -> Vec<String> {
+    let mut stmt =
+        p.w.sql
+            .prepare("SELECT kind FROM history WHERE job_id = ?1 ORDER BY seq")
+            .unwrap();
+    let rows = stmt.query_map([job], |r| r.get(0)).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+/// 那件對到幾則。
+fn items_in(p: &Page, job: JobId) -> i64 {
+    let sql = "SELECT count(*) FROM digest_jobs WHERE job_id = ?1";
+    p.w.sql.query_row(sql, [job], |r| r.get(0)).unwrap()
+}
+
+/// 同一天按三則〔現在就想試〕只有一件：說明裡三則照按的先後各在自己的區塊，歷史沒有改標題、改說明；
+/// 連按同一則不多一份；別天的、開始之後按的另開，再後面按的加進新的那件。
+#[test]
+fn presses_on_one_day_gather_into_one_job_until_it_starts() {
+    const DAY: &str = "2026-12-05";
+    let p = Page::new("digest-gather");
+    p.publish_topic();
+    p.desk.put(DAY, &many("五日", 6));
+    let first = p.now(DAY, "k1", true);
+    assert_eq!(first["joined"], Value::Null, "第一則是新開的：{first}");
+    let job = id_of(&first);
+    // 加進去的那件換了標題、說明、版本號，要發更新通知，別的分頁才跟得上。拿掉 `writer.rs` 的 `d.joined`，這裡紅。
+    let changes = p.w.h.subscribe().unwrap();
+    for key in ["k2", "k3"] {
+        let reply = p.now(DAY, key, true);
+        assert_eq!((id_of(&reply), &reply["joined"]), (job, &json!(true)));
+        assert_eq!(reply["job"]["place"], "later");
+        let version = p.row(job).version;
+        let got: Vec<_> = changes.try_iter().collect();
+        assert!(
+            got.contains(&foreman::store::Changed::Job { job, version }),
+            "{key} 加進去沒發通知：{got:?}"
+        );
+    }
+    assert_eq!(p.jobs(), 1);
+    let (title, purpose, about) = brief_of(&p, job);
+    assert_eq!(title, "看看 3 則值不值得用");
+    assert!(purpose.contains("講同一件事的放在一起談"), "{purpose}");
+    assert!(about.starts_with(foreman::digest::WARNING), "{about}");
+    let at = |s: &str| {
+        about
+            .find(s)
+            .unwrap_or_else(|| panic!("「{s}」不在說明裡：{about}"))
+    };
+    let order = [
+        at("第 1 則"),
+        at("五日 第 1 則的重點"),
+        at("第 2 則"),
+        at("五日 第 2 則的重點"),
+        at("第 3 則"),
+        at("五日 第 3 則的重點"),
+    ];
+    assert!(order.is_sorted(), "{about}");
+    let k = kinds(&p, job);
+    assert_eq!(
+        k.iter().filter(|k| *k == "digest_joined").count(),
+        2,
+        "{k:?}"
+    );
+    assert!(
+        !k.iter().any(|k| k == "retitled" || k == "brief_changed"),
+        "{k:?}"
+    );
+    for key in ["k1", "k2", "k3"] {
+        assert_eq!(p.shown(DAY, key)["taken"]["id"], job, "{key}");
+    }
+    // 連按同一則。
+    assert_eq!(p.now(DAY, "k2", true)["job"], Value::Null);
+    assert_eq!(items_in(&p, job), 3);
+    // 別天的另開。
+    let other = id_of(&p.now(TODAY, "a", true));
+    assert_ne!(other, job);
+    // 開始之後按的另開，再後面按的加進新的那件。
+    store_common::bring_in_and_start(&p.w.h, job);
+    let next = id_of(&p.now(DAY, "k4", true));
+    assert_ne!(next, job);
+    assert_eq!(id_of(&p.now(DAY, "k5", true)), next);
+    assert_eq!((items_in(&p, job), items_in(&p, next)), (3, 2));
+    assert_eq!(p.jobs(), 3);
+}
+
+/// 〔變成工作〕是點名單獨開的：不攢別的進去，它自己也不加進別件；滿 10 則的另開；第 82 版之前開的（沒存引用）不攢。
+#[test]
+fn only_now_presses_gather_and_at_most_ten() {
+    const DAY: &str = "2026-12-06";
+    let p = Page::new("digest-gather-limits");
+    p.publish_topic();
+    p.desk.put(DAY, &many("六日", 13));
+    let single = id_of(&p.to_job(DAY, "k1"));
+    let gathered = id_of(&p.now(DAY, "k2", true));
+    assert_ne!(gathered, single, "先〔變成工作〕再〔現在就想試〕另開");
+    let reply = p.to_job(DAY, "k3");
+    assert_eq!(reply["joined"], Value::Null, "{reply}");
+    let third = id_of(&reply);
+    assert!(
+        ![single, gathered].contains(&third),
+        "〔變成工作〕加進了別件"
+    );
+    assert_eq!((items_in(&p, single), items_in(&p, third)), (1, 1));
+    for i in 4..=13 {
+        let reply = p.now(DAY, &format!("k{i}"), true);
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+    assert_eq!(items_in(&p, gathered), 10, "k2、k4～k12 共 10 則");
+    let last =
+        p.w.reader
+            .one_read(|s| s.digest_taken(DAY, "k13", ""))
+            .unwrap();
+    let eleventh = last.map(|(j, _)| j).unwrap();
+    assert_ne!(eleventh, gathered, "第 11 則另開");
+    assert_eq!(brief_of(&p, gathered).0, "看看 10 則值不值得用");
+
+    // 升級前開的那件沒有引用：不重組它的說明，另開。
+    const OLD: &str = "2026-12-04";
+    p.desk.put(OLD, &many("四日", 2));
+    let old = id_of(&p.now(OLD, "k1", true));
+    p.w.sql
+        .execute(
+            "UPDATE digest_jobs SET quote = NULL WHERE job_id = ?1",
+            [old],
+        )
+        .unwrap();
+    assert_ne!(id_of(&p.now(OLD, "k2", true)), old);
+}
+
+/// 標題或說明被使用者、編輯器裡的 AI 改過的不攢（加進去會蓋掉他寫的）；放棄後接回的也不攢。
+/// 開始過的放棄後重新開啟另開一件：每一則的引用與「是〔現在就想試〕開的」跟著抄過去。
+#[test]
+fn hand_edited_or_reopened_ones_do_not_gather() {
+    use foreman::store::{Actor, BriefAct, Edit, EditAct, ReopenAct, Reopening};
+    const DAY: &str = "2026-12-03";
+    let p = Page::new("digest-gather-edited");
+    p.publish_topic();
+    p.desk.put(DAY, &many("三日", 8));
+    let seen = |job| Actor::Web {
+        seen: p.row(job).version,
+    };
+    let retitled = id_of(&p.now(DAY, "k1", true));
+    let to = Words::new("我自己取的標題").unwrap();
+    p.w.h
+        .edit_job(EditAct::new(retitled, Edit::Title(to), seen(retitled)))
+        .unwrap();
+    let rewritten = id_of(&p.now(DAY, "k2", true));
+    assert_ne!(rewritten, retitled, "改過標題的還收");
+    let act = BriefAct {
+        job: rewritten,
+        purpose: None,
+        about: Words::new(&format!("{}\n我自己寫的說明", foreman::digest::WARNING)),
+        clash: None,
+        why: Words::new("他說的").unwrap(),
+        actor: seen(rewritten),
+        editor: false,
+    };
+    p.w.h.edit_brief(act).unwrap();
+    let fresh = id_of(&p.now(DAY, "k3", true));
+    assert_ne!(fresh, rewritten, "改過說明的還收");
+    assert!(brief_of(&p, rewritten).2.ends_with("我自己寫的說明"));
+
+    // 沒開始過的放棄再接回：同一件，但不再攢。
+    p.w.mv(
+        fresh,
+        Move::Drop {
+            reason: Words::new("先不看").unwrap(),
+        },
+    );
+    let back = ReopenAct {
+        job: fresh,
+        actor: seen(fresh),
+    };
+    assert!(matches!(p.w.h.reopen(back).unwrap(), Reopening::Done(d) if d.job == fresh));
+    let after = id_of(&p.now(DAY, "k4", true));
+    assert_ne!(after, fresh, "重開過的還收");
+
+    // 開始過的放棄後另開：抄過去的每一則都還有引用、還算〔現在就想試〕開的。
+    assert_eq!(id_of(&p.now(DAY, "k5", true)), after);
+    store_common::bring_in_and_start(&p.w.h, after);
+    p.w.mv(
+        after,
+        Move::Drop {
+            reason: Words::new("先不看").unwrap(),
+        },
+    );
+    let again = ReopenAct {
+        job: after,
+        actor: seen(after),
+    };
+    let Reopening::Done(d) = p.w.h.reopen(again).unwrap() else {
+        panic!("開不回來");
+    };
+    assert_ne!(d.job, after);
+    let sql =
+        "SELECT count(*) FROM digest_jobs WHERE job_id = ?1 AND quote IS NOT NULL AND gather = 1";
+    let carried: i64 = p.w.sql.query_row(sql, [d.job], |r| r.get(0)).unwrap();
+    assert_eq!(carried, 2);
+}

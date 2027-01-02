@@ -59,6 +59,7 @@ const { h } = await import('../js/dom.js');
 const { LISTS } = await import('../js/lists.js');
 const { openOther, otherView } = await import('../js/work-other.js');
 const { wrapOf, wrapRows } = await import('../js/wrap.js');
+const { opinionBlock, opinionReply } = await import('../js/work-opinion.js');
 const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, laneNote, NOT_DRAWN, priorityButton, renderAct, reopenRow, sessionText, SETTLE_MS, waitInput, WAITS, WHAT_MAX } = await import('../js/work-act.js');
 
 const DAY = 86_400_000;
@@ -636,6 +637,50 @@ test('清單與改版報告裡，好幾件都有的同一顆按鈕認得出是�
   openOther('rev:9');
   await new Promise((ok) => setTimeout(ok, 0));
   one(draw('rev:9'), ['B61', 'B67']);
+});
+
+test('討論交看法的題：都不先點好，〔全部採用建議〕不送出，送出的那句寫每題選了什麼與沒回的；0 題不畫按鈕；〔結束討論〕旁多一句', async () => {
+  show(structuredClone(fixtures.find(([n]) => n === 'review')[1]));
+  const q = (text, rec) => ({ text, options: [{ key: 'yes', text: '要', outcome: '開一件', recommended: rec === 'yes' }, { key: 'no', text: '先不做', outcome: '記下來', recommended: rec === 'no' }] });
+  const panel = (opinion) => { globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: { summary: { take: '全文', opinion }, chat: [] } }) }); };
+  panel({ conclusion: '只有打錯字那項值得做', questions: [q('打錯字也找得到，要不要做？', 'yes'), q('用說的找書，要不要做？', 'no')] });
+  await loadJob(jobOf(460));
+  const block = () => opinionBlock(jobOf(460), jobView(460), env);
+  const checked = (root) => root.all.filter((e) => e.attrs?.['aria-checked'] === 'true').length;
+  assert.equal(checked(block()), 0, '不先點好');
+  assert.equal(byK(block(), 'opn:send').disabled, true, '一題都沒選、框也空：停用');
+  assert.match(foot(460).textContent, /此版本尚有 2 題未送出/);
+  assert.match(foot(460).textContent, /〔結束討論〕需按兩次/, '原本那句還在');
+  byK(block(), 'opn:all').click();
+  assert.equal(checked(block()), 2);
+  assert.deepEqual(sent, [], '全部採用建議只點起來，不送出');
+  byK(block(), 'opn:1:no').click();
+  byK(block(), 'opn:0:no').click();
+  setDraft('take:460', '另外想問價錢');
+  await press(byK(block(), 'opn:send'));
+  assert.deepEqual(sent.map((b) => [b.button, b.input.text]), [['B20', '回你問的題：\n打錯字也找得到，要不要做？ → 先不做\n用說的找書，要不要做？ → 先不做\n\n另外想問價錢']]);
+  assert.equal(jobView(460).data.chat.at(-1)?.text, sent[0].input.text, '跟〔回覆〕一樣，送出的那句接在對話最後');
+  assert.equal(opinionReply([q('甲？', 'yes'), q('乙？\n', 'no')], { 0: 'yes' }), '回你問的題：\n甲？ → 要\n乙？ → 沒回（不算同意）', '頭尾換行不拆散一題一行');
+  const wrapped = [{ text: '丙？', options: [{ key: 'a', text: '\n要\n', outcome: '', recommended: true }, { key: 'b', text: '不要', outcome: '', recommended: false }] }];
+  assert.equal(opinionReply(wrapped, { 0: 'a' }), '回你問的題：\n丙？ → 要', '選項頭尾換行也去掉');
+  panel({ conclusion: '不用換', questions: [] });
+  jobOf(460).version += 1;
+  await loadJob(jobOf(460));
+  assert.match(block().textContent, /此次沒有需要決定的事項/);
+  assert.equal(byK(block(), 'opn:send'), null);
+  assert.doesNotMatch(foot(460).textContent, /題未送出/);
+  // 換了一版、面板還在重抓：畫的還是上一版的題，〔送出選擇〕跟〔結束討論〕一樣先按不動。
+  panel({ conclusion: '舊的', questions: [q('舊題？', 'yes')] });
+  jobOf(460).version += 1;
+  await loadJob(jobOf(460));
+  // 框裡先打字：不然〔送出選擇〕本來就因為沒選也沒打字而停用，測不出重抓時的停用。
+  setDraft('take:460', '有打字');
+  assert.equal(byK(block(), 'opn:send').disabled, false, '有打字、面板抓好了：按得動');
+  globalThis.fetch = () => new Promise(() => {});
+  jobOf(460).version += 1;
+  loadJob(jobOf(460));
+  assert.equal(jobView(460).state, 'loading');
+  for (const k of ['opn:send', 'opn:all', 'opn:0:yes']) assert.equal(byK(block(), k).disabled, true, `${k} 重抓中按不動`);
 });
 
 // 停下後另一個 AI 還在查原因（checking）：分組在做組，點開的按鈕照等你的失敗卡給，〔重試〕（B21）照樣按得到。

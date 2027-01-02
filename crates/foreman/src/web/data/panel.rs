@@ -269,6 +269,8 @@ fn summary(
         "deleted": deleted,
         // 回報還沒有來源；合併後本機沒更新寫在頁頂的提醒（`local_repo/`），不放這裡。
         "take": text(TAKE),
+        // 討論的一句結論與題目：只給跟這份看法同一次交的（`store/opinion.rs`）。
+        "opinion": crate::store::opinion::latest(texts),
         "conclusion": text(HANDOFF).filter(|_| at_conclusion),
         "report": null,
         "steps": null,

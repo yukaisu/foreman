@@ -151,7 +151,7 @@ test('那天的檔壞掉時不送看過：檔修好、同一頁再點左欄才�
   assert.deepEqual(seen(), [day]);
 });
 
-test('反應鈕送的是按完要開還是關；〔現在就想試〕真的新開一件才寫放在哪', async () => {
+test('反應鈕送的是按完要開還是關；〔現在就想試〕真的新開一件才寫放在哪，加進那天那件的寫加進哪件', async () => {
   const day = '2026-09-01';
   panels = { [day]: { items: [item({ reaction: 'now', fun: true })] } };
   show({ date: day, count: 1, seen: true, note: null });
@@ -166,6 +166,13 @@ test('反應鈕送的是按完要開還是關；〔現在就想試〕真的新�
   reply = { ...OK, job: { id: 77, title: 'x', place: 'later' } };
   assert.deepEqual(await press('1-now'), { item: 1, reaction: 'now', on: true });
   assert.match(text(), /已放到「延後」，按〔開始〕才會查/);
+  // 加進那天已經開的那件：寫加進哪件，不寫成新開。
+  panels = { [day]: { items: [item()] } };
+  await open();
+  reply = { ...OK, job: { id: 78, title: '看看 2 則值不值得用', place: 'later' }, joined: true };
+  await press('1-now');
+  assert.match(text(), /已併入當日的工作（#78），與當日其他項目一併討論/);
+  assert.doesNotMatch(text(), /已放到/);
 });
 
 test('〔現在就想試〕〔變成工作〕沒開成：寫原因，也重抓那天（反應可能已經記下了）', async () => {

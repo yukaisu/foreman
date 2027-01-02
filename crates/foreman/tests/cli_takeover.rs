@@ -280,6 +280,58 @@ fn the_conclusion_is_shown_before_it_is_closed() {
     assert!(all.contains("\n- 通知倉庫（"), "{all}");
 }
 
+/// 討論交了看法（一句結論加題）：接手印「AI 問使用者的題」那段，結論、每題每個選項、選了會怎樣、哪個是 AI 建議都在，
+/// 寫明面板沒先點好、沒親口回的不算同意；這一版 0 題寫沒有要他決定的；沒交看法的（換版前開的討論）不印那段。
+/// 拿掉 `takeover.rs` 印這段那行，這支紅。
+#[test]
+fn the_questions_the_ai_asked_are_shown_with_every_option() {
+    let mut w = World::empty("takeover-opinion");
+    let title = "AI 問使用者的題（他沒親口回的不算同意）";
+    let job = w.open("a", "搜尋要不要換引擎", web_store::TOPIC_SEEN, true);
+    let opinion = serde_json::json!({
+        "conclusion": "先不換引擎，補錯字容錯",
+        "questions": [{"text": "打錯字也找得到，要不要做？", "options": [
+            {"key": "yes", "text": "要，先做書名", "outcome": "開一件工作，先在一家門市試", "recommended": true},
+            {"key": "no", "text": "先不做", "outcome": "記下來，有人反應再翻出來", "recommended": false},
+        ]}],
+    });
+    let body = opinion.to_string();
+    w.give_texts(
+        job,
+        &[("take", "全文：先不要換"), ("opinion", &body)],
+        vec![],
+    );
+    let said = takeover(&w.db, &job.to_string()).1;
+    let got = part(&said, title);
+    for want in [
+        "結論：先不換引擎，補錯字容錯",
+        "1. 打錯字也找得到，要不要做？",
+        "   - 要，先做書名（AI 建議）：開一件工作，先在一家門市試",
+        "   - 先不做：記下來，有人反應再翻出來",
+        "他沒親口回的不要寫成照建議定了",
+    ] {
+        assert!(got.contains(want), "少了「{want}」：{said}");
+    }
+    assert!(
+        said.find(title) < said.find("## AI 的看法全文"),
+        "題要在全文前面：{said}"
+    );
+
+    let none = w.open("b", "要不要換字型", web_store::TOPIC_SEEN, true);
+    let empty = serde_json::json!({"conclusion": "不用換", "questions": []}).to_string();
+    w.give_texts(none, &[("take", "全文"), ("opinion", &empty)], vec![]);
+    let got = takeover(&w.db, &none.to_string()).1;
+    assert!(
+        part(&got, title).contains("這一版沒有要他決定的題。"),
+        "{got}"
+    );
+
+    let old = w.open("c", "換版前開的討論", web_store::TOPIC_SEEN, true);
+    w.give(old, "take", "只有全文", vec![]);
+    let got = takeover(&w.db, &old.to_string()).1;
+    assert!(!got.contains(title), "沒交看法不該印那段：{got}");
+}
+
 /// 專案開不了小修的（沒登記、沒登記檢查腳本），不能跟他說收掉之後會交給 AI 做，要寫放在哪、還缺什麼；補好之後才那樣說。
 /// 寫明要改別的專案的看那個專案。他自己登記不用做的，不說是 AI 劃掉的。
 #[test]

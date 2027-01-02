@@ -3,7 +3,8 @@
 //!
 //! 守的：退回後第二次做時手上有上一版的檔、產出資料夾的檔留著；複製專案進來再刪掉不會停；沒有分支與 PR；
 //! 專案沒登記時，剩下要改程式的事不會多開一件註定停住的小修，留在清單上寫明原因；等日子的到了自己開始、做完停下等你；
-//! 專案在保護清單上（只擋寫）時，AI 用指令看、複製、`git clone` 都准，寫不准。
+//! 專案在保護清單上（只擋寫）時，AI 用指令看、複製、`git clone` 都准，寫不准；
+//! AI 交成品只交全文（`take_plain`，不附結論與題）照樣過：量測那一格被誤要求交題時，這裡會紅。
 //! 邊界：見 `take_common`（真的步驟表、提示詞、巡查、工人，假的只有 AI）。
 //! 保護不到：真的 Claude Code 照不照提示詞做、等不等背景程式跑完；畫面（`web/tests`、`scripts/web-check.mjs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -17,7 +18,7 @@ use foreman::guard::{Place, PlaceKind};
 use foreman::store::Words;
 use foreman_core::decide::{Status, Why};
 use serde_json::{Value, json};
-use take_common::{Rig, SAVES, names, passed, take, wraps};
+use take_common::{Rig, SAVES, names, passed, take_plain, wraps};
 
 const CSV: &str = "搜尋秒數.csv";
 
@@ -30,8 +31,12 @@ fn a_measurement_is_sent_back_once_then_accepted() {
     let again = format!(
         "fake: sh mkdir -p foreman-to-user && cp foreman-from-user/outputs/{CSV} foreman-to-user/ && echo 第二版 >> foreman-to-user/{CSV}"
     );
-    rig.script("do", 1, &[&clone, &first, &take("三次是 1.2、1.3、1.2 秒")]);
-    rig.script("do", 2, &[&again, &take("五次的中位數 1.2 秒")]);
+    rig.script(
+        "do",
+        1,
+        &[&clone, &first, &take_plain("三次是 1.2、1.3、1.2 秒")],
+    );
+    rig.script("do", 2, &[&again, &take_plain("五次的中位數 1.2 秒")]);
     rig.script("conclude", 1, &[SAVES, &wraps(&[])]);
     let job = rig.open("report", "demo");
 
@@ -67,7 +72,7 @@ fn a_measurement_is_sent_back_once_then_accepted() {
 fn a_leftover_of_an_unregistered_project_waits_with_the_reason() {
     let mut rig = Rig::new("report-left");
     rig.publish("small-fix");
-    rig.script("do", 1, &[&take("量好了")]);
+    rig.script("do", 1, &[&take_plain("量好了")]);
     rig.script("conclude", 1, &[SAVES, &wraps(&["提示寫錯"])]);
     let job = rig.open("report", "不分專案");
     rig.until_look(job);
@@ -105,7 +110,7 @@ fn a_leftover_of_an_unregistered_project_waits_with_the_reason() {
 #[test]
 fn a_dated_job_starts_by_itself_and_stops_for_you() {
     let mut rig = Rig::new("report-date");
-    rig.script("do", 1, &[&take("還是 1.2 秒")]);
+    rig.script("do", 1, &[&take_plain("還是 1.2 秒")]);
     let at = cmd_job::now() + 3_000;
     let job = rig.open_with("report", "demo", |j| {
         j.not_before = Some(at);
@@ -140,7 +145,7 @@ fn a_write_protected_project_can_be_read_and_copied() {
             &bash(format!("cp {user}/README.md 複製的.md")),
             &bash(format!("git clone -q {user} copy/demo")),
             &bash(format!("touch {user}/動到了")),
-            &take("量好了"),
+            &take_plain("量好了"),
         ],
     );
     let job = rig.open("report", "demo");

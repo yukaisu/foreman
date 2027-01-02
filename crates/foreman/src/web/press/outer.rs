@@ -165,7 +165,8 @@ pub fn revision_of(all: &Value) -> Option<JobId> {
     }
 }
 
-/// 每日整理的三個動作。真的新開了工作才把那件放進回應的 `job`，畫面靠它寫「已放到「以後」」。
+/// 每日整理的三個動作。真的新開了工作、或加進同一天那件才把那件放進回應的 `job`，畫面靠它寫「已放到「以後」」；
+/// 加進去的多帶 `joined: true`，畫面改寫加進哪件。
 /// 沒成功的：那一則已經不在最近 7 天、研究過的是畫面舊了才按得到，回畫面過期；存檔的錯走 `of_store`；
 /// 其他用 `server`（`failed` 那種畫面會在前面加「照步驟表算出來做不了」）。
 fn digest_press(
@@ -192,23 +193,28 @@ fn digest_press(
         .as_i64()
         .ok_or_else(|| reply::server("送出內容缺少項目編號"))?;
     let item = (digest.find(id).map_err(reply::server)?).ok_or_else(|| reply::stale(None))?;
-    // 步驟表還沒發布回 `None`。
-    let open = || -> Result<Option<Value>, StoreError> {
+    // 回整個回應；步驟表還沒發布回 `None`。`gather`：〔現在就想試〕攢進同一天那件，〔變成工作〕單獨開。
+    let open = |gather: bool| -> Result<Option<Value>, StoreError> {
         let act = OpenDigest {
             date: item.date.clone(),
             key: item.key.clone(),
             url: item.url.clone(),
             brief: crate::digest::brief(&item),
+            gather,
         };
         let Some(opened) = h.open_digest(act)? else {
             return Ok(None);
         };
-        if !opened.new {
-            return Ok(Some(Value::Null));
+        if !opened.new && !opened.joined {
+            return Ok(Some(reply::ok(Value::Null)));
         }
         // 已經開好了：讀不回那件也算成功，畫面會自己重抓。
         let back = Reader::open(db).and_then(|r| data::one_job(&r, opened.job, now, gate));
-        Ok(Some(back.ok().flatten().unwrap_or_default()))
+        let mut out = reply::ok(back.ok().flatten().unwrap_or_default());
+        if opened.joined {
+            out["joined"] = Value::Bool(true);
+        }
+        Ok(Some(out))
     };
     if row.action == "digest_to_job" {
         if item.researched.is_some() {
@@ -225,8 +231,8 @@ fn digest_press(
         digest
             .keep_for_later(&item, now)
             .map_err(|why| reply::server(&why))?;
-        return match open() {
-            Ok(Some(job)) => Ok(reply::ok(job)),
+        return match open(false) {
+            Ok(Some(out)) => Ok(out),
             Ok(None) => Err(reply::server(NO_TOPIC)),
             Err(e) => Err(reply::of_store(&e)),
         };
@@ -242,8 +248,8 @@ fn digest_press(
         return Ok(reply::ok(Value::Null));
     }
     let told = |why: &str| reply::server(format!("已記錄反應，但未能建立工作：{why}"));
-    let why = match open() {
-        Ok(Some(job)) => return Ok(reply::ok(job)),
+    let why = match open(true) {
+        Ok(Some(out)) => return Ok(out),
         Ok(None) => NO_TOPIC.to_string(),
         // 按〔變成工作〕也一樣開不成，不叫人去按。
         Err(e @ StoreError::NoMainline { .. }) => return Err(told(&e.to_string())),

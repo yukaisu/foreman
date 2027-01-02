@@ -783,6 +783,11 @@ impl World {
 
     /// 在跑的那格交回「過」，帶一份文字與剩下的事。
     pub fn give(&self, job: JobId, kind: &str, body: &str, list: Vec<SaidLeftover>) {
+        self.give_texts(job, &[(kind, body)], list);
+    }
+
+    /// 同一次交好幾份文字（例：討論交看法時的全文 `take` 與結論加題 `opinion`）。
+    pub fn give_texts(&self, job: JobId, texts: &[(&str, &str)], list: Vec<SaidLeftover>) {
         let event = Event::Passed {
             run: self.run(job),
             facts: BTreeMap::new(),
@@ -791,7 +796,10 @@ impl World {
         };
         // 交剩下的事那格也要答以後怎麼防，沒答資料檔不收。
         let gave = Gave {
-            texts: vec![(kind.to_string(), body.to_string())],
+            texts: texts
+                .iter()
+                .map(|(k, b)| (k.to_string(), b.to_string()))
+                .collect(),
             leftovers: Some(list),
             prevent: Some(Box::new(super::store_common::no_lesson())),
             ..Gave::default()

@@ -20,6 +20,26 @@ pub const CI_LOG: &str = "ci_log";
 /// 不放進 `TEXT_KINDS`，理由同 `CI_FILES`：放進去步驟表就能叫別格交它。要不要交由程式決定（派工單的 `explain`）。
 pub const EXPLAIN: &str = "explain";
 
+/// 討論的 AI 交看法時一起交的一句結論與要使用者決定的題（JSON，`foreman` 的 `store/opinion.rs`），跟文字放同一張表（`texts.kind`）。
+/// 不放進 `TEXT_KINDS`，理由同 `EXPLAIN`：要不要交由程式決定（派工單的 `opinion`），不靠步驟表的 `gives`。
+pub const OPINION: &str = "opinion";
+
+/// 一句結論最多幾個字（去掉頭尾空白後算）。交件表格的說明寫同一個數，`worker_claude` 對。
+/// 為什麼是 60：面板上結論是一行標題，桌機寬度一行放得下、手機折兩行內，一眼讀完；
+/// 什麼時候可以放寬：實際交的結論常被這條擋下、補一輪又濃縮不進去時再調高。
+pub const OPINION_LINE_MAX: usize = 60;
+
+/// 一版看法最多問幾題。為什麼是 3：題目只放要他拍板的，一次太多他會全部照建議或整批不回；
+/// 還有要決定的下一版再問。什麼時候可以放寬：他常回「還有別的要問」、或同一件談很多版才問完時。
+pub const OPINION_QUESTIONS_MAX: usize = 3;
+
+/// 一題最少幾個選項：少於 2 個就沒有要選的，不該列成題。
+pub const OPINION_OPTIONS_MIN: usize = 2;
+
+/// 一題最多幾個選項。為什麼是 4：面板每個選項一列、附選了會怎樣，再多一題就佔掉整個畫面；
+/// 什麼時候可以放寬：實際常有題被這條擋下、拆不成兩題時。
+pub const OPINION_OPTIONS_MAX: usize = 4;
+
 /// 示意圖不是文字（交的是圖檔），步驟表 `gives` 寫這個字。
 pub const MOCKUP: &str = "mockup";
 
