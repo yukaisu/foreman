@@ -497,6 +497,37 @@ fn mainline_settled_before_any_is_registered() {
     );
 }
 
+/// 從舊看板抄來的（用舊代號登記到這條主線）：印哪天、「舊看板」與出處寫的線、出處原文；
+/// 出處沒寫日期印「日期沒寫」，抓不到線就寫主線代號，出處是空的寫「出處沒寫」。
+#[test]
+fn mainline_settled_shows_where_a_board_row_came_from() {
+    let d = Desk::new("settled-main-board", |w, _| {
+        register(w);
+        let sql = "INSERT INTO mainline_settled (job_id, topic, key, body, at, board, source, said_at, fp) \
+             VALUES (NULL, ?1, ?2, ?3, 9, 'P9001', ?4, ?5, ?6)";
+        // 2026-11-16 23:59:59.999（台北）。
+        let day: Option<i64> = Some(1_794_844_799_999);
+        let src = "線 T12，2026-11-16，使用者原話「照書名」";
+        w.exec(
+            sql,
+            rusqlite::params!["排序", "排序", "照書名", src, day, "a"],
+        );
+        w.exec(
+            sql,
+            rusqlite::params!["分頁", "分頁", "一頁二十本", "", None::<i64>, "b"],
+        );
+    });
+    let (code, out) = mainline(&d, "工具與流程");
+    assert_eq!(code, Some(0), "{out}");
+    let want = [
+        "排序：照書名\n  11/16，舊看板 T12，出處：線 T12，2026-11-16，使用者原話「照書名」\n",
+        "分頁：一頁二十本\n  日期沒寫，舊看板 P9001，出處沒寫\n",
+    ];
+    for w in want {
+        assert!(out.contains(w), "少了「{w}」：\n{out}");
+    }
+}
+
 /// 照討論的步驟表開 C1024，分好那四條，走到寫結論交了這份去處、停在看結論（`then`：交件之後、複製資料檔之前還要做什麼）。
 fn at_conclusion(
     test: &str,
