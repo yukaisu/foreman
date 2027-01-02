@@ -773,3 +773,14 @@ fn a_paused_one_passes_but_waits_to_merge() {
     running(&w, id, "land");
     assert_eq!(w.reader.approved_heads(id).unwrap(), ["a1"]);
 }
+
+/// 登記專案（指令、通道、編輯器裡的 AI 都走這一條）帶 `own_tool` 讀不進來：那一欄沒有寫入的路，只有資料檔改版標。
+/// 登記的內容拒收不認得的欄位；有人把 `own_tool` 加進 `Project`，這支會紅。
+#[test]
+fn registering_a_project_cannot_mark_it_as_own_tool() {
+    let raw = r#"{"name":"tool","path":"/work/tool","remote":null,"branch":"main","checks":null,"own_tool":true}"#;
+    let err = serde_json::from_str::<Project>(raw)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("unknown field `own_tool`"), "{err}");
+}
