@@ -758,4 +758,8 @@ test('做到好開著時「做到好中」與〔停〕排在〔更多〕後面�
   assert.match(box.textContent, /做到好中/);
   assert.ok(on.kids.indexOf(box) > kidIndex(on, (e) => e.attrs['data-k'] === 'pop:more'), '排在〔更多〕後面');
   assert.ok(on.kids.indexOf(box) < kidIndex(on, (e) => e.attrs['data-k'] === 'session'), '〔到編輯器處理〕緊接在後');
+  // 停下來、後端沒給〔停〕（暫停、已結束）：沒東西可搬，不畫空的靠右框把〔到編輯器處理〕擠走。
+  jobOf(421).through = { at: view.now - DAY / 24, stopped: { why: 'look_first' } };
+  delete jobOf(421).buttons.B83;
+  assert.equal(acts().querySelector('.thr-on'), null);
 });

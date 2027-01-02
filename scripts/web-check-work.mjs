@@ -20,7 +20,7 @@
 //   按第一下不移位：〔放棄〕三種視窗、〔做到好〕兩種寬度、勾選框、〔複製原文〕，用真的滑鼠座標按，量第一下前後按鈕位置；截圖 work-still-*.png
 //   原本首頁還在用的六樣：每日整理、步驟表換新版、系統通知、收尾、系統提醒全文、帳號額度，在新面板各找得到
 //   操作：點開、上下一件、展開、Esc、篩選（含從指揮線的說明只看它底下）、搜尋清單（已結束的、鍵盤、照清單走上下一件、找不到）、已結束、去別頁再按上一頁、頁尾不再連回原本的首頁、重抓後都還在、按住時不重畫、連不上
-import { NEXT_QUESTION_MS } from '../web/js/act.js';
+import { ARM_MS, CONFIRM_GAP_MS, NEXT_QUESTION_MS } from '../web/js/act.js';
 import { LONGEST_MS } from '../web/js/hold.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -2492,7 +2492,9 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
   //   〔更多〕裡的〔放棄〕：視窗 845×900、845×480（浮框要自己捲）、390×640；底部先留著別顆「沒成功」那行字時再走一次。
   //   〔做到好〕：第一下前後每顆位置一樣、確認句四角點得到；做到好開著時〔停〕不蓋在〔開始〕〔做到好〕原本的位置上。
   //   〔更多〕裡的勾選框：勾上、取消勾第一下之後勾選框不動，理由很長時那塊捲得動；〔複製原文〕按了當下就寫「已複製原文」。
-  const GAP = 1100; // 按兩下之間：太快第二下不算（防誤按）；用假時鐘往前撥，不真的等
+  // 按兩下之間：離第一下不到 CONFIRM_GAP_MS 的第二下算手滑不送，多撥 0.1 秒；要小於 ARM_MS，不然紅色那顆先自己收回。用假時鐘往前撥，不真的等。
+  const GAP = CONFIRM_GAP_MS + 100;
+  if (GAP >= ARM_MS) throw new Error(`按兩下的間隔 ${GAP} 要小於 ARM_MS ${ARM_MS}`);
   // 頁面時鐘停住，p.pass(ms) 往前撥：按兩下之間的間隔靠撥時鐘，不靠睡。
   const openAt = async (b, f, width, height, before = async () => {}) => {
     const p = await openWork(b, width, f, { before, clock: true });
@@ -2670,7 +2672,11 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
   async function copyNow(b) {
     const r = { bad: [], consoleErrors: [], n: 0 };
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`按第一下不移位 複製原文：${what}`); return yes; };
-    const p = await openAt(b, 'trouble', 845, 900);
+    // 剪貼簿寫好時立一個旗子：等到它，再等畫完兩格就讀，不拿秒數判過不過（新面板每 30 秒自己重畫一次，等久了拿掉修法也會寫上字）。
+    const p = await openAt(b, 'trouble', 845, 900, (pg) => pg.addInitScript(() => {
+      const real = navigator.clipboard.writeText.bind(navigator.clipboard);
+      navigator.clipboard.writeText = async (t) => { await real(t); window.__copied = true; };
+    }));
     const { page } = p;
     try {
       await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -2678,8 +2684,10 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
       // 收在〔更多〕裡時先打開。
       if (!(await page.locator('#drawer [data-button="B75"]').isVisible().catch(() => false))) await page.click('[data-k="pop:more"]');
       await page.click('#drawer [data-button="B75"]');
-      // 剪貼簿寫好就該寫上；等的秒數只防電腦慢，不等下一次別的事觸發重畫。
-      ok(await page.waitForFunction(() => document.querySelector('#drawer .dfoot')?.textContent.includes('已複製原文'), null, { timeout: 2000 }).then(() => true, () => false), '按了〔複製原文〕沒寫「已複製原文」');
+      await until(page, () => page.evaluate(() => window.__copied === true), 20_000);
+      ok(await page.evaluate(() => window.__copied === true), '剪貼簿一直沒寫好，這條等於沒驗');
+      await painted(page);
+      ok((await page.textContent('#drawer .dfoot')).includes('已複製原文'), '剪貼簿寫好、畫完之後還沒寫「已複製原文」');
     } catch (e) {
       ok(false, `走到一半停下：${String(e?.message ?? e).split('\n').slice(0, 3).join(' ')}`);
     }

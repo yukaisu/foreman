@@ -360,7 +360,8 @@ export function renderAct(job, view, tab, env) {
   const has1 = flat(above).length;
   // 做到好開著（或停下）時（跟 throughArea 換成〔停〕用同一個判斷）「做到好中」與〔停〕靠右：子工作一起開始時〔開始〕會消失，留在原位〔停〕會滑到剛才按的那顆上。
   const thr = through.map((el) => (codeOf(el) ? dress(el, false) : el));
-  const thrOn = Boolean(throughSince(job, ctx.tz));
+  // 做到好停下、後端又沒給〔停〕時（暫停、已結束）沒東西可搬，不畫空的靠右框。
+  const thrOn = thr.length > 0 && Boolean(throughSince(job, ctx.tz));
   return h('div', { class: 'dfoot' },
     has1 ? h('div', { class: 'fa' }, above) : null,
     ui.pop ? h('div', { class: `pop p-${ui.pop}`, role: 'group', 'aria-label': { revise: '要求修改', wait: '暫不處理', more: '更多' }[ui.pop] }, pops[ui.pop]) : null,
