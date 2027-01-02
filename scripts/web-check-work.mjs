@@ -1773,6 +1773,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
       const name = document.querySelector('.names a.pg');
       return {
         cells: [...kids.querySelectorAll('.p5 i')].map((e) => e.getBoundingClientRect().width),
+        gaps: [...kids.querySelectorAll('.p5 i + i')].map((e) => e.getBoundingClientRect().left - e.previousElementSibling.getBoundingClientRect().right),
         bar: kids.querySelector('.p5').getBoundingClientRect().width,
         over: kids.querySelector('.pn').getBoundingClientRect().right - value.getBoundingClientRect().right,
         words: getComputedStyle(kids.querySelector('.pn')).fontSize,
@@ -1784,6 +1785,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     if (bar) {
       const [done, ...rest] = bar.cells;
       ok(bar.cells.length === 3 && bar.cells.every((w) => w >= 6) && rest.every((w) => done > w * 5), `小條三段每段至少 6px、做完那段最長，現在 ${bar.cells.map((w) => w.toFixed(1))}`);
+      // 放棄那格的 class 叫 no，跟欄頭編號的 .no 撞名，沒蓋掉會多 7px 空隙。
+      ok(bar.gaps.every((g) => Math.abs(g - 3) <= 0.5), `小條各段之間都隔 3px，現在 ${bar.gaps.map((g) => g.toFixed(1))}`);
       ok(Math.abs(bar.bar - 120) <= 1, `小條總寬該是 120px，現在 ${bar.bar.toFixed(1)}`);
       ok(bar.over <= 1, `件數超出那一格 ${bar.over.toFixed(1)}px`);
       ok(bar.words === bar.around, `件數的字該跟旁邊一樣大（${bar.around}），現在 ${bar.words}`);
