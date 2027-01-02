@@ -127,8 +127,8 @@ const tabsOf = (p) => ['sum', ...PANEL_TABS.filter((k) => p[k] !== null && p[k] 
 function readDrawer() {
   const d = document.querySelector('#drawer .drawer');
   if (!d) return null;
-  // first：要先在旁邊寫字或選一項才按得動的（浮框裡的、新工作那排的〔併進〕要先在下拉選一件）。
-  const btns = (els) => [...els].map((e) => ({ code: e.dataset.button, disabled: e.disabled, first: !!e.closest('.pop') || e.textContent === '併進' }));
+  // first：要先在旁邊寫字或選一項才按得動的（浮框裡的、新工作那排的〔併進〕要先在下拉選一件、交看法的〔送出選的〕要先點一項）。
+  const btns = (els) => [...els].map((e) => ({ code: e.dataset.button, disabled: e.disabled, first: !!e.closest('.pop') || e.textContent === '併進' || e.dataset.k === 'opn:send' }));
   const all = [...d.querySelectorAll('button[data-button], input[data-button]')];
   return {
     tabs: [...d.querySelectorAll('[data-k^="tab:"]')].map((e) => e.dataset.k.slice(4)),
