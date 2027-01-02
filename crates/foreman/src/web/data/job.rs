@@ -9,8 +9,8 @@ use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
 use crate::store::sorted::short_quote;
 use crate::store::{
-    AiNow, JobId, Millis, OtherCommit, Read, Readable, ThroughStop, Unreadable, WrapUp, You,
-    grant_head_current, skip_kind,
+    AiNow, JobId, Millis, OtherCommit, Read, Readable, SubHow, ThroughStop, Unreadable, WrapUp,
+    You, grant_head_current, skip_kind,
 };
 use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
@@ -94,6 +94,14 @@ struct Live {
     buttons: Value,
 }
 
+/// 分到的子專案（格式說明 `sub`）；指揮線、沒登記的專案、分不到的是 null。
+fn sub(side: &Side) -> Value {
+    side.sub.as_ref().map_or(Value::Null, |b| {
+        let picked = b.how == SubHow::Picked;
+        json!({"project": b.project, "name": b.name, "picked": picked, "auto": side.sub_auto})
+    })
+}
+
 pub fn one(
     read: &Read,
     side: &Side,
@@ -146,7 +154,7 @@ pub fn one(
         let head = heads.get(&id)?;
         Some(json!({"id": id, "code": head.code, "title": head.title, "at": s.place_since}))
     });
-    json!({
+    let mut out = json!({
         "id": s.id,
         "code": s.code,
         "version": s.version,
@@ -210,7 +218,10 @@ pub fn one(
         "goal": null,
         "review_pick": null,
         "buttons": live.buttons,
-    })
+    });
+    // 這個 `json!` 到了巨集展開上限，新欄位寫在外面。
+    out["sub"] = sub(side);
+    out
 }
 
 /// 〔做到好〕那一欄（格式說明「`through`」）。結束了、PR 已經合掉的是 null：剩下的只是收尾。

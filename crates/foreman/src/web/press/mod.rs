@@ -513,6 +513,15 @@ fn press(
             let edit = Edit::Type(input["type"].as_str().unwrap_or_default().to_string());
             h.edit_job(EditAct::new(job, edit, actor)).map(ver)
         }
+        // 沒帶 `sub` 這一欄不當成改回照標題算：舊畫面、打錯的請求不會默默清掉挑過的。
+        Go::Sub => {
+            let to = match input.get("sub") {
+                Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                _ => return Err(reply::refused("failed", "送出的內容沒寫要改成哪個子專案")),
+            };
+            h.edit_job(EditAct::new(job, Edit::Sub(to), actor)).map(ver)
+        }
         Go::Wrap => {
             let title = input["title"].as_str().unwrap_or_default().to_string();
             let seen = version;

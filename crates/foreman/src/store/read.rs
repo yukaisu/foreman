@@ -783,6 +783,14 @@ impl Reader {
         super::apply::subproject::of_job(&self.conn, job)
     }
 
+    /// 這件存著的挑過的子專案（`jobs.sub`）；沒挑是 `None`。改子專案時比的是它，不是照標題分到的。
+    pub fn sub_picked(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        let sql = "SELECT sub FROM jobs WHERE id = ?1";
+        let got: Option<Option<String>> =
+            self.conn.query_row(sql, [job], |r| r.get(0)).optional()?;
+        got.ok_or(StoreError::NoSuchJob(job))
+    }
+
     /// 這個專案、這個標題（與挑的）開成工作會分到哪個子專案；開之前問，跟寫進去之後 `sub_of` 讀的同一套規則。
     pub fn sub_for(
         &self,

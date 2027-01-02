@@ -12,6 +12,7 @@
     "buttons_open": true,
     "buttons_off_raw": null,
     "mode": "normal",
+    "subprojects": [],
     "last_seen_all_at": 1796731200000,
     "buttons": {"B08": {"can": true}},
     "revisions": [],
@@ -22,7 +23,7 @@
     "jobs": [
       {
         "id": 470, "code": null, "version": 6, "changed_at": 1796780100000,
-        "title": "門市地圖加上停車資訊", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "門市地圖加上停車資訊", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
@@ -37,7 +38,7 @@
       },
       {
         "id": 471, "code": null, "version": 6, "changed_at": 1796780100000,
-        "title": "門市頁寫出最近的公車站", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "門市頁寫出最近的公車站", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
@@ -52,7 +53,7 @@
       },
       {
         "id": 475, "code": null, "version": 6, "changed_at": 1796780100000,
-        "title": "書單可以匯出成檔案", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "書單可以匯出成檔案", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
@@ -67,7 +68,7 @@
       },
       {
         "id": 472, "code": null, "version": 6, "changed_at": 1796780100000,
-        "title": "補上搜尋的測試", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "補上搜尋的測試", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
@@ -82,7 +83,7 @@
       },
       {
         "id": 473, "code": null, "version": 6, "changed_at": 1796780100000,
-        "title": "把匯出按鈕搬到右上角", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "把匯出按鈕搬到右上角", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
@@ -97,7 +98,7 @@
       },
       {
         "id": 474, "code": null, "version": 6, "changed_at": 1796780100000,
-        "title": "修正日期格式", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "修正日期格式", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
@@ -112,7 +113,7 @@
       },
       {
         "id": 476, "code": null, "version": 6, "changed_at": 1796780100000,
-        "title": "書目頁的價格對齊右邊", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "書目頁的價格對齊右邊", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
@@ -127,7 +128,7 @@
       },
       {
         "id": 477, "code": null, "version": 6, "changed_at": 1796780100000,
-        "title": "搜尋框記住上次的字", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "搜尋框記住上次的字", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
@@ -142,7 +143,7 @@
       },
       {
         "id": 418, "code": null, "version": 12, "changed_at": 1796780100000,
-        "title": "書目頁的作者連結改成可點", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "書目頁的作者連結改成可點", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
@@ -157,7 +158,7 @@
       },
       {
         "id": 412, "code": null, "version": 7, "changed_at": 1796770800000,
-        "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "搜尋結果加上庫存", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？", "other": null, "more": [], "detail": null},
@@ -172,7 +173,7 @@
       },
       {
         "id": 440, "code": null, "version": 1, "changed_at": 1796688000000,
-        "title": "會員登入改用信箱連結", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "會員登入改用信箱連結", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796688000000,
         "place": "undecided", "place_since": 1796688000000, "state": null,
         "you": null,
@@ -187,7 +188,7 @@
       },
       {
         "id": 405, "code": null, "version": 15, "changed_at": 1796688000000,
-        "title": "書目頁圖片延遲載入", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "書目頁圖片延遲載入", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796004000000,
         "place": "this_week", "place_since": 1796349600000, "state": "finished",
         "you": null,

@@ -7,7 +7,7 @@
 //! - 從這裡開的「功能開發」一律當成風險高（`risk::cautious`），所以一定停下給使用者看計畫。
 //! - 同樣的內容 10 分鐘內再送一次，回原本那件（`same_as_before`）：斷線後重按不會多開。防連按（`web/press/dedupe.rs`）只記 5 秒。
 //!   只比標題、為什麼、類型、專案、這次會存的主線（算好的那條，不是送來的值：選一般專案時送來的是空的）。按的是另一顆（開始、先放著）也回原本那件，不替使用者改它。
-//!   這次選了子專案、原本那件不在它底下的不收並說明：回原本那件的話，使用者會以為放進去了。
+//!   這次選了指揮線、原本那件不在它底下的不收並說明：回原本那件的話，使用者會以為放進去了。
 //! - 升級是另開一件統籌、把原本那件收進去，不改原本那件的步驟表：改了會打斷正在跑的 AI。
 //!
 //! 每道檢查拿掉，`tests/store_lane.rs` 都有一支會紅。
@@ -23,7 +23,7 @@ use foreman_core::card::WORK_TYPES;
 use foreman_core::said::plain;
 use serde::Serialize;
 
-/// 標題、子專案名字與「為什麼要做」最多幾個字。畫面抄一份（`web/js/work-new.js`），由前端測試對回這裡。
+/// 標題、指揮線名字與「為什麼要做」最多幾個字。畫面抄一份（`web/js/work-new.js`），由前端測試對回這裡。
 pub const TITLE_MAX: usize = 100;
 pub const PURPOSE_MAX: usize = 2_000;
 /// 同樣的內容多久內算重送。沒有量過：夠使用者看到「沒成功」再按一次；有人抱怨故意開兩件開不成就調短。
@@ -55,7 +55,7 @@ pub struct LaneChoices {
 pub struct LaneProject {
     pub name: String,
     pub why: Option<String>,
-    /// 主線名單不空、這個專案又沒對到時的原因；每種類型都選不到（選了掛著登記過主線的子專案除外，
+    /// 主線名單不空、這個專案又沒對到時的原因；每種類型都選不到（選了掛著登記過主線的指揮線除外，
     /// 畫面那份判斷在 `web/js/work-new.js` 的 `projectsOf`，先後照 `mainline::pick`）。
     pub line: Option<String>,
 }
@@ -80,7 +80,7 @@ fn short(what: &str, raw: &str, max: usize) -> Result<Words, StoreError> {
     Ok(words)
 }
 
-/// 同 `short`，只能一行、不能有看不見的字：標題、子專案名字、專案。
+/// 同 `short`，只能一行、不能有看不見的字：標題、指揮線名字、專案。
 fn one_line(what: &str, raw: &str, max: usize) -> Result<Words, StoreError> {
     let words = short(what, raw.trim(), max)?;
     if plain(words.as_str()) != words.as_str() {
@@ -204,8 +204,8 @@ fn title_is_safe(
 
 /// 這件會存的主線：送來的只有空白當沒給，有字的只能一行、不能有看不見的字（一條都沒登記時會原樣存）；
 /// 不像標題要有字母或數字：主線名由指令登記，只有表情符號、標點的也登記得了。
-/// 有子專案照 `pick`，沒有照 `settle`，認不出回 `NoMainline`、什麼都沒寫；
-/// 選的子專案根本不在時改說子專案不在了（原本是開的時候才判，那句比主線的先出來）。
+/// 有指揮線照 `pick`，沒有照 `settle`，認不出回 `NoMainline`、什麼都沒寫；
+/// 選的指揮線根本不在時改說指揮線不在了（原本是開的時候才判，那句比主線的先出來）。
 /// 開的時候 `write_job` 會再判一次，給的是已認得的名字，結果一樣。
 fn will_store(
     tx: &Transaction,

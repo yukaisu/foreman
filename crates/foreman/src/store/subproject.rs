@@ -4,8 +4,8 @@
 //! 刻意這樣，改之前先讀：
 //! - 只有人或 AI 挑過的存進 `jobs.sub`；沒挑的照標題現算（`of`），分法改了，舊工作的歸類與件數立刻跟著變，不用補舊的。
 //!   所以 `cmd_job/new.rs` 開之前算的結果只拿來決定開不開，不塞進 `Brief.sub`。
-//! - 挑的名字要在名單上、指揮線不能有，由 `writer.rs` 的 `write_job` 叫 `checked` 守：寫進 `jobs` 只有那一處。
-//!   拿掉 `tests/subproject.rs` 會紅。
+//! - 挑的名字要在名單上、指揮線不能有，都叫 `checked` 守：寫進 `jobs` 只有兩處，開工作的 `writer.rs` 的 `write_job`
+//!   與改一件的 `apply.rs` 的 `plan_sub`。拿掉任一處的 `tests/subproject.rs` 會紅。
 //! - 從別件長出來的（重開、剩下的事、子工作、補答）經 `inherited` 帶原本那件挑過的；沒挑過、名字不在名單上、新的是
 //!   指揮線都不帶，照自己的標題現算。拿掉 `inherited` 或它的名單、統籌判斷，`tests/mainline_ways.rs` 會紅（補答那處是
 //!   `tests/prevent_owed.rs`）。
@@ -16,8 +16,8 @@
 
 use super::*;
 use crate::store::{
-    NO_PROJECT, NoSubWhy, Sub, SubHow, SubMoved, SubRest, SubprojectDone, SubprojectRow,
-    SubprojectSet,
+    NO_PROJECT, NoSubWhy, Sub, SubBoard, SubBoardName, SubHow, SubMoved, SubRest, SubprojectDone,
+    SubprojectRow, SubprojectSet,
 };
 use std::collections::BTreeMap;
 
@@ -118,7 +118,7 @@ impl Groups {
 }
 
 /// 要存進工作的子專案：沒挑是 `None`（照標題現算）；挑了的要在那個專案（或它歸到的專案）的名單上，指揮線不收。
-/// 寫進 `jobs` 只有 `write_job` 一處，它叫這支：網頁、程式自己開的都繞不過。
+/// 寫進 `jobs` 只有 `write_job` 與 `plan_sub` 兩處，都叫這支：網頁、程式自己開的、事後改的都繞不過。
 pub(in crate::store) fn checked(
     conn: &Connection,
     project: &str,
@@ -202,6 +202,91 @@ pub(in crate::store) fn of_job(conn: &Connection, job: JobId) -> Result<Option<S
         (project, title, sub, fingerprint);
     let sub = Groups::read(conn)?.of(&project, &title, sub.as_deref());
     Ok(sub.filter(|_| !leads(conn, &fingerprint)))
+}
+
+/// 網頁整包裡一件工作的子專案：分到哪（指揮線、沒登記的是 `None`）、改回照標題會分到哪、那個專案有沒有登記子專案。
+#[derive(Debug, Default)]
+pub(in crate::store) struct Placed {
+    pub(in crate::store) sub: Option<Sub>,
+    pub(in crate::store) auto: Option<String>,
+    pub(in crate::store) here: bool,
+}
+
+/// 這幾件（編號、專案、標題、挑的、指紋）各分到哪：分法只讀一次，同一份步驟表只解一次（做完的工作讀出來不帶步驟表，
+/// 所以指揮線照指紋認，跟 `list` 同一套）。
+pub(in crate::store) fn placed(
+    conn: &Connection,
+    rows: Vec<(JobId, String, String, Option<String>, String)>,
+) -> Result<BTreeMap<JobId, Placed>, StoreError> {
+    let groups = Groups::read(conn)?;
+    let mut lead_of: BTreeMap<String, bool> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for (id, project, title, picked, fingerprint) in rows {
+        let here = !groups.names(&project).is_empty();
+        let lead = here
+            && *lead_of
+                .entry(fingerprint)
+                .or_insert_with_key(|f| leads(conn, f));
+        let place = if lead || !here {
+            Placed {
+                here,
+                ..Placed::default()
+            }
+        } else {
+            Placed {
+                sub: groups.of(&project, &title, picked.as_deref()),
+                auto: groups.of(&project, &title, None).map(|s| s.name),
+                here,
+            }
+        };
+        out.insert(id, place);
+    }
+    Ok(out)
+}
+
+/// 登記過子專案的專案，照登記先後：涵蓋哪些專案（各歸到哪個子專案）、每個子專案的名字、括號裡的字、標題都沒對到的算不算它。
+/// 網頁整包頂層那份（`web/data/mod.rs` 的 `subprojects`），每次現讀。
+pub(in crate::store) fn board(conn: &Connection) -> Result<Vec<SubBoard>, StoreError> {
+    let sql = "SELECT project, name, rest FROM subprojects ORDER BY rowid";
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let mut out: Vec<SubBoard> = Vec::new();
+    for row in rows {
+        let (project, name, rest): (String, String, i64) = row?;
+        let i = match out.iter().position(|b| b.project == project) {
+            Some(i) => i,
+            None => {
+                out.push(SubBoard {
+                    project: project.clone(),
+                    covers: Vec::new(),
+                    names: Vec::new(),
+                });
+                out.len() - 1
+            }
+        };
+        out[i].names.push(SubBoardName {
+            name,
+            scopes: Vec::new(),
+            rest,
+        });
+    }
+    let sql = "SELECT project, kind, word, name FROM subproject_rules ORDER BY rowid";
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+    for row in rows {
+        let (project, kind, word, name): (String, String, String, String) = row?;
+        let Some(b) = out.iter_mut().find(|b| b.project == project) else {
+            continue;
+        };
+        if kind == "project" {
+            if !b.covers.iter().any(|(p, _)| *p == word) {
+                b.covers.push((word, name));
+            }
+        } else if let Some(n) = b.names.iter_mut().find(|n| n.name == name) {
+            n.scopes.push(word);
+        }
+    }
+    Ok(out)
 }
 
 /// 每個子專案的規則與幾件：算沒結束與做完的，不算放棄的、不算指揮線（做完的指揮線也不算）。現算。

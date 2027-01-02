@@ -12,6 +12,7 @@
     "buttons_open": true,
     "buttons_off_raw": null,
     "mode": "normal",
+    "subprojects": [{"project": "findmybook", "covers": [], "names": [{"name": "後台", "scopes": ["admin", "admin-*"], "rest": 0}, {"name": "找書本體", "scopes": [], "rest": 1}]}],
     "last_seen_all_at": 1796731200000,
     "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B68": {"can": true}, "B69": {"can": true}, "B93": {"can": true}, "B94": {"can": true}},
     "revisions": [],
@@ -32,7 +33,7 @@
     "jobs": [
       {
         "id": 412, "code": null, "version": 7, "changed_at": 1796770800000,
-        "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "搜尋結果加上庫存", "project": "findmybook", "sub": {"project": "findmybook", "name": "找書本體", "picked": false, "auto": "找書本體"}, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？", "other": null, "more": [], "detail": null},
@@ -43,11 +44,11 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B103": {"can": true}}
       },
       {
         "id": 421, "code": null, "version": 2, "changed_at": 1796709600000,
-        "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+        "title": "首頁載入時間量一次", "project": "foreman", "sub": null, "stream": "工具與流程", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796709600000, "state": "not_started",
         "you": null,
@@ -62,7 +63,7 @@
       },
       {
         "id": 405, "code": null, "version": 15, "changed_at": 1796688000000,
-        "title": "書目頁圖片延遲載入", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "書目頁圖片延遲載入", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796004000000,
         "place": "this_week", "place_since": 1796349600000, "state": "finished",
         "you": null,
@@ -77,7 +78,7 @@
       },
       {
         "id": 430, "code": null, "version": 4, "changed_at": 1796709600000,
-        "title": "倉庫掃描槍換新韌體", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+        "title": "倉庫掃描槍換新韌體", "project": "foreman", "sub": null, "stream": "工具與流程", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "paused", "place_since": 1796709600000, "state": "waiting",
         "you": null,
@@ -92,7 +93,7 @@
       },
       {
         "id": 431, "code": null, "version": 3, "changed_at": 1796709600000,
-        "title": "倉庫盤點表加上書況", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+        "title": "倉庫盤點表加上書況", "project": "foreman", "sub": null, "stream": "工具與流程", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "dropped", "place_since": 1796709600000, "state": null,
         "you": null,
@@ -117,7 +118,7 @@
         "ok": true,
         "job": {
           "id": 421, "code": null, "version": 3, "changed_at": 1796781602000,
-          "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+          "title": "首頁載入時間量一次", "project": "foreman", "sub": null, "stream": "工具與流程", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796709600000, "state": "working",
           "you": null,
@@ -201,7 +202,7 @@
         "ok": true,
         "job": {
           "id": 421, "code": null, "version": 3, "changed_at": 1796781602000,
-          "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+          "title": "首頁載入時間量一次", "project": "foreman", "sub": null, "stream": "工具與流程", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796709600000, "state": "working",
           "you": null,
@@ -225,7 +226,7 @@
         "ok": true,
         "job": {
           "id": 412, "code": null, "version": 8, "changed_at": 1796781602000,
-          "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "title": "搜尋結果加上庫存", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "paused", "place_since": 1796781602000, "state": "waiting",
           "you": null,
@@ -249,7 +250,7 @@
         "ok": true,
         "job": {
           "id": 430, "code": null, "version": 5, "changed_at": 1796781602000,
-          "title": "倉庫掃描槍換新韌體", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+          "title": "倉庫掃描槍換新韌體", "project": "foreman", "sub": null, "stream": "工具與流程", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796781602000, "state": "working",
           "you": null,
@@ -273,7 +274,7 @@
         "ok": true,
         "job": {
           "id": 412, "code": null, "version": 8, "changed_at": 1796781602000,
-          "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "title": "搜尋結果加上庫存", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
           "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？", "other": null, "more": [], "detail": null},
@@ -289,6 +290,30 @@
       }
     },
     {
+      "button": "B103",
+      "job": 412,
+      "sent": {"format": 4, "button": "B103", "action": "sub_set", "job": 412, "version": 7, "check": null, "input": {"sub": "後台"}},
+      "reply": {
+        "format": 4,
+        "ok": true,
+        "job": {
+          "id": 412, "code": null, "version": 8, "changed_at": 1796781602000,
+          "title": "搜尋結果加上庫存", "project": "findmybook", "sub": {"project": "findmybook", "name": "後台", "picked": true, "auto": "找書本體"}, "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
+          "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+          "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？", "other": null, "more": [], "detail": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796770680000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null, "step": null},
+          "snooze": null, "progress": {"track": "work", "at": 1}, "card": null, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "label_pass": null, "words": [], "talking": [], "held": [],
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B89": {"can": true}, "B103": {"can": true}}
+        }
+      }
+    },
+    {
       "button": "B90",
       "job": 431,
       "sent": {"format": 4, "button": "B90", "action": "job_reopen", "job": 431, "version": 3, "check": null, "input": null},
@@ -297,7 +322,7 @@
         "ok": true,
         "job": {
           "id": 431, "code": null, "version": 4, "changed_at": 1796781602000,
-          "title": "倉庫盤點表加上書況", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+          "title": "倉庫盤點表加上書況", "project": "foreman", "sub": null, "stream": "工具與流程", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "undecided", "place_since": 1796781602000, "state": null,
           "you": null,
@@ -321,7 +346,7 @@
         "ok": true,
         "job": {
           "id": 412, "code": null, "version": 8, "changed_at": 1796781602000,
-          "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "title": "搜尋結果加上庫存", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
           "kind": "work", "parent": {"id": 433, "code": null, "title": "搜尋改版"}, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
           "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？", "other": null, "more": [], "detail": null},
@@ -345,7 +370,7 @@
         "ok": true,
         "job": {
           "id": 432, "code": null, "version": 1, "changed_at": 1796781602000,
-          "title": "書目頁加上封面", "project": "findmybook", "stream": null, "moved_from": null,
+          "title": "書目頁加上封面", "project": "findmybook", "sub": null, "stream": null, "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796781602000,
           "place": "undecided", "place_since": 1796781602000, "state": null,
           "you": null,
@@ -372,6 +397,6 @@
       "sent": {"format": 4, "button": "B94", "action": "pace_ignore_set", "job": null, "version": null, "check": null, "input": {"on": true}},
       "reply": {"format": 4, "ok": true, "job": null}
     },
-    {"button": "B97", "job": 430, "sent": {"format": 4, "button": "B97", "action": "priority_set", "job": 430, "version": 4, "check": null, "input": {"on": true}}, "reply": {"format": 4, "ok": true, "job": {"id": 430, "code": null, "version": 4, "changed_at": 1796709600000, "title": "倉庫掃描槍換新韌體", "project": "foreman", "stream": "工具與流程", "moved_from": null, "kind": "work", "parent": null, "children": null, "created_at": 1796608800000, "place": "paused", "place_since": 1796709600000, "state": "waiting", "you": null, "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null, "step": null}, "snooze": null, "progress": {"track": "work", "at": 0}, "card": {"type": "fix", "column": "goal", "guessed": true, "name": null, "change": null, "origin": null, "progress": null, "stuck": null, "todo": null, "after": null, "note": null, "incomplete": false, "wait": {"kind": "notice", "what": "設備到貨", "until": null, "job": null, "set_by": "you", "picked": null, "since": 1796709600000, "met_at": null, "held_by": null}, "came_from": null, "priority": true, "due": null, "behind": 0}, "pr": null, "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "label_pass": null, "words": [], "talking": [], "held": [], "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null, "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [], "goal": null, "review_pick": null, "buttons": {"B97": {"can": true}, "B36": {"can": true}, "B88": {"can": true}}}}}
+    {"button": "B97", "job": 430, "sent": {"format": 4, "button": "B97", "action": "priority_set", "job": 430, "version": 4, "check": null, "input": {"on": true}}, "reply": {"format": 4, "ok": true, "job": {"id": 430, "code": null, "version": 4, "changed_at": 1796709600000, "title": "倉庫掃描槍換新韌體", "project": "foreman", "sub": null, "stream": "工具與流程", "moved_from": null, "kind": "work", "parent": null, "children": null, "created_at": 1796608800000, "place": "paused", "place_since": 1796709600000, "state": "waiting", "you": null, "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null, "step": null}, "snooze": null, "progress": {"track": "work", "at": 0}, "card": {"type": "fix", "column": "goal", "guessed": true, "name": null, "change": null, "origin": null, "progress": null, "stuck": null, "todo": null, "after": null, "note": null, "incomplete": false, "wait": {"kind": "notice", "what": "設備到貨", "until": null, "job": null, "set_by": "you", "picked": null, "since": 1796709600000, "met_at": null, "held_by": null}, "came_from": null, "priority": true, "due": null, "behind": 0}, "pr": null, "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "label_pass": null, "words": [], "talking": [], "held": [], "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null, "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [], "goal": null, "review_pick": null, "buttons": {"B97": {"can": true}, "B36": {"can": true}, "B88": {"can": true}}}}}
   ]
 }

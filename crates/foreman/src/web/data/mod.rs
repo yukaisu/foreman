@@ -28,7 +28,7 @@ use crate::paused_work::Asked;
 use crate::prevent_view;
 use crate::store::read::{Reader, mentioned};
 use crate::store::snap::{Head, Side, Snap};
-use crate::store::{IGNORE_PACE, JobId, Millis, Read, START_WHEN_MET, StoreError};
+use crate::store::{IGNORE_PACE, JobId, Millis, Read, START_WHEN_MET, StoreError, SubBoardName};
 use crate::upgrade_view as upgrade;
 use crate::worker::gate::Gate;
 use extra::{Bad, Extra};
@@ -164,6 +164,7 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "notes": crate::note_view::open(s)?,
             "notes_dropped": crate::note_view::dropped(s, now)?,
             "new_job": s.new_job()?,
+            "subprojects": subprojects(s)?,
             "when_met": when_met,
             "prevent": prevent_view::count(s)?,
         });
@@ -208,6 +209,23 @@ pub fn stale_rate(total: i64, stale: i64) -> Option<String> {
     Some(format!(
         "最近 {STALE_DAYS} 天網頁按鈕按了 {total} 次，{stale} 次（{pct}%）回畫面過期，超過 5%，要回頭看版本號的比法"
     ))
+}
+
+/// 登記過子專案的專案，照登記先後（判斷在 `store/subproject.rs` 的 `board`，這裡只換寫法）。
+fn subprojects(s: &Snap) -> Result<Vec<Value>, StoreError> {
+    let names = |n: &[SubBoardName]| -> Vec<Value> {
+        n.iter()
+            .map(|n| json!({"name": n.name, "scopes": n.scopes, "rest": n.rest}))
+            .collect()
+    };
+    let covers = |c: &[(String, String)]| -> Vec<Value> {
+        c.iter()
+            .map(|(project, name)| json!({"project": project, "name": name}))
+            .collect()
+    };
+    Ok((s.subprojects()?.iter())
+        .map(|b| json!({"project": b.project, "covers": covers(&b.covers), "names": names(&b.names)}))
+        .collect())
 }
 
 /// 這幾件工作各組成一筆，照給的順序；第二個是讀壞的那幾格。

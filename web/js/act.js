@@ -92,6 +92,7 @@ export const ACTIONS = {
   B100: ['result_seen'],
   B101: ['prevent_check', 'prevent_rule', 'prevent_no', 'prevent_back'],
   B102: ['prevent_again', 'prevent_waive'],
+  B103: ['sub_set'],
 };
 
 // 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列、B25 只有勾上、B83 只有〔做到好〕、B76 只有取消勾要兩下：紅色那顆寫〔改成低〕或〔拿掉〕）。

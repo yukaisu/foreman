@@ -1,14 +1,14 @@
-//! `foreman job edit`：編輯器裡的 AI 換掉一件工作的目標、說明，或改它掛的主線。不帶版本號只是看，印的那一行照抄就能寫；寫完說得出
+//! `foreman job edit`：編輯器裡的 AI 換掉一件工作的目標、說明，或改它掛的主線、挑的子專案。不帶版本號只是看，印的那一行照抄就能寫；寫完說得出
 //! 照舊目標寫的要不要重寫、請使用者按哪一顆、正在做的 AI 讀的是哪一份。
 //!
 //! 邊界：資料檔、指令是真的；沒有工人、沒有控制程式。要寫的都跑在副本上，這邊還占著寫入的鎖。
-//! 保護不到：AI 照著談得順不順、清單寫得對不對。換目標、說明收不收的每一種在 `store_brief.rs`，改主線的在 `store_edit.rs`。
+//! 保護不到：AI 照著談得順不順、清單寫得對不對。換目標、說明收不收的每一種在 `store_brief.rs`，改主線的在 `store_edit.rs`，改子專案的在 `subproject.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
 mod web_store;
 
-use foreman::store::{Act, Actor, Check, MainlineSet, Words};
+use foreman::store::{Act, Actor, Check, MainlineSet, Move, SubRest, SubprojectSet, Words};
 use foreman_core::criteria::Report;
 use foreman_core::decide::Event;
 use serde_json::json;
@@ -583,6 +583,179 @@ fn the_mainline_can_be_changed_and_a_wrong_name_lists_the_real_ones() {
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("主線本來就是這條，不用改"), "{said}");
     assert_eq!(dump(&s.db), before);
+}
+
+/// 改子專案：只看印改前改後、照抄那行寫得進去、歷史記原因；名單外只列現有的；跟別的一起給、兩個都給、少了 `--why`
+/// 是結束碼 2；跟現在挑的一樣說不用改。每種不收的都什麼都沒寫。
+#[test]
+fn the_sub_can_be_picked_and_put_back_and_a_wrong_name_lists_the_real_ones() {
+    let mut w = World::empty("edit-sub");
+    let job = w.open("a", "庫存", FLOW, false);
+    // 場地開的工作都在 foreman 這個專案底下。
+    let sub = |name: &str, scopes: &[&str], rest| SubprojectSet {
+        project: Words::new("foreman").unwrap(),
+        name: Words::new(name).unwrap(),
+        scopes: scopes.iter().map(|s| Words::new(s).unwrap()).collect(),
+        projects: Vec::new(),
+        rest,
+    };
+    w.h.set_subproject(sub("後台", &["admin"], None)).unwrap();
+    w.h.set_subproject(sub("本體", &[], Some(SubRest::Plain)))
+        .unwrap();
+    let s = Site::new(w);
+    let id = job.to_string();
+    let before = dump(&s.db);
+    let v = s.version(job);
+
+    let (code, said) = s.run(&s.db, "editor", &[&id, "--sub", "後台"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.starts_with(&format!("還沒改：工作 {id}「庫存」（第 {v} 版）")),
+        "{said}"
+    );
+    assert!(
+        said.contains("子專案：本體（其他都算這個） → 後台（挑的）"),
+        "{said}"
+    );
+    assert_eq!(said.lines().last(), Some(END), "{said}");
+    assert_eq!(dump(&s.db), before, "只看不寫");
+
+    for args in [
+        vec![&*id, "--sub", "後抬"],
+        vec![&*id, "--sub", "後抬", "--seen", "1", "--why", "他說的"],
+    ] {
+        let (code, said) = s.run(&s.db, "editor", &args);
+        assert_eq!(code, Some(1), "{args:?}：{said}");
+        assert!(said.contains("沒有叫「後抬」的子專案"), "{said}");
+        assert!(said.contains("後台、本體"), "{said}");
+        assert!(!said.contains("subproject set"), "不教人登記：{said}");
+        assert_eq!(dump(&s.db), before, "{args:?}");
+    }
+    for (args, says) in [
+        (
+            vec![&*id, "--sub", "後台", "--stream", "書店線"],
+            "要單獨下",
+        ),
+        (vec![&*id, "--sub", "後台", "--sub-auto"], "只能給一個"),
+        (vec![&*id, "--sub", " "], "不能是空白"),
+        (vec![&*id, "--sub-auto", "--seen", "1"], "就要給 --why"),
+        (
+            vec![&*id, "--sub", "後台", "--why", "他說的"],
+            "要改才給 --why",
+        ),
+        (
+            vec![
+                &*id,
+                "--due",
+                "2099-01-08",
+                "--sub-auto",
+                "--seen",
+                "1",
+                "--why",
+                "x",
+            ],
+            "要單獨下",
+        ),
+    ] {
+        let (code, said) = s.run(&s.db, "editor", &args);
+        assert_eq!(code, Some(2), "{args:?}：{said}");
+        assert!(said.contains(says), "{args:?}：{said}");
+        assert_eq!(dump(&s.db), before, "{args:?}");
+    }
+    // 照標題分到的就是本體、還沒挑過：改回照標題算不用改。
+    let (code, said) = s.run(&s.db, "editor", &[&id, "--sub-auto"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("本來就沒挑子專案、照標題算，不用改"),
+        "{said}"
+    );
+
+    // 照抄只看時印的那行。
+    let printed = said_line(&s.run(&s.db, "editor", &[&id, "--sub", "後台"]).1);
+    let out = Command::new("sh")
+        .args(["-c", &printed.replace("<他的話>", "他說這件是後台的")])
+        .current_dir(&s.w.dir)
+        .env("FOREMAN_TEST_AS", "editor")
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{printed}\n{said}");
+    let want = format!(
+        "改好了：工作 {id} 的子專案：本體（其他都算這個） → 後台（挑的）（現在是第 {} 版）",
+        v + 1
+    );
+    assert!(said.starts_with(&want), "{said}");
+    let show = Command::new(EXE)
+        .args(["job", "show", &id, "--db"])
+        .arg(&s.db)
+        .output()
+        .unwrap();
+    let show = String::from_utf8(show.stdout).unwrap();
+    let want = "編輯器裡的 AI 改的：子專案挑成「後台」，原因：「他說這件是後台的」";
+    assert!(show.contains(want), "{show}");
+
+    // 挑成現在挑的那個：只看、要寫都說不用改，要寫的結束碼 1、什麼都沒寫；改回照標題算印得出往回的箭頭。
+    let before = dump(&s.db);
+    let v = (v + 1).to_string();
+    let write = [&*id, "--sub", "後台", "--seen", &v, "--why", "再改一次"];
+    let (code, said) = s.run(&s.db, "editor", &write);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("的子專案本來就挑「後台」，不用改"), "{said}");
+    assert_eq!(dump(&s.db), before);
+    let (code, said) = s.run(&s.db, "editor", &[&id, "--sub-auto"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("子專案：後台（挑的） → 本體（其他都算這個）"),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("--sub-auto --seen {v} --why")),
+        "{said}"
+    );
+}
+
+/// 根本不能挑子專案的三種（專案沒登記子專案、指揮線、已結束）：只看時先講原因、結束碼 1，
+/// 不印照抄就能下的那行，什麼都沒寫。
+#[test]
+fn a_job_that_cannot_have_a_sub_says_why_before_the_line() {
+    let mut bare = World::empty("edit-sub-cannot-bare");
+    let plain = bare.open("a", "庫存", FLOW, false);
+    let bare = Site::new(bare);
+
+    let mut w = World::empty("edit-sub-cannot");
+    w.h.set_subproject(SubprojectSet {
+        project: Words::new("foreman").unwrap(),
+        name: Words::new("後台").unwrap(),
+        scopes: Vec::new(),
+        projects: Vec::new(),
+        rest: Some(SubRest::Plain),
+    })
+    .unwrap();
+    // 指揮線的表：有開著的子工作格。
+    let lead_table = "title = \"統籌\"\nname = \"lead-demo\"\nformat = 12\n\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\n";
+    let lead = w.open("lead", "統籌", lead_table, true);
+    let gone = w.open("gone", "不要了的", FLOW, false);
+    w.mv(
+        gone,
+        Move::Drop {
+            reason: Words::new("不要了").unwrap(),
+        },
+    );
+    let s = Site::new(w);
+
+    for (site, job, why) in [
+        (&bare, plain, "沒有登記子專案，沒得挑"),
+        (&s, lead, "是指揮線，指揮線不分子專案"),
+        (&s, gone, "已經結束了，結束的不改子專案"),
+    ] {
+        let id = job.to_string();
+        let before = dump(&site.db);
+        let (code, said) = site.run(&site.db, "editor", &[&id, "--sub", "後台"]);
+        assert_eq!(code, Some(1), "{why}：{said}");
+        assert!(said.contains(why), "{why}：{said}");
+        assert!(!said.contains("--seen"), "不該印照抄就能下的那行：{said}");
+        assert_eq!(dump(&site.db), before, "{why}");
+    }
 }
 
 fn said_of(s: &Site, id: &str) -> String {

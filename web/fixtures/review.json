@@ -12,6 +12,7 @@
     "buttons_open": true,
     "buttons_off_raw": null,
     "mode": "review",
+    "subprojects": [],
     "last_seen_all_at": 1796731200000,
     "buttons": {"B01": {"can": true}, "B06": {"can": true}, "B08": {"can": true}, "B45": {"can": false, "why": "needs_pick"}, "B46": {"can": true}},
     "revisions": [],
@@ -47,7 +48,7 @@
     "jobs": [
       {
         "id": 460, "code": null, "version": 6, "changed_at": 1796763600000,
-        "title": "要不要改用新的搜尋引擎", "project": "foreman", "stream": "找書", "moved_from": null,
+        "title": "要不要改用新的搜尋引擎", "project": "foreman", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "first_take", "blocks_ai": true, "since": 1796763600000, "asks": null, "other": null, "more": [], "detail": {"shows_conclusion": false}},
@@ -62,7 +63,7 @@
       },
       {
         "id": 461, "code": null, "version": 8, "changed_at": 1796763600000,
-        "title": "搜尋慢在哪裡", "project": "foreman", "stream": "找書", "moved_from": null,
+        "title": "搜尋慢在哪裡", "project": "foreman", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "conclusion", "blocks_ai": true, "since": 1796763600000, "asks": null, "other": null, "more": [], "detail": {"n": 1, "seen": null}},
@@ -77,7 +78,7 @@
       },
       {
         "id": 462, "code": null, "version": 8, "changed_at": 1796763600000,
-        "title": "首頁要不要放暢銷榜", "project": "foreman", "stream": "找書", "moved_from": null,
+        "title": "首頁要不要放暢銷榜", "project": "foreman", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "conclusion", "blocks_ai": true, "since": 1796763600000, "asks": null, "other": null, "more": [], "detail": {"n": 1, "seen": {"at": 1796779200000, "said": "可以，就這樣"}}},
@@ -92,7 +93,7 @@
       },
       {
         "id": 418, "code": null, "version": 12, "changed_at": 1796780100000,
-        "title": "書目頁的作者連結改成可點", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "書目頁的作者連結改成可點", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
@@ -107,7 +108,7 @@
       },
       {
         "id": 421, "code": null, "version": 2, "changed_at": 1796709600000,
-        "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+        "title": "首頁載入時間量一次", "project": "foreman", "sub": null, "stream": "工具與流程", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796709600000, "state": "not_started",
         "you": null,
@@ -122,7 +123,7 @@
       },
       {
         "id": 480, "code": null, "version": 14, "changed_at": 1796695200000,
-        "title": "看板換成新版首頁（指揮線）", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+        "title": "看板換成新版首頁（指揮線）", "project": "foreman", "sub": null, "stream": "工具與流程", "moved_from": null,
         "kind": "umbrella", "parent": null, "children": {"done": 1, "cancelled": 0, "total": 2}, "created_at": 1795363200000,
         "place": "this_week", "place_since": 1795968000000, "state": "working",
         "you": null,
@@ -137,7 +138,7 @@
       },
       {
         "id": 481, "code": null, "version": 7, "changed_at": 1796695200000,
-        "title": "首頁改成新版", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+        "title": "首頁改成新版", "project": "foreman", "sub": null, "stream": "工具與流程", "moved_from": null,
         "kind": "work", "parent": {"id": 480, "code": null, "title": "看板換成新版首頁（指揮線）"}, "children": null, "created_at": 1796659200000,
         "place": "this_week", "place_since": 1796659200000, "state": "working",
         "you": null,
@@ -152,7 +153,7 @@
       },
       {
         "id": 405, "code": null, "version": 15, "changed_at": 1796688000000,
-        "title": "書目頁圖片延遲載入", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "書目頁圖片延遲載入", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796004000000,
         "place": "this_week", "place_since": 1796349600000, "state": "finished",
         "you": null,
@@ -167,7 +168,7 @@
       },
       {
         "id": 406, "code": null, "version": 17, "changed_at": 1796608800000,
-        "title": "價格頁加上歷史低價", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "價格頁加上歷史低價", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796090400000,
         "place": "this_week", "place_since": 1796263200000, "state": "finished",
         "you": null,
@@ -182,7 +183,7 @@
       },
       {
         "id": 407, "code": null, "version": 8, "changed_at": 1796695200000,
-        "title": "解碼速度量測", "project": "vfa", "stream": "商品辨識", "moved_from": null,
+        "title": "解碼速度量測", "project": "vfa", "sub": null, "stream": "商品辨識", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1795968000000,
         "place": "this_week", "place_since": 1795968000000, "state": "finished",
         "you": null,
@@ -197,7 +198,7 @@
       },
       {
         "id": 482, "code": null, "version": 11, "changed_at": 1796695200000,
-        "title": "早會稿改成依專案分", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+        "title": "早會稿改成依專案分", "project": "foreman", "sub": null, "stream": "工具與流程", "moved_from": null,
         "kind": "work", "parent": {"id": 480, "code": null, "title": "看板換成新版首頁（指揮線）"}, "children": null, "created_at": 1795968000000,
         "place": "this_week", "place_since": 1795968000000, "state": "finished",
         "you": null,
@@ -212,7 +213,7 @@
       },
       {
         "id": 400, "code": null, "version": 19, "changed_at": 1796176800000,
-        "title": "搜尋框記住上次的字", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "搜尋框記住上次的字", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1795053600000,
         "place": "done", "place_since": 1796176800000, "state": null,
         "you": null,
@@ -227,7 +228,7 @@
       },
       {
         "id": 490, "code": null, "version": 3, "changed_at": 1796695200000,
-        "title": "後台匯出報表", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "後台匯出報表", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1793325600000,
         "place": "later", "place_since": 1793757600000, "state": null,
         "you": null,
@@ -242,7 +243,7 @@
       },
       {
         "id": 491, "code": null, "version": 3, "changed_at": 1796695200000,
-        "title": "舊的優惠碼清掉", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "舊的優惠碼清掉", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1792893600000,
         "place": "later", "place_since": 1793325600000, "state": null,
         "you": null,
@@ -257,7 +258,7 @@
       },
       {
         "id": 492, "code": null, "version": 3, "changed_at": 1796695200000,
-        "title": "影像辨識換 GPU 版", "project": "vfa", "stream": "商品辨識", "moved_from": null,
+        "title": "影像辨識換 GPU 版", "project": "vfa", "sub": null, "stream": "商品辨識", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1795572000000,
         "place": "later", "place_since": 1796004000000, "state": null,
         "you": null,
@@ -282,7 +283,7 @@
         "ok": true,
         "job": {
           "id": 460, "code": null, "version": 7, "changed_at": 1796781602000,
-          "title": "要不要改用新的搜尋引擎", "project": "foreman", "stream": "找書", "moved_from": null,
+          "title": "要不要改用新的搜尋引擎", "project": "foreman", "sub": null, "stream": "找書", "moved_from": null,
           "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
           "place": "this_week", "place_since": 1796608800000, "state": "finished",
           "you": null,
@@ -306,7 +307,7 @@
         "ok": true,
         "job": {
           "id": 460, "code": null, "version": 7, "changed_at": 1796781602000,
-          "title": "要不要改用新的搜尋引擎", "project": "foreman", "stream": "找書", "moved_from": null,
+          "title": "要不要改用新的搜尋引擎", "project": "foreman", "sub": null, "stream": "找書", "moved_from": null,
           "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
           "you": null,
@@ -330,7 +331,7 @@
         "ok": true,
         "job": {
           "id": 462, "code": null, "version": 9, "changed_at": 1796781602000,
-          "title": "首頁要不要放暢銷榜", "project": "foreman", "stream": "找書", "moved_from": null,
+          "title": "首頁要不要放暢銷榜", "project": "foreman", "sub": null, "stream": "找書", "moved_from": null,
           "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
           "place": "this_week", "place_since": 1796608800000, "state": "waiting",
           "you": null,
@@ -354,7 +355,7 @@
         "ok": true,
         "job": {
           "id": 461, "code": null, "version": 9, "changed_at": 1796781602000,
-          "title": "搜尋慢在哪裡", "project": "foreman", "stream": "找書", "moved_from": null,
+          "title": "搜尋慢在哪裡", "project": "foreman", "sub": null, "stream": "找書", "moved_from": null,
           "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
           "you": null,
@@ -384,7 +385,7 @@
         "ok": true,
         "job": {
           "id": 460, "code": null, "version": 7, "changed_at": 1796781602000,
-          "title": "要不要改用新的搜尋引擎", "project": "foreman", "stream": "找書", "moved_from": null,
+          "title": "要不要改用新的搜尋引擎", "project": "foreman", "sub": null, "stream": "找書", "moved_from": null,
           "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
           "you": {"kind": "first_take", "blocks_ai": true, "since": 1796763600000, "asks": null, "other": null, "more": [], "detail": {"shows_conclusion": false}},
@@ -408,7 +409,7 @@
         "ok": true,
         "job": {
           "id": 481, "code": null, "version": 8, "changed_at": 1796781602000,
-          "title": "首頁改成新版", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+          "title": "首頁改成新版", "project": "foreman", "sub": null, "stream": "工具與流程", "moved_from": null,
           "kind": "work", "parent": {"id": 480, "code": null, "title": "看板換成新版首頁（指揮線）"}, "children": null, "created_at": 1796659200000,
           "place": "this_week", "place_since": 1796659200000, "state": "working",
           "you": null,

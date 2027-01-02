@@ -628,6 +628,12 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             why,
             editor,
         } => stream_changed(from.as_deref(), to.as_deref(), why.as_deref(), *editor),
+        Note::SubChanged {
+            from,
+            to,
+            why,
+            editor,
+        } => sub_changed(from.as_deref(), to.as_deref(), why.as_deref(), *editor),
         Note::WakeStarted { why, .. } => format!("叫 AI 起來看：{}", wake_why(why)),
         Note::WakeResumed { .. } => "接著看（同一次）".to_string(),
         Note::WakeDone {
@@ -977,6 +983,23 @@ fn stream_changed(from: Option<&str>, to: Option<&str>, why: Option<&str>, edito
         // 資料檔那層改成一樣的不收，不會寫這種。
         (None, None) => "主線改成沒有".into(),
     };
+    by_why(&what, why, editor)
+}
+
+/// 挑的子專案改了；`None` 是照標題算。
+fn sub_changed(from: Option<&str>, to: Option<&str>, why: Option<&str>, editor: bool) -> String {
+    let what = match (from, to) {
+        (None, Some(to)) => format!("子專案挑成「{to}」"),
+        (Some(from), None) => format!("子專案從「{from}」改回照標題算"),
+        (Some(from), Some(to)) => format!("子專案從「{from}」改成「{to}」"),
+        // 資料檔那層改成一樣的不收，不會寫這種。
+        (None, None) => "子專案照標題算".into(),
+    };
+    by_why(&what, why, editor)
+}
+
+/// 改了什麼，前面接誰改的（編輯器裡的 AI 才寫）、後面接原因。
+fn by_why(what: &str, why: Option<&str>, editor: bool) -> String {
     let who = if editor {
         "編輯器裡的 AI 改的："
     } else {

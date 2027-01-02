@@ -57,7 +57,7 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::BadLeftover { .. }
         | StoreError::NoSuchPrevent(_) => failed(),
         StoreError::PreventStale(_) => stale(None),
-        // 不能這樣放著等、〔新增工作〕〔升級成子專案〕不收、還有沒談定的不能合、談定的沒交代不能結束：整句就是給使用者看的，畫面照寫（代按不收只帶原因，`inbox/spoken.rs` 再加開頭）。
+        // 不能這樣放著等、〔新增工作〕〔開指揮線〕不收、還有沒談定的不能合、談定的沒交代不能結束：整句就是給使用者看的，畫面照寫（代按不收只帶原因，`inbox/spoken.rs` 再加開頭）。
         StoreError::WaitRefused { why, .. }
         | StoreError::LaneRefused(why)
         | StoreError::StillTalking(why)

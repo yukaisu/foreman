@@ -478,10 +478,12 @@ pub enum Go {
     /// 放著等什麼（內容在 `input`）、不再等（`store/waits.rs`）。
     Wait,
     Unwait,
-    /// 升級成子專案（`input.title` 是子專案的名字）。
+    /// 開指揮線（`input.title` 是指揮線的名字）。
     Wrap,
     /// 改類型（`input.type`）。
     Type,
+    /// 改挑的子專案（`input.sub`，null 是改回照標題算）。
+    Sub,
     /// 重新開啟已結束的（`store/reopen.rs`）；回的那件可能是另開的。
     Reopen,
     /// 這個選擇還沒接上：回做不了，`raw` 是這句。
@@ -852,7 +854,7 @@ fn wait_shows(s: &Seen) -> bool {
         && (s.ok()).is_some_and(|r| r.table.as_ref().is_some_and(may))
 }
 
-/// 〔升級成子專案〕：沒結束、自己不是子專案、不在別件底下。收不收以 `store/attach.rs` 的 `plan_attach` 為準。
+/// 〔開指揮線〕：沒結束、自己不是指揮線、不在別件底下。收不收以 `store/attach.rs` 的 `plan_attach` 為準。
 fn wrap_shows(s: &Seen) -> bool {
     let may = |t: &Table| !t.leads() && t.name != UPGRADE_TABLE;
     !s.finished()
@@ -1532,6 +1534,21 @@ pub static ROWS: &[Row] = &[
         only_if_can: false,
         shows: wrap_shows,
         judge: |_| Ok(Go::Wrap),
+    },
+    Row {
+        button: "B103",
+        action: "sub_set",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["sub"],
+        bumps: true,
+        only_if_can: false,
+        shows: |s| {
+            !s.finished()
+                && s.side.subs_here
+                && (s.ok()).is_some_and(|r| r.table.as_ref().is_some_and(|t| !t.leads()))
+        },
+        judge: |_| Ok(Go::Sub),
     },
 ];
 

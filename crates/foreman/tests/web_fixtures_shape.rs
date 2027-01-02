@@ -716,6 +716,17 @@ const DROPPED: T = Obj(&[
 const NESTED: &[(&str, T)] = &[
     ("snapshot.discuss", Obj(&[("exe", Str), ("db", Opt(&Str))])),
     (
+        "snapshot.subprojects",
+        Arr(&Obj(&[
+            ("project", Str),
+            ("covers", Arr(&Obj(&[("project", Str), ("name", Str)]))),
+            (
+                "names",
+                Arr(&Obj(&[("name", Str), ("scopes", Arr(&Str)), ("rest", Int)])),
+            ),
+        ])),
+    ),
+    (
         "snapshot.new_job",
         Obj(&[
             (
@@ -987,6 +998,15 @@ const NESTED: &[(&str, T)] = &[
             ("merge", Opt(&Bool)),
             ("children_plan", Opt(&Bool)),
             ("children_merge", Opt(&Bool)),
+        ]),
+    ),
+    (
+        "job.sub",
+        Obj(&[
+            ("project", Str),
+            ("name", Str),
+            ("picked", Bool),
+            ("auto", Opt(&Str)),
         ]),
     ),
     (

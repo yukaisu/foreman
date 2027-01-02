@@ -640,6 +640,18 @@ pub enum Note {
         from: Option<String>,
         to: String,
     },
+    /// 挑的子專案改了；`None` 是照標題算（沒挑）。`why` 是為什麼要改，`editor` 是編輯器裡的 AI 下的。
+    /// 資料檔那層記的（`foreman` 的 `store/apply.rs` 的 `plan_sub`），`decide` 不發。
+    SubChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        editor: bool,
+    },
     /// 有人用指令、或統籌工作的 AI 在這件（停在開著的子工作格）底下加了工作 `job`；`title` 是它開的時候的標題。
     /// `why` 只有 AI 加的有，累計加了幾件靠它數。
     /// 照清單一次開完的不記這筆，每週數字靠它分辨兩種。資料檔那層記的，`decide` 不發。

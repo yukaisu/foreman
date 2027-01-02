@@ -375,6 +375,35 @@ test('改類型：選了別種才按得動', async () => {
   assert.deepEqual(sent.map((b) => [b.action, b.input]), [['type_set', { type: jobOf(412).card?.type === 'fix' ? 'topic' : 'fix' }]]);
 });
 
+test('改子專案：後端給了 B103 才畫；選項是自動加名單，選自動送 null、選名字送名字', async () => {
+  show(normal());
+  const j = jobOf(412);
+  j.buttons = { ...j.buttons };
+  delete j.buttons.B103;
+  assert.equal(popped(412, 'more')?.querySelector('[data-button="B103"]') ?? null, null, '沒有 B103 不畫');
+  j.buttons.B103 = { can: true };
+  j.sub = { project: 'findmybook', name: '後台', picked: true, auto: '找書本體' };
+  const pick = () => popped(412, 'more').querySelector('[data-button="B103"]');
+  const select = () => popped(412, 'more').querySelector('[data-draft="sub:412"]');
+  const names = view.snapshot.subprojects.find((g) => g.project === 'findmybook').names.map((n) => n.name);
+  assert.deepEqual(select().kids.filter(Boolean).map((o) => o.textContent), ['自動（照標題：找書本體）', ...names]);
+  assert.equal(pick().disabled, true, '還是挑後台時按不動');
+  setDraft('sub:412', 'auto');
+  await press(pick());
+  setDraft('sub:412', 'name:室內定位');
+  await press(pick());
+  assert.deepEqual(sent.map((b) => [b.button, b.action, b.input]), [['B103', 'sub_set', { sub: null }], ['B103', 'sub_set', { sub: '室內定位' }]]);
+  j.sub = { project: 'findmybook', name: '找書本體', picked: false, auto: null };
+  assert.equal(select().kids.filter(Boolean)[0].textContent, '自動（照標題分不到）');
+  // 挑過的名字已經不在名單上：照樣列成現在的值，選「自動」按得下去、清得掉。
+  j.sub = { project: 'findmybook', name: '舊分類', picked: true, auto: '找書本體' };
+  assert.deepEqual(select().kids.filter(Boolean).map((o) => o.textContent), ['自動（照標題：找書本體）', '舊分類（不在名單上了）', ...names]);
+  assert.equal(pick().disabled, true, '還是挑舊分類時按不動');
+  setDraft('sub:412', 'auto');
+  await press(pick());
+  assert.deepEqual(sent.at(-1).input, { sub: null });
+});
+
 test('開指揮線：接上的輸入框畫在更多的最後一格；沒接上不留空的更多', () => {
   show(normal());
   env.wrapForm = () => document.createTextNode('指揮線的名字');

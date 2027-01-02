@@ -260,6 +260,24 @@ pub enum SubHow {
     Rest { ask: bool },
 }
 
+/// 網頁整包頂層的一個專案的子專案（`subproject.rs` 的 `board`）：`covers` 是整個算進來的專案（專案名、歸到的子專案），
+/// `names` 照登記先後。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubBoard {
+    pub project: String,
+    pub covers: Vec<(String, String)>,
+    pub names: Vec<SubBoardName>,
+}
+
+/// `SubBoard` 的一個子專案：名字、標題括號裡對到它的字、標題都沒對到時算不算它
+/// （`rest`：0 不算、1 算、2 算但用指令開時要自己選，跟資料檔 `subprojects.rest` 同一套）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubBoardName {
+    pub name: String,
+    pub scopes: Vec<String>,
+    pub rest: i64,
+}
+
 /// `subproject list` 的一個子專案：規則與幾件（沒放棄、不是指揮線的）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubprojectRow {
@@ -352,11 +370,11 @@ pub struct LaneNew {
     pub title: String,
     pub purpose: String,
     pub project: String,
-    /// 選「不分專案（某條主線）」時那條的名字；其他是 `None`，由專案或子專案帶。
+    /// 選「不分專案（某條主線）」時那條的名字；其他是 `None`，由專案或指揮線帶。
     pub stream: Option<String>,
     /// `foreman_core::card::WORK_TYPES` 的代號。
     pub work_type: String,
-    /// 放進哪個子專案。
+    /// 放進哪條指揮線（統籌工作）底下。
     pub parent: Option<JobId>,
     /// 馬上開始；不是的話先放著。
     pub start: bool,
@@ -371,11 +389,11 @@ pub struct LaneOpened {
     pub lead: Option<(JobId, i64)>,
 }
 
-/// 把一件工作升級成子專案：另開一件統籌、把它收進去（`store/lane.rs`）。
+/// 替一件工作開指揮線：另開一件統籌、把它收進去（`store/lane.rs`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneWrap {
     pub job: JobId,
-    /// 子專案的名字。
+    /// 指揮線的名字。
     pub title: String,
     pub seen: i64,
 }
@@ -916,9 +934,11 @@ pub enum Edit {
     /// 是哪一種工作（`foreman_core::card::WORK_TYPES` 的代號）。只改類型與看板放哪一欄，不換步驟表；
     /// 結束了的、統籌工作不收。
     Type(String),
+    /// 挑的子專案；`None` 是改回照標題算。名單外、指揮線、結束了的不收（`apply.rs` 的 `plan_sub`）。
+    Sub(Option<String>),
 }
 
-/// 一次「改這件工作的標題、主線或類型」。`why`、`editor` 只有改主線時記進歷史（使用者為什麼要改、
+/// 一次「改這件工作的標題、主線、類型或子專案」。`why`、`editor` 只有改主線、子專案時記進歷史（使用者為什麼要改、
 /// 是不是編輯器裡的 AI 下的）；`editor` 由收的一方認，不信送來的。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditAct {
@@ -2653,7 +2673,7 @@ pub enum StoreError {
         job: JobId,
         why: String,
     },
-    /// 新面板的〔新增工作〕〔升級成子專案〕不收；字串是給使用者看的整句原因。這次確定沒寫。
+    /// 新面板的〔新增工作〕〔開指揮線〕不收；字串是給使用者看的整句原因。這次確定沒寫。
     LaneRefused(String),
     /// 專案登記過、還沒查過跑不跑得起來（或查過沒過）：不開會碰程式碼的工作。`why` 是現在怎樣，怎麼辦由印的一方接（`probe::next_steps`）。
     ProjectNotReady {

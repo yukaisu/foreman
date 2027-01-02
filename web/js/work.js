@@ -6,7 +6,7 @@ import { answerLeft, dueDelay, hasHeld, heldText, nextDue, sysLines } from './te
 import { bindPair, openPair, renderPairOnly } from './topbar.js';
 import { jobView, loadJob, setupViews } from './views.js';
 import { closePop, forgetJob, WAITS } from './work-act.js';
-import { alertsOf, detailOf, findOf, judge, keepView, leftOf, leftOnBoard, modelOf, noticeCount, quotaOf, savedView, VIEW_KEY, wrapCountOf } from './work-data.js';
+import { alertsOf, detailOf, findOf, judge, keepView, leftOf, leftOnBoard, modelOf, noticeCount, quotaOf, savedView, tidyPick, VIEW_KEY, wrapCountOf } from './work-data.js';
 import { placeThumb, renderAlerts, renderAuto, renderBoard, renderDrawer, renderEnded, renderFind, renderFoot, renderNone, renderPrevent, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
 import { isEntry, renderEntries } from './work-entry.js';
@@ -93,15 +93,20 @@ const env = {
     wide: () => { moved = true; env.wide = !env.wide; draw(); },
     moved: () => { moved = true; },
     fold: (key) => { if (!env.folds.delete(key)) env.folds.add(key); draw(); },
-    project: (name) => { env.pick = { project: name, turn: null, lead: null }; draw(); },
+    project: (name) => { env.pick = { project: name, turn: null, lead: null, subs: new Set() }; draw(); },
+    // 點一顆子專案加進來，再點一次拿掉；全拿掉就是整個專案。
+    sub: (id) => { const subs = new Set(env.pick.subs); if (!subs.delete(id)) subs.add(id); env.pick = { ...env.pick, subs }; draw(); },
     // 只看新的（〔需要你處理〕）或看過還沒回的；再按同一顆回到原本的專案。
-    turn: (which) => { env.pick = { ...env.pick, turn: env.pick.turn === which ? null : which, lead: null }; draw(); },
+    // 選了的子專案一起清掉：這時看不到子專案那排，按回專案時還套著舊的選擇會以為工作少了。
+    turn: (which) => { env.pick = { ...env.pick, turn: env.pick.turn === which ? null : which, lead: null, subs: new Set() }; draw(); },
     // 只看這條指揮線底下的；再按一次回到它那個專案。正在只看需要你處理時按也算數。按了關掉說明，才看得到看板。
     lead: (id) => {
       const job = jobOf(id);
       if (!job) return;
-      const project = typeof job.project === 'string' && job.project.trim() ? job.project.trim() : '沒寫專案';
-      env.pick = { project, turn: null, lead: env.pick.lead === id ? null : id };
+      // 專案用指揮線那排算好的（整個算別的專案的已經換成那個），不然被涵蓋的專案不在專案那排，會被清成〔全部〕。
+      const raw = typeof job.project === 'string' && job.project.trim() ? job.project.trim() : '沒寫專案';
+      const project = lastModel?.leads.find((l) => l.id === id)?.project ?? raw;
+      env.pick = { project, turn: null, lead: env.pick.lead === id ? null : id, subs: new Set() };
       // 要看的是看板：從搜尋清單打開的也不回搜尋框，不然清單又蓋在看板上。
       env.from = null;
       env.on.close();
@@ -188,8 +193,7 @@ function draw({ enter = false, auto = false } = {}) {
   const foot = { quota: quotaOf(s?.accounts, view.now, TZ), fresh: view.versionChanged === true };
   renderNew(view, model, env);
   // 篩選的對象已經不在（那條指揮線結束了、那個專案全結束了）：回到看得到東西的樣子，不停在空的一頁。指揮線結束時專案留著。
-  if (model && env.pick.lead !== null && !model.leads.some((l) => l.id === env.pick.lead)) env.pick = { ...env.pick, lead: null };
-  if (model && env.pick.project !== null && !model.projects.some((p) => p.name === env.pick.project)) env.pick = { ...env.pick, project: null };
+  if (model) env.pick = tidyPick(env.pick, model);
   // 清掉已經不在的之後才記：記到不在的專案，下次打開又是空的一頁。
   kept = keepView(store, env, kept, viewKey);
   const job = env.openId === null ? null : s?.jobs?.find((j) => j?.id === env.openId) ?? null;

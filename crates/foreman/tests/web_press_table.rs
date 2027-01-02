@@ -278,6 +278,7 @@ fn input(row: &table::Row, into: JobId, job: &Value, check: &Value) -> Value {
                 q.map_or(json!("csv"), |q| q["options"][0]["key"].clone())
             }
             "held" => job.pointer("/held/0/id").cloned().unwrap_or(json!(0)),
+            "sub" => Value::Null,
             other => panic!("測試沒準備 input 欄 {other}"),
         };
         out.insert(f.to_string(), v);

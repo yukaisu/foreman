@@ -317,6 +317,8 @@ struct Raw {
     seen: Option<String>,
     stream: Option<String>,
     sub: Option<String>,
+    /// `--sub-auto` 給了沒（不接值）。
+    sub_auto: Option<()>,
     reason: Option<String>,
     note: Option<String>,
     moved_from: Option<String>,
@@ -369,8 +371,9 @@ struct Raw {
 }
 
 /// 不接值的旗標。
-pub const SWITCHES: [&str; 7] = [
+pub const SWITCHES: [&str; 8] = [
     "--now",
+    "--sub-auto",
     "--trial",
     "--no-issue",
     "--off",
@@ -483,6 +486,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--about-file",
             "--clash-file",
             "--stream",
+            "--sub",
+            "--sub-auto",
             "--due",
             "--why",
             "--seen",
@@ -671,11 +676,24 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             let [job] = take(raw.positional, "job edit 後面要接工作編號")?;
             if let Some(due) = raw.due {
                 let files = [&raw.purpose_file, &raw.about_file, &raw.clash_file];
-                let alone = files.iter().all(|f| f.is_none()) && raw.stream.is_none();
+                let alone = files.iter().all(|f| f.is_none())
+                    && raw.stream.is_none()
+                    && raw.sub.is_none()
+                    && raw.sub_auto.is_none();
                 let db = raw.db.map(PathBuf::from);
                 return due_edit(&job, &due, alone, raw.seen, raw.why.as_deref(), db);
             }
             let files = [&raw.purpose_file, &raw.about_file, &raw.clash_file];
+            if raw.sub.is_some() || raw.sub_auto.is_some() {
+                let alone = files.iter().all(|f| f.is_none()) && raw.stream.is_none();
+                let said = SubSaid {
+                    name: raw.sub.as_deref(),
+                    auto: raw.sub_auto.is_some(),
+                    alone,
+                };
+                let db = raw.db.map(PathBuf::from);
+                return sub_edit(&job, said, raw.seen, raw.why.as_deref(), db);
+            }
             let stream = match raw.stream.as_deref() {
                 // 一起給時一樣改了、一樣被擋，會變成改了一半。
                 Some(_) if files.iter().any(|f| f.is_some()) => {
@@ -718,6 +736,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     stream,
                     write,
                     due: None,
+                    sub: None,
                 },
                 db: raw.db.map(PathBuf::from),
             })
@@ -1093,6 +1112,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             raw.flags.push(flag.clone());
             let slot = match flag.as_str() {
                 "--now" => &mut raw.now,
+                "--sub-auto" => &mut raw.sub_auto,
                 "--trial" => &mut raw.trial,
                 "--no-issue" => &mut raw.no_issue,
                 "--all" => &mut raw.all,
@@ -1189,7 +1209,7 @@ fn due_edit(
 ) -> Result<Cmd, String> {
     if !alone {
         return Err(
-            "job edit 的 --due 要單獨下，不跟 --purpose-file、--about-file、--clash-file、--stream 一起給"
+            "job edit 的 --due 要單獨下，不跟 --purpose-file、--about-file、--clash-file、--stream、--sub、--sub-auto 一起給"
                 .to_string(),
         );
     }
@@ -1210,6 +1230,65 @@ fn due_edit(
             stream: None,
             write: Some((seen(Some(n), "job edit")?, why)),
             due: Some(to),
+            sub: None,
+        },
+        db,
+    })
+}
+
+/// `job edit` 改子專案那幾個旗標：`--sub <名字>`、`--sub-auto`，與有沒有跟別的改動一起給。
+struct SubSaid<'a> {
+    name: Option<&'a str>,
+    auto: bool,
+    alone: bool,
+}
+
+/// `job edit <編號> --sub <名字>|--sub-auto [--seen <版本號> --why <原因>]`：改挑的子專案；不帶 `--seen` 只看。
+fn sub_edit(
+    job: &OsString,
+    said: SubSaid,
+    seen_at: Option<String>,
+    why: Option<&str>,
+    db: Option<PathBuf>,
+) -> Result<Cmd, String> {
+    // 一起給時一樣改了、一樣被擋，會變成改了一半。
+    if !said.alone {
+        return Err(
+            "job edit 的 --sub、--sub-auto 要單獨下，不跟 --stream、--purpose-file、--about-file、--clash-file、--due 一起給"
+                .to_string(),
+        );
+    }
+    let to = match (said.name, said.auto) {
+        (Some(_), true) => return Err("--sub 與 --sub-auto 只能給一個".to_string()),
+        (Some(name), false) => Some(
+            Words::new(name).ok_or("job edit 的 --sub 不能是空白；要改回照標題算用 --sub-auto")?,
+        ),
+        (None, _) => None,
+    };
+    let write = match seen_at {
+        // 只看時多給的當打錯：帶的人以為改了。
+        None if why.is_some() => {
+            return Err(
+                "job edit 要改才給 --why，而且要跟 --seen <你看到的版本號> 一起給".to_string(),
+            );
+        }
+        None => None,
+        Some(n) => {
+            let why = (why.and_then(Words::new))
+                .ok_or("job edit 給了 --seen 就要給 --why <他為什麼要改>，不能是空白")?;
+            Some((seen(Some(n), "job edit")?, why))
+        }
+    };
+    Ok(Cmd::Edit {
+        job: job_id(job)?,
+        cmd: EditCmd {
+            purpose: None,
+            about: None,
+            clash: None,
+            stream: None,
+            write,
+            due: None,
+            sub: Some(to),
         },
         db,
     })
