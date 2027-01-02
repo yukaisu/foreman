@@ -220,7 +220,8 @@ pub fn label(code: &str) -> &str {
 /// 這一版程式附的步驟表跟登記的現行版不同（`alerts.subject` 填哪一種；發布了就收掉）、
 /// 大檢查沒過、沒有新結果、或它的定時停了這些（`alerts.subject` 填哪一種；好了就收掉）、
 /// 電腦上其他定時工作停了、沒做成（`alerts.subject` 填清單裡的名字，清單自己的事填空字串；好了就收掉）、
-/// 這台電腦多了你沒認過的登入鑰匙、開機自動執行（`alerts.subject` 填哪一處；刪掉或認了就收掉）。
+/// 這台電腦多了你沒認過的登入鑰匙、開機自動執行（`alerts.subject` 填哪一處；刪掉或認了就收掉）、
+/// 同一種看 AI 有沒有卡住的訊號滿 3 件看完都說沒卡住（`alerts.subject` 填訊號種類；按〔全部看過〕收掉）。
 pub const ALERT_KINDS: &[&str] = &[
     "claude_check",
     "upgrade",
@@ -236,6 +237,7 @@ pub const ALERT_KINDS: &[&str] = &[
     "batch",
     "timer",
     "access",
+    "stall_fine",
 ];
 
 /// 額度算哪一段（`account_usage.span`）：5 小時、7 天。

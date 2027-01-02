@@ -364,8 +364,12 @@ const PINNED: &[(&str, &str)] = &[
         "f42b85f88e94b20e5d11074efd46a6e317786f6d8de8fae41aa16277f33c34c2",
     ),
     (
-        "080_digest_gather",
-        "0090d33093b6cb120ca818501c1f33844ce0352ae1367f577c08fabd35fc1397",
+        "080_stall_misses",
+        "d9248ebf1cc169a46f8c6621eeaea6738e36889a4765c7a5e6b0a5757c524092",
+    ),
+    (
+        "081_digest_gather",
+        "aabadd05262a3502cbde2d50e5741a303718a997be8db3651390c14abe7027e5",
     ),
 ];
 
@@ -514,6 +518,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (78, BUILT_V18),
     (79, BUILT_V18),
     (80, BUILT_V18),
+    (81, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1318,11 +1323,11 @@ fn results_start_is_filled_from_the_last_update_and_left_alone() {
     assert_eq!(start(&empty), [], "新開的資料檔沒有更早的結果要藏");
 }
 
-/// 第 80 版重建每日整理那張表（一件能對到好幾則）：升級前的每一列原樣搬過去、沒有引用、不算攢的，每一則都還查得到開成哪件。
+/// 第 81 版重建每日整理那張表（一件能對到好幾則）：升級前的每一列原樣搬過去、沒有引用、不算攢的，每一則都還查得到開成哪件。
 #[test]
 fn old_digest_rows_survive_the_new_key() {
     let db = temp_dir("mig-digest-gather").join("foreman.db");
-    load_sample_then_upgrade(&db, 79, &MIGRATIONS[..79]);
+    load_sample_then_upgrade(&db, 80, &MIGRATIONS[..80]);
     let mut conn = Connection::open(&db).unwrap();
     conn.execute_batch(
         "INSERT INTO digest_jobs (job_id, date, key, url) VALUES
@@ -1509,6 +1514,8 @@ fn a_newer_file_is_refused_and_left_alone() {
 /// 換版與改版三張表（`job_switches`、`upgrades`、`upgrade_items`）早就有程式寫，但走一遍要發布新版、判斷、換過去，
 /// 那條路由 `job_switch`、`job_upgrade` 兩支測試走；這裡只要每張表有一列，直接塞。
 /// 剩下的事三張表同樣直接塞，走程式的由 `store_leftovers` 走。
+/// 可能漏抓（`stall_misses`）也直接塞：走程式要多開一件做了 15 分鐘的 AI 格子再放棄，會動到上面每一版的件數與去處；
+/// 走程式的由 `stall_talk` 走。
 const FILL_UNWRITTEN: &str = "
 UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令', issue = 412,
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
@@ -1581,6 +1588,7 @@ INSERT INTO checkups (job_id, run, ran, state, why, at, started_at, tries, fault
   (5, 12, 1, 'gave_up', '舊版記的', 3, 3, 0, NULL);
 INSERT INTO settled_wait VALUES (2, 1, '[]', '{}', 3, 2, 3, NULL),
   (2, 2, '[]', '{}', 5, 4, NULL, NULL);
+INSERT INTO stall_misses VALUES (6, 1, 5, 'cancelled', 1200000, 300000);
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、

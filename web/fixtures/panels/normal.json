@@ -341,6 +341,38 @@
       "risk": null,
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
+    "436": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":"書目頁每家店各一行寫有沒有書，合併進去了","scope":null},
+      "about": null,
+      "direction": null,
+      "plan": null,
+      "review": null,
+      "explain": null, "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[],"only_you":{"listed":false,"files":[],"total":0}},
+      "mockup": null,
+      "shots": null,
+      "outputs": null,
+      "chat": [],
+      "criteria": null,
+      "tests": null,
+      "risk": null,
+      "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
+    },
+    "437": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":"首頁推薦書先排你常去那家店有的，合併進去了","scope":null},
+      "about": null,
+      "direction": null,
+      "plan": null,
+      "review": null,
+      "explain": null, "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[],"only_you":{"listed":false,"files":[],"total":0}},
+      "mockup": null,
+      "shots": null,
+      "outputs": null,
+      "chat": [],
+      "criteria": null,
+      "tests": null,
+      "risk": null,
+      "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
+    },
     "440": {
       "summary": {"want":"會員登入不用密碼，改成寄一個登入連結到信箱。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,

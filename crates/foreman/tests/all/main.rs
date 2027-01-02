@@ -422,6 +422,8 @@ mod stall;
 mod stall_act_flow;
 #[path = "../stall_flow.rs"]
 mod stall_flow;
+#[path = "../stall_talk.rs"]
+mod stall_talk;
 #[path = "../stats.rs"]
 mod stats;
 #[path = "../store_agreed.rs"]

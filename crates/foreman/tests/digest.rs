@@ -963,7 +963,7 @@ fn presses_on_one_day_gather_into_one_job_until_it_starts() {
     assert_eq!(p.jobs(), 3);
 }
 
-/// 〔變成工作〕是點名單獨開的：不攢別的進去，它自己也不加進別件；滿 10 則的另開；第 80 版之前開的（沒存引用）不攢。
+/// 〔變成工作〕是點名單獨開的：不攢別的進去，它自己也不加進別件；滿 10 則的另開；第 81 版之前開的（沒存引用）不攢。
 #[test]
 fn only_now_presses_gather_and_at_most_ten() {
     const DAY: &str = "2026-12-06";

@@ -161,6 +161,7 @@ INSERT INTO "leftover_lists" ("job_id", "run", "at") VALUES (5, 1, 3);
 INSERT INTO "job_waits" ("job_id", "waits_for") VALUES (9, 1);
 INSERT INTO "job_waits" ("job_id", "waits_for") VALUES (9, 2);
 INSERT INTO "grants" ("job_id", "what", "given", "head", "actor", "at") VALUES (2, 'merge', 1, 'abc123', 'web', 2);
+INSERT INTO "digest_jobs" ("job_id", "date", "key", "url") VALUES (1, '2026-12-09', 'a', 'https://example.com/plugin');
 INSERT INTO "helpers" ("job_id", "run", "nth", "kind", "what", "started_at", "ended_at", "end_from", "status", "reported", "tools", "ms") VALUES (2, 1, 1, 'Explore', '找誰用到匯出指令', 1796774400000, 1796774400000, 'line', 'completed', 1, 14, 192000);
 INSERT INTO "plan_looks" ("job_id", "who", "why", "review_why", "at") VALUES (2, 'review', '會刪資料', NULL, 2);
 INSERT INTO "waits" ("job_id", "kind", "what", "until", "on_job", "set_by", "picked", "at", "met_at") VALUES (9, 'outside', '設備到貨', NULL, NULL, 'you', NULL, 1796774400000, NULL);
@@ -227,4 +228,4 @@ INSERT INTO "prevent_owed" ("job_id", "state", "with_job", "ask_job", "why", "at
 INSERT INTO "prevent_owed" ("job_id", "state", "with_job", "ask_job", "why", "at") VALUES (6, 'todo', NULL, NULL, NULL, 1796774400000);
 INSERT INTO "notes" ("id", "text", "title", "project", "source", "origin", "actor", "at", "state", "closed_at", "closed_by", "closed_why", "restored_at", "restored_by", "job_id") VALUES (1, '匯出也要能選欄位', NULL, NULL, 'mine', NULL, 'web', 1796774400000, 'open', NULL, NULL, NULL, 1796774400000, 'cli', NULL);
 INSERT INTO "notes" ("id", "text", "title", "project", "source", "origin", "actor", "at", "state", "closed_at", "closed_by", "closed_why", "restored_at", "restored_by", "job_id") VALUES (2, '清單字太小', NULL, NULL, 'mine', NULL, 'web', 1796774400000, 'dropped', 1796774400000, 'web', '你在網頁按了〔劃掉〕', NULL, NULL, NULL);
-INSERT INTO "digest_jobs" ("job_id", "date", "key", "url", "quote", "gather") VALUES (1, '2026-12-09', 'a', 'https://example.com/plugin', '一句話：可以直接裝外掛', 1);
+INSERT INTO "stall_misses" ("job_id", "run", "at", "how", "worked_ms", "quiet_ms") VALUES (6, 1, 5, 'cancelled', 1200000, 300000);
