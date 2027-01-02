@@ -724,7 +724,7 @@ fn foreman_sees_a_real_ticket_waiter() {
     let _ = take.wait();
 }
 
-/// 號碼牌三份（`ticket.mjs` 發牌、`cargo-ticket` 快查、`ticket.rs` 首頁看）的資料夾、張數、欄位名一樣；`queue.sh` 看排隊的
+/// 號碼牌三份（`ticket.mjs` 發牌、`cargo-ticket` 快查、`ticket.rs` 首頁看）的資料夾、張數、欄位名一樣，CPU 門檻與壓力檔兩份一樣；`queue.sh` 看排隊的
 /// 那份資料夾也一樣。改了一邊沒改另一邊，首頁與 cargo 會看錯資料夾、當成沒人拿。
 #[test]
 fn the_ticket_defaults_match_the_scripts() {
@@ -744,6 +744,9 @@ fn the_ticket_defaults_match_the_scripts() {
     assert_eq!(constant("DIR"), ticket::DIR);
     assert_eq!(constant("SLOTS_DEFAULT"), ticket::SLOTS_DEFAULT.to_string());
     assert_eq!(constant("SLOTS_MAX"), ticket::SLOTS_MAX.to_string());
+    assert_eq!(constant("PSI_MAX"), ticket::PSI_MAX.to_string());
+    assert_eq!(constant("PSI_MAX_FILE"), ticket::PSI_MAX_FILE);
+    assert_eq!(constant("PSI_FILE"), format!("{}/cpu", foreman::load::DIR));
     assert_eq!(default_of(&sh, "FOREMAN_TICKETS"), ticket::DIR);
     assert_eq!(default_of(&queue, "FOREMAN_TICKETS"), ticket::DIR);
     // cargo-ticket 快查時讀的欄位，ticket.mjs 都有寫。

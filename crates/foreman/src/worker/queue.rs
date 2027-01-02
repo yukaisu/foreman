@@ -18,7 +18,7 @@
 //! AI 步驟全部等它）。鎖空出來時，等鎖的裡面照同一個順序（`before`）先放。開發版沒有鎖檔（`Look::checks_lock` 是空的）整段跳過。
 //!
 //! 鎖空著之後再看號碼牌（`ticket.rs`，這台同時最多幾件重活，AI 下的編譯、測試也拿同一套）：空的不比排隊的人多
-//! （一張都沒空也算）就先讓，讓滿 `TICKET_YIELD` 就照起（起了之後 `checks.sh` 自己進隊伍排）。不讓的話一起來就在
+//! （一張都沒空也算）、或 CPU 擠到發牌程式不發新牌（`ticket::crowded`），就先讓，讓滿 `TICKET_YIELD` 就照起（起了之後 `checks.sh` 自己進隊伍排）。不讓的話一起來就在
 //! 跑檢查那一步裡排隊，吃掉那一步的時限；一直讓的話人多時永遠起不來。開發版沒有牌資料夾（`Look::tickets` 是空的）也跳過。
 //!
 //! 五個數字與怎麼看要不要調寫在 README〈同時做幾件〉。tests/worker_queue.rs 守。
@@ -47,7 +47,7 @@ pub const MEMORY_LOW: u64 = 30;
 /// 排在前面的多久沒再來問就不算數：讀不回來的工作不會再來問，不能一直擋著後面。平常每輪（約一秒）都會問一次；
 /// 測試環境最慢的一輪是 51.9 秒，不能更短。巡查一輪常態超過一分鐘時加長，不然編號小的會被插隊。
 pub const ASK_OLD: Millis = 60_000;
-/// 有人在排號碼牌時，跑檢查最多讓多久就照起。太短會一起來就在那一步裡排很久（那一步限 30 分鐘）；太長時 foreman 的檢查
+/// 沒空牌、有人在排號碼牌或 CPU 太擠時，跑檢查最多讓多久就照起。太短會一起來就在那一步裡排很久（那一步限 30 分鐘）；太長時 foreman 的檢查
 /// 一直排在 AI 下的編譯後面。首頁常寫「號碼牌都有人拿」、跑檢查卻很少真的排到牌時縮短。
 pub const TICKET_YIELD: Millis = 600_000;
 
@@ -195,8 +195,11 @@ impl Queue {
         }
         self.idle.forget();
         if let Some(dir) = &from.tickets {
-            // 沒空牌（0 張空也算「不比排隊的多」）就讓；從第一次讓起算，滿 `TICKET_YIELD` 照起，不會一直起不來。
-            let full = ticket::free(dir) <= ticket::waiting(dir).len() && {
+            // 沒空牌（0 張空也算「不比排隊的多」）或 CPU 太擠（起了也拿不到牌，只會在那一步裡排）就讓；
+            // 從第一次讓起算，滿 `TICKET_YIELD` 照起，不會一直起不來。
+            let none_free = ticket::free(dir) <= ticket::waiting(dir).len()
+                || ticket::crowded(dir, &from.pressure);
+            let full = none_free && {
                 let since = *self.ticket_since.entry(job).or_insert(now);
                 !passed(now, since, TICKET_YIELD)
             };

@@ -1287,3 +1287,36 @@ fn a_check_yields_to_the_ticket_queue_for_a_while_only() {
     r.pass(CHECK_GAP + SEC);
     assert!(r.up(next), "{}", r.raw(next));
 }
+
+/// CPU 排隊超過號碼牌的門檻、而且有人拿著牌：還有空牌也先讓，讓滿照起；降下來、或沒人拿著牌，馬上起。比例放在號碼牌的
+/// 30 與「電腦忙」的 40 中間：拿掉 `local_checks` 看 `ticket::crowded` 那段、或誤用 `load::CPU_BUSY` 都會紅。
+#[test]
+fn a_check_yields_while_the_cpu_is_too_busy_for_a_new_ticket() {
+    let dir = temp_dir("queue-ticket-cpu-rule");
+    let mut r = rig_on("ticket-cpu", Some(lock_rule(&dir, 60 * MIN)));
+    let tickets = r.tickets(3);
+    let holder = lock_common::Holder::sleeping(&tickets.join("slot-0"));
+    r.cpu("35.00");
+    let check = r.open(&table("c", ""));
+    r.after(SEC);
+    assert!(!r.up(check), "CPU 太擠還馬上起了跑檢查");
+    assert_eq!(r.raw(check), "這台的號碼牌都有人拿，有空出來才起這件");
+    r.after(TICKET_YIELD - 2 * SEC);
+    assert!(!r.up(check), "還沒讓滿就起了");
+    r.after(2 * SEC);
+    assert!(r.up(check), "讓滿 {TICKET_YIELD} 毫秒還沒起");
+
+    let next = r.open(&table("c", ""));
+    r.pass(CHECK_GAP + SEC);
+    assert!(!r.up(next));
+    r.cpu("0.00");
+    r.after(SEC);
+    assert!(r.up(next), "{}", r.raw(next));
+
+    // 沒人拿著牌：再擠也起。
+    drop(holder);
+    r.cpu("35.00");
+    let last = r.open(&table("c", ""));
+    r.pass(CHECK_GAP + SEC);
+    assert!(r.up(last), "{}", r.raw(last));
+}
