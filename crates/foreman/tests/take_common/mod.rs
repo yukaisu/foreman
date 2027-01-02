@@ -511,7 +511,7 @@ pub fn a_settled_line_is_told_at_close(table: &str, first: &str) {
         .body;
     assert!(
         body.ends_with(
-            "## 談定的事去了哪裡（你按〔收掉〕才算數）\n只管這件：\n  - 假 AI 代填（S1）\n"
+            "## 已定案事項的去處（按〔接受結論〕後才生效）\n僅限此工作：\n  - 假 AI 代填（S1）\n"
         ),
         "{body}"
     );

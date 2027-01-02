@@ -2074,7 +2074,7 @@ fn settle_at_close_the_conclusion_lists_it_and_closing_writes_it() {
     let text = d.conclusion(job);
     assert!(
         text.ends_with(
-            "## 談定的事去了哪裡（你按〔收掉〕才算數）\n寫回主線「店內找書」：\n  - 搜尋結果的庫存：只顯示有或沒有（S1）\n只管這件：\n  - 只有這次示範用（S2）\n"
+            "## 已定案事項的去處（按〔接受結論〕後才生效）\n寫回主線「店內找書」：\n  - 搜尋結果的庫存：只顯示有或沒有（S1）\n僅限此工作：\n  - 只有這次示範用（S2）\n"
         ),
         "{text}"
     );
@@ -2171,7 +2171,7 @@ fn settle_at_close_what_the_editor_told_first_wins_line_by_line() {
     let then = d.w.reader.settled_then(job).unwrap();
     assert!(
         then.starts_with(
-            "結論最後那段是按〔收掉〕前 AI 交的，有 1 條沒寫進去（S2），以這裡列的為準。"
+            "結論最後一段是按〔接受結論〕前 AI 提交的，有 1 條未寫入（S2），以此處所列為準。"
         ),
         "{then}"
     );
@@ -2224,10 +2224,10 @@ fn settle_at_close_a_refused_copy_still_closes() {
     assert!(why.starts_with("第 2 行"), "{why}");
     let then = d.w.reader.settled_then(job).unwrap();
     assert!(
-        then.starts_with(&format!("最後一格的 AI 交的去處沒存進去：{why}。")),
+        then.starts_with(&format!("最後一步的 AI 提交的去處未儲存：{why}。")),
         "{then}"
     );
-    assert!(!then.contains("結論最後那段是"), "{then}");
+    assert!(!then.contains("結論最後一段是"), "{then}");
 }
 
 /// 停在看結論那一關：問進度說「按〔收掉〕就寫進去」，件數照結論那段交到的數；沒交到去處的說「結論沒寫到去處」。
@@ -2240,17 +2240,19 @@ fn settle_at_close_then_at_the_gate_says_closing_writes_it() {
     d.conclude(job, vec![gave(&[(1, s1)], to_here())], 1);
     assert_eq!(
         d.w.reader.settled_then(job).unwrap(),
-        "還有 2 件談定的事沒交代：結論最後那段寫了其中 1 件的去處，按〔收掉〕就寫進去；沒寫到、寫不進去的再補"
+        "尚有 2 項已定案事項未交代：結論最後一段已寫明其中 1 項的去處，按〔接受結論〕即寫入；未寫明或無法寫入的再補"
     );
     let none = d.concluding("none");
     d.say(none, 1, SETTLED);
     d.conclude(none, Vec::new(), 1);
     let then = d.w.reader.settled_then(none).unwrap();
     assert!(
-        then.starts_with("還有 1 件談定的事沒交代：結論沒寫到去處，按〔收掉〕之後在編輯器貼「接手"),
+        then.starts_with(
+            "尚有 1 項已定案事項未交代：結論未寫明去處，請按〔接受結論〕後在編輯器貼上「接手"
+        ),
         "{then}"
     );
-    assert!(then.ends_with("或按〔退回重寫〕讓 AI 再交代"), "{then}");
+    assert!(then.ends_with("或按〔退回重寫〕讓 AI 重新交代"), "{then}");
 }
 
 /// 第一版交了去處、退回重寫後第二版沒交：停在看結論時說「結論沒寫到去處」，不拿舊版的講成「按〔收掉〕就寫進去」。
@@ -2263,7 +2265,7 @@ fn settle_at_close_an_old_version_is_not_taken_for_the_new() {
     d.rewrite(job);
     d.conclude(job, Vec::new(), 1);
     let then = d.w.reader.settled_then(job).unwrap();
-    assert!(then.contains("結論沒寫到去處"), "{then}");
+    assert!(then.contains("結論未寫明去處"), "{then}");
     assert_eq!(
         d.w.reader.settle_at_close(job).unwrap(),
         Some(Default::default())
@@ -2278,7 +2280,7 @@ fn settle_at_close_while_concluding_the_ai_will_tell() {
     d.say(job, 1, SETTLED);
     assert_eq!(
         d.w.reader.settled_then(job).unwrap(),
-        "還有 1 件談定的事沒交代：交剩下的事那格正在做，那格的 AI 會交代，沒交代到的再補"
+        "尚有 1 項已定案事項未交代：提交遺留事項的步驟執行中，該步驟的 AI 會交代，未交代的再補"
     );
 }
 
@@ -2297,7 +2299,7 @@ fn settle_at_close_a_line_the_editor_touched_is_not_promised() {
     assert_eq!((close.write, close.skip), (Vec::new(), vec![2]));
     assert_eq!(
         d.w.reader.settled_then(job).unwrap(),
-        "還有 1 件談定的事沒交代：結論裡 S2 那一行編輯器先動過，收掉時不寫，照編輯器那份、沒交代的再補"
+        "尚有 1 項已定案事項未交代：結論中 S2 那一行已由編輯器先行修改，接受結論時不寫入，以編輯器那份為準，未交代的再補"
     );
 }
 
@@ -2318,7 +2320,7 @@ fn settle_at_close_the_editor_before_the_hand_in_shows_as_not_written() {
     let text = d.conclusion(job);
     assert!(
         text.ends_with(
-            "寫回主線「店內找書」：\n  - 搜尋結果的庫存：只顯示有或沒有（S2）\n第 1 行（S1）沒寫：編輯器那邊先交代了，照那份\n"
+            "寫回主線「店內找書」：\n  - 搜尋結果的庫存：只顯示有或沒有（S2）\n第 1 行（S1）未寫入：編輯器端已先交代，以該份為準\n"
         ),
         "{text}"
     );

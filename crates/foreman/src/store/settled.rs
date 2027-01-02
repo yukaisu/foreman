@@ -1013,20 +1013,20 @@ fn at_close_says(n: usize, c: &AtClose, name: &str) -> String {
     };
     if c.write.is_empty() && c.skip.is_empty() {
         return format!(
-            "還有 {n} 件談定的事沒交代：結論沒寫到去處，按〔收掉〕之後在編輯器貼「接手 {name}」補，或按〔退回重寫〕讓 AI 再交代"
+            "尚有 {n} 項已定案事項未交代：結論未寫明去處，請按〔接受結論〕後在編輯器貼上「接手 {name}」補齊，或按〔退回重寫〕讓 AI 重新交代"
         );
     }
-    let mut out = format!("還有 {n} 件談定的事沒交代：");
+    let mut out = format!("尚有 {n} 項已定案事項未交代：");
     if !c.write.is_empty() {
         out.push_str(&format!(
-            "結論最後那段寫了其中 {} 件的去處，按〔收掉〕就寫進去；沒寫到、寫不進去的再補",
+            "結論最後一段已寫明其中 {} 項的去處，按〔接受結論〕即寫入；未寫明或無法寫入的再補",
             c.write.len()
         ));
     }
     if !c.skip.is_empty() {
         let sep = if c.write.is_empty() { "" } else { "。" };
         out.push_str(&format!(
-            "{sep}結論裡 {} 那一行編輯器先動過，收掉時不寫，照編輯器那份、沒交代的再補",
+            "{sep}結論中 {} 那一行已由編輯器先行修改，接受結論時不寫入，以編輯器那份為準，未交代的再補",
             ns(&c.skip)
         ));
     }

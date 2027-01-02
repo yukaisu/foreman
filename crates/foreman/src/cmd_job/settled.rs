@@ -188,7 +188,7 @@ pub fn list(
         for e in &view.left {
             let (at, quote) = (day_clock(e.said_at), short_quote(&e.quote));
             let mark = if writes(e.n) {
-                "：結論那段有寫，按〔收掉〕就寫進去"
+                "：結論那段有寫，按〔接受結論〕就寫進去"
             } else if close.is_some_and(|c| c.skip.contains(&e.n)) {
                 "：結論那段那一行收掉時不寫（編輯器先動過）"
             } else {
@@ -238,7 +238,7 @@ pub fn list(
         let only = if close.is_none_or(|c| c.write.is_empty()) {
             ""
         } else {
-            "（標「按〔收掉〕就寫進去」的不用）"
+            "（標「按〔接受結論〕就寫進去」的不用）"
         };
         out.push(format!(
             "交代{only}：{}，{HOW}",

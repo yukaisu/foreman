@@ -1574,5 +1574,17 @@
   {"file":"web/js/work-data.js","old":"'沒填'}","new":"'未設定'}"},
   {"file":"web/js/work-data.js","old":"`・後面 ${} 件在等它`","new":"`・${} 件工作依賴此工作`"},
   {"file":"web/js/work-view.js","old":"`後面 ${} 件在等它`","new":"`${} 件工作依賴此工作`"},
-  {"file":"web/js/work-view.js","old":"`・${} 件快到期`","new":"`・${} 件即將到期`"}
+  {"file":"web/js/work-view.js","old":"`・${} 件快到期`","new":"`・${} 件即將到期`"},
+  {"file":"web/js/text.js","old":"`${} 件談定的事還沒交代（${}${}）。`","new":"`尚有 ${} 項已定案事項未交代（${}${}）。`"},
+  {"file":"web/js/text.js","old":"`還有 ${} 件還在談（${}${}）。`","new":"`尚有 ${} 項仍在討論（${}${}）。`"},
+  {"file":"web/js/work-data.js","old":"`；硬要結束，在終端機下 foreman job approve ${} --seen ${}`","new":"`；若要強制結束，請在終端機執行 foreman job approve ${} --seen ${}`"},
+  {"file":"web/js/work-data.js","old":"`在編輯器貼「接手 ${}」${}`","new":"`請在編輯器貼上「接手 ${}」${}`"},
+  {"file":"crates/foreman/src/store/apply.rs","old":"\"（你按〔收掉〕才算數）\"","new":"\"（按〔接受結論〕後才生效）\""},
+  {"file":"crates/foreman/src/store/settle_wait.rs","old":"\"結論最後那段是按〔收掉〕前 AI 交的，有 {} 條沒寫進去（{}），以這裡列的為準\"","new":"\"結論最後一段是按〔接受結論〕前 AI 提交的，有 {} 條未寫入（{}），以此處所列為準\""},
+  {"file":"crates/foreman/src/store/settled.rs","old":"\"還有 {n} 件談定的事沒交代：結論沒寫到去處，按〔收掉〕之後在編輯器貼「接手 {name}」補，或按〔退回重寫〕讓 AI 再交代\"","new":"\"尚有 {n} 項已定案事項未交代：結論未寫明去處，請按〔接受結論〕後在編輯器貼上「接手 {name}」補齊，或按〔退回重寫〕讓 AI 重新交代\""},
+  {"file":"crates/foreman/src/store/settled.rs","old":"\"還有 {n} 件談定的事沒交代：\"","new":"\"尚有 {n} 項已定案事項未交代：\""},
+  {"file":"crates/foreman/src/store/settled.rs","old":"\"結論最後那段寫了其中 {} 件的去處，按〔收掉〕就寫進去；沒寫到、寫不進去的再補\"","new":"\"結論最後一段已寫明其中 {} 項的去處，按〔接受結論〕即寫入；未寫明或無法寫入的再補\""},
+  {"file":"crates/foreman/src/store/settled.rs","old":"\"{sep}結論裡 {} 那一行編輯器先動過，收掉時不寫，照編輯器那份、沒交代的再補\"","new":"\"{sep}結論中 {} 那一行已由編輯器先行修改，接受結論時不寫入，以編輯器那份為準，未交代的再補\""},
+  {"file":"crates/foreman/src/cmd_job/settled.rs","old":"\"：結論那段有寫，按〔收掉〕就寫進去\"","new":"\"：結論那段有寫，按〔接受結論〕就寫進去\""},
+  {"file":"crates/foreman/src/cmd_job/settled.rs","old":"\"（標「按〔收掉〕就寫進去」的不用）\"","new":"\"（標「按〔接受結論〕就寫進去」的不用）\""}
 ]

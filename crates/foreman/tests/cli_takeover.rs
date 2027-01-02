@@ -1930,13 +1930,13 @@ fn settle_at_close_the_guide_says_closing_writes_it() {
     let went = part(&all, "談定的去了哪裡");
     assert!(
         went.contains("S1 庫存只顯示有或沒有（")
-            && went.contains("：結論那段有寫，按〔收掉〕就寫進去"),
+            && went.contains("：結論那段有寫，按〔接受結論〕就寫進去"),
         "{went}"
     );
-    let guide = "上面清單標「按〔收掉〕就寫進去」的不用補";
+    let guide = "上面清單標「按〔接受結論〕就寫進去」的不用補";
     assert_eq!(all.matches(guide).count(), 1, "{all}");
     assert!(
-        !all.contains("結論最後那段寫了其中"),
+        !all.contains("結論最後一段已寫明其中"),
         "不該另印整句進度：{all}"
     );
     let (_, all) = takeover(&w.db, &bare.to_string());

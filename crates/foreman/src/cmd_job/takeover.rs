@@ -617,7 +617,7 @@ fn guide(
                     let seen = panel.conclusion.as_ref().is_some_and(|c| c.seen.is_some());
                     parts.extend(seen.then_some("conclusion-seen"));
                     parts.push("conclusion");
-                    // 結論那段交了去處：按〔收掉〕才寫，教怎麼改其中一條（進度與每條標記已在「談定的去了哪裡」印過）。
+                    // 結論那段交了去處：按〔接受結論〕才寫，教怎麼改其中一條（進度與每條標記已在「談定的去了哪裡」印過）。
                     if panel.close_pending {
                         parts.push("conclusion-settled");
                     }

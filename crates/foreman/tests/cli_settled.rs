@@ -534,7 +534,7 @@ fn demo() -> SettledGo {
     }
 }
 
-const AT_CLOSE: &str = "：結論那段有寫，按〔收掉〕就寫進去";
+const AT_CLOSE: &str = "：結論那段有寫，按〔接受結論〕就寫進去";
 
 /// 停在看結論、結論那段蓋住全部還沒交代的條：`job settled` 每條標「按〔收掉〕就寫進去」、不叫人交代，`job show` 也不接；
 /// 只蓋住一部分時「交代」照印、註明標了的不用。
@@ -553,7 +553,7 @@ fn settle_at_close_job_settled_marks_what_closing_writes() {
     let shown = show(&d, "C1024");
     assert!(
         shown.contains(
-            "還有 3 件談定的事沒交代：結論最後那段寫了其中 3 件的去處，按〔收掉〕就寫進去"
+            "尚有 3 項已定案事項未交代：結論最後一段已寫明其中 3 項的去處，按〔接受結論〕即寫入"
         ),
         "{shown}"
     );
@@ -564,7 +564,7 @@ fn settle_at_close_job_settled_marks_what_closing_writes() {
     let marked: Vec<&str> = out.lines().filter(|l| l.ends_with(AT_CLOSE)).collect();
     assert!(marked.len() == 1 && marked[0].starts_with("  S1 "), "{out}");
     assert!(
-        out.contains("交代（標「按〔收掉〕就寫進去」的不用）："),
+        out.contains("交代（標「按〔接受結論〕就寫進去」的不用）："),
         "{out}"
     );
     assert!(show(&d, "C1024").contains("--file"));
@@ -588,10 +588,13 @@ fn settle_at_close_job_settled_says_what_closing_skipped() {
             w.close_conclusion(job);
         },
     );
-    let say = "結論最後那段是按〔收掉〕前 AI 交的，有 1 條沒寫進去（S2），以這裡列的為準";
+    let say = "結論最後一段是按〔接受結論〕前 AI 提交的，有 1 條未寫入（S2），以此處所列為準";
     let (_, out) = settled(&d, None, "editor");
     assert!(out.contains(say), "{out}");
     assert!(out.contains("談定的 1 件還沒交代："), "{out}");
-    assert!(!out.contains(AT_CLOSE), "收掉了還在說按〔收掉〕：\n{out}");
+    assert!(
+        !out.contains(AT_CLOSE),
+        "收掉了還在說按〔接受結論〕：\n{out}"
+    );
     assert!(show(&d, "C1024").contains(&format!("{say}。")));
 }

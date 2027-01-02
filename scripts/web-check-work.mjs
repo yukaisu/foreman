@@ -1413,7 +1413,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       ok((await text('.dfoot')).includes('AI 記錄的回覆：「可以」') && !(await text('.dfoot')).includes('尚無法接受結論'), `看過了該寫記下的那句：${await text('.dfoot')}`);
       await look('看結論看過了');
       // 討論、量測的 AI 交的談定的事去處接在結論全文最後，按〔收掉〕才寫進主線：卡片照全文顯示就看得到。
-      ok((await text('.sb')).includes('談定的事去了哪裡（你按〔收掉〕才算數）'), `結論全文該看得到談定的事去處那段：${await text('.sb')}`);
+      ok((await text('.sb')).includes('已定案事項的去處（按〔接受結論〕後才生效）'), `結論全文該看得到談定的事去處那段：${await text('.sb')}`);
       await keep('看過了');
       box.answer = () => told('測試');
       await close.click();

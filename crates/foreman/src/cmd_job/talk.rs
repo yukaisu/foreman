@@ -126,7 +126,7 @@ pub struct Panel {
     pub settled: Option<SettledGuide>,
     /// 拿到編輯器改：現在在誰手上、拿不拿得走（`loan.rs`）。`Panel::of` 填「不知道」，`takeover.rs` 讀資料檔後填。
     pub loan: LoanNow,
-    /// 停在看結論那一關、結論那段交了還沒交代的條的去處（按〔收掉〕就寫進去）：接手多教怎麼改其中一條。
+    /// 停在看結論那一關、結論那段交了還沒交代的條的去處（按〔接受結論〕就寫進去）：接手多教怎麼改其中一條。
     /// `Panel::of` 不填，`takeover.rs` 讀資料檔後填。
     pub close_pending: bool,
 }

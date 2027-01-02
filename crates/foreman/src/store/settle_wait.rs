@@ -308,7 +308,7 @@ pub(in crate::store) fn missed_at_close(
         return Ok(None);
     }
     Ok(Some(format!(
-        "結論最後那段是按〔收掉〕前 AI 交的，有 {} 條沒寫進去（{}），以這裡列的為準",
+        "結論最後一段是按〔接受結論〕前 AI 提交的，有 {} 條未寫入（{}），以此處所列為準",
         missed.len(),
         missed.join("、")
     )))
