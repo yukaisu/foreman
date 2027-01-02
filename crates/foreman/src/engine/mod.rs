@@ -37,7 +37,9 @@
 //!   例外：被拒的原因是表跟工作對不上（手改到執行編號用完這類），重送結果不會變，記一次錯、之後不再送
 //!   （開始記在 `no_start`、逾時記在 `no_timeout`，比照推往下走的 `no_push`），重開程式後再試一次。
 //! - 時限的起點：AI 格子與背景做的程式格子從交出去那筆標做完的時間算（還在排隊不算），巡查裡當場做的程式格子從開始做那一刻算，都在資料檔。
-//!   表沒寫 `timeout_min` 時，AI 格子用 `DEFAULT_AI_MIN`、背景做的程式格子用 `DEFAULT_PROGRAM_MIN`。
+//!   表沒寫 `timeout_min` 時：有人看的 AI 格子（`Table::watched`）不設時限，改由另一個 AI 每做滿 `LONG_MIN` 分鐘看一次
+//!   有沒有卡住（`worker/stall.rs`）；沒人看的 AI 格子（紅隊表的 AI 格子、統籌工作起來看）用 `DEFAULT_UNWATCHED_MIN`；
+//!   背景做的程式格子用 `DEFAULT_PROGRAM_MIN`。AI 那邊怎麼算寫在 `ai_limit`，派工單的題目也叫它。
 //!   巡查隔了 30 秒以上才回來（剛起來、機器睡眠）的那一輪起，起點最早算到回來那一刻（`back_at`）：
 //!   寧可晚判，不把停著的時間算成做太久；代價是卡住的 AI 在重開後多給一次時限。
 //!   電腦擠的時候不算，最多多給一倍（`load.rs`）：每種格子都一樣，紀錄與停下的原因都寫得出來。
@@ -75,7 +77,7 @@ use foreman_core::decide::{self, ChildSpec, Effect, Event, Refusal, Status, Why}
 use foreman_core::place::{self, Place};
 use foreman_core::snapshot::{self, Snapshot};
 use foreman_core::start::{Gate, gate};
-use foreman_core::table::{self, Body, CHECK_WORDS, FileError, WakeSpec};
+use foreman_core::table::{self, Body, CHECK_WORDS, FileError};
 use outside::Outside;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -99,11 +101,33 @@ pub const CLAIM_BUDGET: Duration = Duration::from_millis(300);
 /// 等 GitHub 檢查那種會等很久的由表自己寫。什麼時候調：有動作正常就要超過它、又不該每張表都寫時。
 pub const DEFAULT_PROGRAM_MIN: u32 = 30;
 
-/// AI 格子，步驟表沒寫 `timeout_min` 時最多做幾分鐘：卡住的 AI（例如一直重複跑同一個指令）最晚這時停下等你（電腦擠時最多多一倍）。
+/// 沒人看的 AI 格子（紅隊表的 AI 格子、統籌工作起來看），步驟表沒寫 `timeout_min` 時最多做幾分鐘（電腦擠時最多多一倍）。
+/// 有人看的 AI 格子沒寫就不設時限，改由另一個 AI 每做滿 `LONG_MIN` 分鐘看一次有沒有卡住（`ai_limit`、`worker/stall.rs`）。
 /// 120 分鐘：2026-12-24 量這台機器上 AI 審查 886 次，扣掉中間停住的空檔最久約 39 分鐘，抓三倍；
 /// 砍到正常在做的比晚一點停更糟。會更久的格子由表自己寫。
-/// 什麼時候調：用控制程式做完 20 件真的工作後，拿最久的那一格重看一次。拿掉它 tests/engine_start.rs 沒寫時限那支會紅。
-pub const DEFAULT_AI_MIN: u32 = 120;
+/// 什麼時候調：紅隊練習或統籌工作常常正常做到被停時。拿掉它 tests/engine_start.rs 紅隊、統籌工作那兩支會紅。
+pub const DEFAULT_UNWATCHED_MIN: u32 = 120;
+
+/// 第 `step` 格是 AI 格子或統籌工作起來看時，最多做幾分鐘；`None` 是不設時限（有人看的 AI 格子沒寫）或不是這兩種格子。
+/// 巡查判逾時（`check_timeouts`）與派工單的題目（`worker/watch.rs`）都叫這裡，題目寫的時限跟巡查判的是同一個數。
+/// 哪些格子有人看只問 `Table::watched`，所以不會有一格既沒人看、又沒時限。
+pub fn ai_limit(table: &table::Table, step: usize) -> Option<u32> {
+    let body = &table.steps.get(step)?.body;
+    match body {
+        Body::Ai {
+            timeout_min: Some(m),
+            ..
+        } => Some(*m),
+        // 拿掉 `watched` 這個判斷，tests/engine_start.rs 紅隊那支會紅；一律回 `None`，600 分鐘那支以外都會紅。
+        Body::Ai {
+            timeout_min: None, ..
+        } => (!table.watched(step)).then_some(DEFAULT_UNWATCHED_MIN),
+        Body::Children { wake: Some(w), .. } => {
+            Some(w.timeout_min.unwrap_or(DEFAULT_UNWATCHED_MIN))
+        }
+        Body::Children { wake: None, .. } | Body::Program { .. } | Body::Gate { .. } => None,
+    }
+}
 
 /// 一件剩下的事開不成工作（小修流程沒發布、專案還沒查過能不能跑），隔多久再試。
 /// 不設次數上限：補好之前每次只是讀一次檔，原因印在 `job show`。10 分鐘：人補好之後，隔一下就會自己開。
@@ -851,17 +875,18 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             }
             let body = readable.table.as_ref().and_then(|t| t.steps.get(r.step));
             let (limit, since) = match body.map(|s| &s.body) {
-                Some(
-                    Body::Ai { timeout_min, .. }
-                    | Body::Children {
-                        wake: Some(WakeSpec { timeout_min, .. }),
-                        ..
-                    },
-                ) => match handed.get(&(r.job, r.run)) {
-                    Some(at) => (timeout_min.unwrap_or(DEFAULT_AI_MIN), *at),
-                    // 還沒交給工人：排隊的時間不算。
-                    None => continue,
-                },
+                // 有人看的 AI 格子沒寫時限就不判：改由另一個 AI 每做滿 `LONG_MIN` 分鐘看一次（`worker/stall.rs`）。
+                Some(Body::Ai { .. } | Body::Children { wake: Some(_), .. }) => {
+                    let Some(limit) = (readable.table.as_ref()).and_then(|t| ai_limit(t, r.step))
+                    else {
+                        continue;
+                    };
+                    match handed.get(&(r.job, r.run)) {
+                        Some(at) => (limit, *at),
+                        // 還沒交給工人：排隊的時間不算。
+                        None => continue,
+                    }
+                }
                 Some(Body::Program {
                     action,
                     timeout_min,
