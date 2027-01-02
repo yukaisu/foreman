@@ -46,11 +46,11 @@ use super::{
     LeftoverDone, LeftoverWrite, LoanDone, LoanWrite, LookAct, MainlineDone, MainlineSet, MarkAct,
     Marked, Millis, MoveAct, NewChild, NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened,
     Opening, PaceWrite, PickAct, PreventAct, PreventDone, Project, Publish, PublishOutcome,
-    Published, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct, Reopening, SeenWrite,
-    SettleAct, Settled, SettledDone, SettledWrite, StoreError, SubprojectDone, SubprojectSet,
-    SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words,
-    apply, probe,
+    Published, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct, Reopening, RepickLaterAct,
+    SeenWrite, SettleAct, Settled, SettledDone, SettledWrite, StoreError, SubprojectDone,
+    SubprojectSet, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite,
+    TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, WaitDone,
+    WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -178,6 +178,8 @@ enum Request {
     Pace(Box<PaceWrite>, SyncSender<Result<bool, StoreError>>),
     /// 已結束的重新開啟（規則在 `reopen.rs`）。
     Reopen(ReopenAct, SyncSender<Result<Reopening, StoreError>>),
+    /// 合併後改選另開一件（規則在 `repick_later.rs`）。
+    RepickLater(RepickLaterAct, SyncSender<Result<Reopening, StoreError>>),
     /// 改版工作拿不準的那件選做法（規則在 `apply.rs` 的 `pick_upgrade`）。
     PickUpgrade(Box<PickAct>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作核准前把一件留在舊版（規則在 `apply.rs` 的 `keep_upgrade`）。
@@ -694,6 +696,12 @@ impl Handle {
         self.ask(|reply| Request::Reopen(act, reply))
     }
 
+    /// 合併後（或收尾、做完後）改選一題：另開一件照新選的重做，馬上開始；原本那件不動。回新那件（另開過、選一樣的回那件）。
+    /// 畫面看到的答案對不上回 `Stale`、題不對或還沒合併回 `Refused(NotNow)`、不能另開回 `Reopening::Refused`，都什麼都沒寫、不發通知。
+    pub fn repick_later(&self, act: RepickLaterAct) -> Result<Reopening, StoreError> {
+        self.ask(|reply| Request::RepickLater(act, reply))
+    }
+
     /// 改版工作停在「先看 AI 怎麼判」時，替一件拿不準的舊工作選做法；核准時才照它換。改版工作的修改次數
     /// 對不上回 `Stale`；不能選回 `UpgradeRefused`。選了不加修改次數；成功發改版工作那件的通知。
     pub fn pick_upgrade(&self, act: PickAct) -> Result<Applied, StoreError> {
@@ -1197,12 +1205,11 @@ fn serve(
             }
             Request::Reopen(act, reply) => {
                 let result = apply::reopen::reopen(&mut conn, clock(), &act);
-                out.answer(&mut conn, reply, result, |r| match r {
-                    Reopening::Done(d) => {
-                        d.wrote.iter().map(|(id, v)| job_changed(*id, *v)).collect()
-                    }
-                    Reopening::Refused(_) => Vec::new(),
-                });
+                out.answer(&mut conn, reply, result, reopen_told);
+            }
+            Request::RepickLater(act, reply) => {
+                let result = apply::repick_later::open_for_pick(&mut conn, clock(), &act);
+                out.answer(&mut conn, reply, result, reopen_told);
             }
             Request::PickUpgrade(act, reply) => {
                 let result = apply::pick_upgrade(&mut conn, &act);
@@ -1592,6 +1599,14 @@ fn job_changed(job: JobId, version: i64) -> Changed {
     Changed::Job { job, version }
 }
 
+/// 重新開啟、改選另開寫完要發的通知：寫到的每一件；不收的沒寫，不發。
+fn reopen_told(r: &Reopening) -> Vec<Changed> {
+    match r {
+        Reopening::Done(d) => d.wrote.iter().map(|(id, v)| job_changed(*id, *v)).collect(),
+        Reopening::Refused(_) => Vec::new(),
+    }
+}
+
 /// 分類、交代存完要發的通知：讓停在收尾的結束了（`done` 是結束後的版本）發那件；還停在收尾發整頁；其他不發。
 fn settle_told(job: JobId, done: Option<i64>, at_wrap_up: bool) -> Vec<Changed> {
     match done {
@@ -1777,6 +1792,7 @@ impl Request {
                 PaceWrite::Read { .. } | PaceWrite::Missed { .. } => By::Program,
             },
             Request::Reopen(a, _) => a.actor.by(),
+            Request::RepickLater(..) => By::Web,
             Request::PickUpgrade(a, _) => a.by,
             Request::KeepUpgrade(a, _) => a.by,
             Request::UndoUpgrade(a, _) => a.by,
@@ -1884,6 +1900,7 @@ impl Request {
             | Request::Wait(..)
             | Request::Pace(..)
             | Request::Reopen(..)
+            | Request::RepickLater(..)
             | Request::PickUpgrade(..)
             | Request::KeepUpgrade(..)
             | Request::Note(..)

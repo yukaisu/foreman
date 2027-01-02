@@ -577,6 +577,18 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             merged_into: None,
             ..
         } => format!("放棄了：{reason}"),
+        Note::RepickedLater {
+            from,
+            text,
+            was,
+            now,
+            ..
+        } => format!(
+            "從工作 {from} 改選另開：「{}」當時選「{}」，改成「{}」",
+            plain(text),
+            plain(was),
+            plain(now)
+        ),
         Note::Reopened { from: Some(n), .. } => {
             format!("從工作 {n} 重新開啟，另開的這件，按〔開始〕才會動")
         }
