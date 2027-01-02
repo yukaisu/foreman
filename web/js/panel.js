@@ -121,6 +121,8 @@ function focusKey(el) {
   if (el.classList.contains('close')) return '.ph .close';
   if (d.crumb) return `[data-crumb="${CSS.escape(d.crumb)}"]`;
   if (d.denied) return `[data-denied="${d.denied}"]`;
+  // 內文裡的產出檔名：同一頁重畫回到那個字；點下去換到〔產出〕後找不到，落到面板標題（同〔打開〕）。
+  if (d.file) return `[data-file="${CSS.escape(d.file)}"]`;
   if (!d.button) return null;
   return `[data-button="${d.button}"]${d.option ? `[data-option="${CSS.escape(d.option)}"]` : ''}${d.item ? `[data-item="${CSS.escape(d.item)}"]` : ''}`;
 }

@@ -439,6 +439,8 @@ dt::before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;
 .res{font-size:14px;line-height:1.6}
 .doc{white-space:pre-wrap}
 :is(.raw,.path,.md code){font:12.5px/1.6 ui-monospace,"Noto Sans Mono CJK TC",monospace}
+.md code.fref{color:var(--feat);text-decoration:underline;text-underline-offset:3px;cursor:pointer}   /* 點了打開那個產出檔 */
+.md code.fref:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 :is(.raw,.md pre){display:block;margin:0;padding:8px 10px;border-radius:8px;background:#0C1218;white-space:pre-wrap;overflow-wrap:anywhere}
 .md{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 .md :is(h1,h2,h3,h4,h5,h6){margin-top:8px;font-size:15px;font-weight:650;letter-spacing:0;white-space:normal}

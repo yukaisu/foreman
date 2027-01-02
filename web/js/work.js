@@ -156,7 +156,7 @@ function remember() {
   }
   const near = (e) => e.closest('#drawer, #ended, #small, #auto')?.id;
   const box = near(el);
-  const back = () => (d.k ? find(d.k) : d.button ? [...document.querySelectorAll('[data-button]')].find((e) => e.dataset.button === d.button && e.dataset.option === d.option && e.dataset.item === d.item && e.type === el.type && near(e) === box) : null);
+  const back = () => (d.k ? find(d.k) : d.file ? [...document.querySelectorAll('[data-file]')].find((e) => e.dataset.file === d.file && near(e) === box) : d.button ? [...document.querySelectorAll('[data-button]')].find((e) => e.dataset.button === d.button && e.dataset.option === d.option && e.dataset.item === d.item && e.type === el.type && near(e) === box) : null);
   return () => { if (document.activeElement === document.body || !document.activeElement) back()?.focus({ preventScroll: true }); };
 }
 
@@ -327,7 +327,7 @@ setupViews({
 setupLists({ getView: () => view, tz: TZ, reload, catchUp, redraw: repaint, host: { key: () => env.other, redraw: repaint } });
 bindPair({ pair, refresh: async () => { await reload(); repaint(); } });
 // 按鈕列按下去常會換位置：同一串連點的第二下不算。隔開的另一下（兩次確認）不受影響。
-$('drawer').addEventListener('click', (e) => { if (e.target.closest('.dfoot button, .tabs button')) moved = true; });
+$('drawer').addEventListener('click', (e) => { if (e.target.closest('.dfoot button, .tabs button, .fref')) moved = true; });
 for (const b of document.querySelectorAll('[data-go]')) b.addEventListener('click', () => { env.layout = b.dataset.go; draw(); });
 search.addEventListener('input', () => setQuery(search.value));
 search.addEventListener('keydown', findKey);

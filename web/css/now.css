@@ -429,6 +429,7 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 .md li+li{margin-top:2px}
 .md p{white-space:pre-wrap}
 .md code{background:var(--raise);border-radius:4px;padding:0 4px;font-family:"Noto Sans Mono","DejaVu Sans Mono",monospace;font-size:14px}
+.md code.fref{color:var(--blue);text-decoration:underline;text-underline-offset:3px;cursor:pointer}   /* 點了打開那個產出檔 */
 .md pre{background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:8px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
 .md pre code{background:transparent;padding:0}
 /* 表格：整張擠進面板（格子裡的字自己換行），真的放不下才左右捲，右邊淡出陰影提示還有 */
