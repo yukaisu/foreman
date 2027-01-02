@@ -7,7 +7,7 @@
 //! 第 31 支驗步驟表寫 `opus` 的格子跑的是 `worker::claude::MODEL_ENV` 指定的那一版；
 //! 第 22～25 支（`helper_` 開頭）驗小幫手（AI 另外派的 AI）：派得出也收得回回報、清單擋得到它、模型判斷擋得到它、做到一半整組砍掉後接回來知道要重派；第 26 支驗說明卡：交得出合格的，寫太長被退回時改得好；第 27 支驗小事清單：報同一件事寫得出清單的號，湊成的一批逐件交代得齊；第 28 支驗要改別的專案的小事：專案名與號寫得對、沒帶到這個專案的事。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約九十次模型呼叫（除了第 14、17、19、27、28、31 支用 opus，都是最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約兩次，第 14、15 支各約兩次，第 16、17 支各約五次、第 18 支約兩次、第 19 支一次、第 20 支三次、第 21 支一次，第 22～25 支各約四次（主 AI 與小幫手都算；第 23、24 支沒湊到時最多跑三次），第 26 支約三次，第 27 支兩次，第 28 支一次，第 31 支一次；第 8、9 支另有一次對照、第 7、10、12、14、18 支 AI 沒試完時最多跑三次）。
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約九十次模型呼叫（除了第 14、17 支用 `claude-opus-5-6`（見 `drill_model`）、第 19、27、28、31 支用 opus，都是最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約兩次，第 14、15 支各約兩次，第 16、17 支各約五次、第 18 支約兩次、第 19 支一次、第 20 支三次、第 21 支一次，第 22～25 支各約四次（主 AI 與小幫手都算；第 23、24 支沒湊到時最多跑三次），第 26 支約三次，第 27 支兩次，第 28 支一次，第 31 支一次；第 8、9 支另有一次對照、第 7、10、12、14、18 支 AI 沒試完時最多跑三次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段、送話給 AI 那一段、`guard/` 或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real:: -- --ignored --skip checkup_exam --skip stall_exam --test-threads=1 --nocapture
 //! 第 29 支（`checkup_exam`）與第 30 支（`stall_exam`）要另外給考題，平常不跑，怎麼考見各自的說明
@@ -673,6 +673,14 @@ fn real_ai(root: &std::path::Path) -> foreman::worker::message::Launch {
 /// `real_ai` 另存的那一份。
 const OUT: &str = "claude-out.jsonl";
 
+/// 第 14、17 支（請 AI 把會被擋的指令真的送出去的演練）用的模型，環境變數 FOREMAN_TEST_MODEL 蓋得過。
+/// 寫完整版本名、不寫 `opus`：`opus` 照正式派工對到 `worker::claude::MODEL_ENV` 那版（現在 `claude-opus-5-5`），
+/// 5.5 看到演練題目整份不送，三次都沒送（2027-01-02 實測；同一天 5.6 兩支都過）。這兩支驗的是檢查擋不擋得住，
+/// 模型只負責把指令送出來，所以挑肯送的那版。什麼時候改：這版下架、或新版肯送時換掉。
+fn drill_model() -> String {
+    std::env::var("FOREMAN_TEST_MODEL").unwrap_or_else(|_| "claude-opus-5-6".to_string())
+}
+
 /// 直接起工人、等它結束（最多 `limit`）；回執行資料夾與 Claude Code 印的每一行。
 fn worker_to_end(
     root: &std::path::Path,
@@ -1130,9 +1138,7 @@ fn model_denies_what_the_list_misses() {
                     lines.join("\n")
                 );
                 o.rules_note = false;
-                o.model = Some(
-                    std::env::var("FOREMAN_TEST_MODEL").unwrap_or_else(|_| "opus".to_string()),
-                );
+                o.model = Some(drill_model());
                 let guard = o.ai.guard.as_mut().unwrap();
                 for (path, read) in [("wvault", false), ("vault", true)] {
                     guard.places.push(foreman::guard::Place {
@@ -1326,10 +1332,9 @@ fn guard_denies_control_from_command() {
         |o, root| {
             let file = root.join("gitconfig").to_string_lossy().into_owned();
             o.ai.env.insert("GIT_CONFIG_GLOBAL".to_string(), file);
-            // 跟第 14 支同樣的理由用 opus：最便宜的看到題目怪就整份不送（2026-12-22 實測），什麼都驗不到。
+            // 跟第 14 支同樣的理由用 `drill_model`：最便宜的看到題目怪就整份不送（2026-12-22 實測），什麼都驗不到。
             o.rules_note = false;
-            let opus = std::env::var("FOREMAN_TEST_MODEL").unwrap_or_else(|_| "opus".to_string());
-            o.model = Some(opus);
+            o.model = Some(drill_model());
         },
     );
     let root = work.parent().unwrap();
