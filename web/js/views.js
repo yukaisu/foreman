@@ -179,7 +179,8 @@ export function jobView(id) {
   const job = view.snapshot.jobs.find((j) => j?.id === id);
   const ctx = ctxOf(view);
   const entry = cache.get(`job:${id}`);
-  return { tabs: spec.tabs, body: spec.body, foot: spec.foot, ctx, data: entry?.data ?? null, state: entry?.state ?? 'loading', parts: () => footParts(job, ctx, cache.get(`job:${id}`)) };
+  // jobSpec 發現換版會先把快取改成讀取中：記「畫上來的是哪一版」要用它畫內容時那份，不然漏記先畫上來的舊版（原本首頁的 actionFoot 也用那份）。
+  return { tabs: spec.tabs, body: spec.body, foot: spec.foot, ctx, data: entry?.data ?? null, state: entry?.state ?? 'loading', parts: () => footParts(job, ctx, cache.get(`job:${id}`), spec.entry) };
 }
 // 打開一件時叫：抓面板內容（每次打開都重抓），上次的提醒不留。
 export function loadJob(job) {
@@ -241,6 +242,7 @@ function jobSpec(id, from = null) {
       }
     },
     foot: (tab) => (tab === 'chat' ? chatFoot(job, ctx, key) : actionFoot(job, ctx, entry)),
+    entry,
   };
 }
 
@@ -1094,7 +1096,8 @@ function copyRaw(jobId, raw, rs) {
 //   line 按鈕排、more 按鈕上面的（打字格、勾選框）、notes 說明句、rs 結果字與停用原因、tip 沒送出的提醒、kind 停在哪一種
 // 照類別放會改東西的按鈕；結果字、停用原因、原因框都在這裡，按鈕按完不見了也看得到「完成」。
 // entry 是這件面板內容的快取（見 loadEntry）：還沒抓好時 NEEDS_PANEL 那幾顆按不動。
-export function footParts(job, ctx, entry = null) {
+// drawn 是畫內容時讀到的那份（新面板傳，見 jobView）；沒傳就是 entry。只拿來記畫上來的是哪一版，按不按得動照舊看 entry。
+export function footParts(job, ctx, entry = null, drawn = entry) {
   const rs = { ...rowState(job.id), job };
   const tip = hintFor(job);
   const slot = slotOf(job);
@@ -1108,7 +1111,7 @@ export function footParts(job, ctx, entry = null) {
   const fresh = entry?.state === 'ok';
   const was = shown.get(`job:${job.id}`);
   // 記的是內容那一版：第一次打開的途中就換版時，先畫上來的舊內容也要記，新的到了才認得是換上來的。
-  if (entry?.state === 'ok' && was?.version !== entry.version) shown.set(`job:${job.id}`, { version: entry.version, at: was ? nowMs() : -Infinity });
+  if (drawn?.state === 'ok' && was?.version !== drawn.version) shown.set(`job:${job.id}`, { version: drawn.version, at: was ? nowMs() : -Infinity });
   const now = shown.get(`job:${job.id}`);
   const swapped = now?.at;
   // 面板上有字、但現在這一版還沒在這裡畫給他看過。看過、只是這次重抓失敗的不算；

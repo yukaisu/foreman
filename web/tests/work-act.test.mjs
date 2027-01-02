@@ -52,7 +52,7 @@ globalThis.document = {
 globalThis.window = { matchMedia: () => ({ matches: false }), addEventListener() {} };
 
 const { answerWaits } = await import('../js/rows.js');
-const { draft, resetAct, resultFor, setDraft, setupAct } = await import('../js/act.js');
+const { CHANGED_TEXT, draft, resetAct, resultFor, setDraft, setupAct } = await import('../js/act.js');
 const { dueDelay, HELD_BY, resultText, waitText } = await import('../js/text.js');
 const { jobView, loadJob, setupViews } = await import('../js/views.js');
 const { h } = await import('../js/dom.js');
@@ -230,6 +230,50 @@ test('停在對話時才換的版，切回來抓不到內容就按不動', async
   up = true;
   await loadJob(jobOf(433));
   assert.equal(off('sum'), false);
+});
+
+// 第一次打開、內容還在路上就換了一版：先畫上來的舊內容要記下，新的一到才認得是剛換上來的，0.6 秒內按的不送。
+// 編號各用一個這支檔沒用過的：記「畫過哪一版」的表是模組層的，測試之間不清。
+const swapCase = (t, id) => {
+  t.mock.timers.enable({ apis: ['Date'], now: view?.now ?? 0 });
+  setupAct({ getView: () => view, redraw() {}, reload: async () => {}, openPair() {}, now: () => Date.now(), later() {}, send: async (b) => { sent.push(structuredClone(b)); return reply(b); } });
+  const fx = normal();
+  const s = show(fx);
+  s.jobs.push({ ...structuredClone(s.jobs.find((j) => j.id === 470)), id });
+  let free = null;
+  globalThis.fetch = () => new Promise((ok) => { free = () => ok({ ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: {} }) }); });
+  const settled = () => new Promise((ok) => setImmediate(ok));
+  // 重抓排在畫完之後才送出去：先等它真的問了，再回答。
+  return { s, answer: async () => { await settled(); free(); await settled(); } };
+};
+const b57 = (id) => foot(id).querySelector('[data-button="B57"]');
+
+test('第一次打開途中換了版：換上來那一下按〔方向對〕不送、寫內容剛更新，滿 0.6 秒才送', async (t) => {
+  const id = 9470;
+  const { s, answer } = swapCase(t, id);
+  const loading = loadJob(jobOf(id));
+  await answer();
+  await loading;
+  s.jobs = s.jobs.map((j) => (j.id === id ? { ...j, version: j.version + 1 } : j));
+  assert.equal(b57(id).disabled, true, '換版後第一次畫：新內容還沒到，按不動');
+  t.mock.timers.tick(1000);
+  await answer();
+  await press(b57(id));
+  assert.deepEqual(sent, [], '新內容剛換上來就按：不送');
+  assert.ok(foot(id).textContent.includes(CHANGED_TEXT), foot(id).textContent);
+  t.mock.timers.tick(600);
+  await press(b57(id));
+  assert.equal(sent.length, 1, '看了 0.6 秒再按：送出');
+});
+
+test('一直是同一版：打開讀到就按〔方向對〕照常送出', async (t) => {
+  const id = 9471;
+  const { answer } = swapCase(t, id);
+  const loading = loadJob(jobOf(id));
+  await answer();
+  await loading;
+  await press(b57(id));
+  assert.equal(sent.length, 1);
 });
 
 test('單選題：確定的字跟著去向，預選建議的，送出只帶選了哪個', async () => {
