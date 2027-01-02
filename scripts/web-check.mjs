@@ -6332,7 +6332,7 @@ export const SECS = {
 const secsOf = (task) => SECS[task.name] ?? 6;
 
 // 把全部的段分成 total 份，回每一份有哪幾段。同樣的輸入每次分得一樣，合起來剛好是全部。
-// 情境（kind 是 scene）一律在第 1 份：面板、左欄清單那幾個「一項都沒比到就算錯」的數字是所有情境加起來的，拆開會誤判。
+// 情境（kind 是 scene）一律在第 1 份：左欄清單那幾個「一項都沒比到就算錯」的數字是所有情境加起來的，拆開會誤判。
 // 其他由久到短，一段一段放進目前最輕的那份。
 export function splitChecks(tasks, total) {
   const parts = Array.from({ length: total }, () => ({ secs: 0, tasks: [] }));

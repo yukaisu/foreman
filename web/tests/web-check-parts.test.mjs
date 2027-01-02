@@ -63,7 +63,7 @@ test('每一項歸零，有那一段的那一份報，別份不報', () => {
       assert.deepEqual(emptyKinds(ALL, ALL, { ...FULL, [what]: none }).map((e) => e.what), [what]);
     }
   }
-  // 情境那四項只在第 1 份比，別份本來就是 0。
+  // 情境那三項只在第 1 份比，別份本來就是 0。
   for (const what of ['lists', 'listJumps', 'menu']) assert.deepEqual(parts.map((p) => emptyKinds(ALL, p, { ...FULL, [what]: 0 }).length), [1, 0, 0], what);
 });
 

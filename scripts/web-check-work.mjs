@@ -2799,6 +2799,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
         await painted(page);
         ok((await b83.textContent()) === '確定做到好？', `${id} 按第一下沒變成〔確定做到好？〕`);
         const after = await all(page);
+        ok(before.length > 1, `${id} 〔做到好〕前面一顆按鈕都沒量到，這條等於沒驗`);
         ok(JSON.stringify(after) === JSON.stringify(before), `${id} 按第一下前後位置不一樣：${JSON.stringify(before)} → ${JSON.stringify(after)}`);
         ok(p.presses.n === sent0, `${id} 按一下就送了`);
         // 確認句：四個角往內 2px 點下去都點到它，沒被切掉也沒被蓋住。
@@ -3188,7 +3189,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     await openJob(page, job.id);
     const at = (await page.evaluate(() => Date.now())) + CONFIRM_GAP_MS + 100;
     await setClock(page, at);
-    // 數到 n 次才往下；到了再多看一小段，多送的也數得到。
+    // 數到 n 次才往下；到了再多看約 0.3 秒，多送的也數得到：按下去當下就送（act.js 不延後送），請求幾毫秒內就發出，
+    // 0.3 秒是讓已經發出、還沒被數到的那筆趕上；原本首頁按完隔 0.7 秒（gap）才數，這裡改成數到了就往下、只多看這一小段。
     const count = async (n) => {
       for (let i = 0; i < 100 && sent.n < n; i++) await page.waitForTimeout(30);
       for (let i = 0; i < 10 && sent.n === n; i++) await page.waitForTimeout(30);
@@ -3444,7 +3446,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
       // trouble：461 開著、465 停在合併；摘要前幾格從做到好開始。
       const t = await twice(b, 'trouble', 'B83', (j) => j.id === 461, r, { width });
       ok((await t.page.textContent(thru).catch(() => null))?.startsWith('做到好中（') && (await t.page.textContent(b83)) === '停', `461 開著時寫「${await t.page.textContent(thru).catch(() => null)}」〔${await t.page.textContent(b83)}〕`);
-      ok((await t.page.locator('#drawer [data-grant="merge"]').count()) === 0, '461 開著做到好，還畫著〔已同意合併〕');
+      // 原本首頁還查「開著做到好不畫〔已同意合併〕」：新面板的說明不畫授權小標，不搬。
       for (const [id, want] of [[465, ['做到好', '發生什麼']], [461, ['做到好']]]) {
         if (id === 465) {
           await openJob(t.page, 465);
@@ -3536,9 +3538,9 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
   }
 
   // 複製那幾段共用：開頁（可以換掉剪貼簿）、打開一件、收到新資料（改另一件的標題與版本，跟真的收到新資料一樣）。
-  const copying = async (b, width, f, r, { clip = false, edit = null } = {}) => {
+  const copying = async (b, width, f, r, { clip = false, edit = null, clock = false } = {}) => {
     const box = { edit };
-    const p = await openWork(b, width, f, { expectNet: true, before: serve(box) });
+    const p = await openWork(b, width, f, { expectNet: true, clock, before: serve(box) });
     const { page } = p;
     page.setDefaultTimeout(8000);
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -3591,7 +3593,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
       await open(405);
       await want('', '關掉重開同一件');
 
-      const q = await copying(b, 1200, 'trouble', r, { clip: true });
+      const q = await copying(b, 1200, 'trouble', r, { clip: true, clock: true });
       const pg = q.page;
       const foot = () => pg.locator('#drawer .dfoot span.res').allTextContents().then((x) => x.join(''));
       const want2 = async (text, when) => { const got = await foot(); ok(got === text, `複製原文 ${when}：底部寫「${got}」，該是「${text}」`); };
@@ -3612,6 +3614,21 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
       const own = pg.locator('#drawer .dfoot span.res:not(.reason .res)').filter({ hasText: '已複製' });
       ok((await own.count()) === 1 && (await own.first().textContent()) === '已複製原文', `紅字之後再複製：按鈕下面寫「${(await own.allTextContents()).join('')}」，該是「已複製原文」`);
       ok((await own.count()) === 1 && (await own.first().getAttribute('class')) === 'res', `紅字之後再複製：那句的樣式是「${await own.first().getAttribute('class').catch(() => null)}」，該是一般字色`);
+      // 放棄成功（假資料沒備這顆的回應，這裡代回）之後在頁面層再按一顆：「完成」被清掉，舊的「已複製原文」不跑回來。
+      let dropped = 0;
+      await pg.route('**/api/press*', (x) => (x.request().postDataJSON()?.button === 'B23' ? (dropped++, x.fulfill({ json: { format: 4, ok: true } })) : x.fallback()));
+      await pg.fill('#drawer .reason input[data-draft], #drawer .reason textarea[data-draft]', '不做了');
+      // 離上一下不到 CONFIRM_GAP_MS 的算手滑不送：時鐘往前撥過，不真的等。
+      await setClock(pg, (await pg.evaluate(() => Date.now())) + CONFIRM_GAP_MS + 100);
+      await (await showDrop(pg)).click();
+      await until(pg, async () => dropped > 0);
+      // 送成功的那句要蓋掉舊的「已複製原文」。
+      if (ok(dropped === 1, `寫了原因按〔確定放棄？〕，假後端收到 ${dropped} 次，該是 1 次，後面等於沒驗`)
+        && ok(await pg.waitForSelector('#drawer .dfoot span.res.ok', { timeout: 5000 }).then(() => true, () => false), `放棄成功之後底部沒寫成功那句，寫的是「${await foot()}」`)) {
+        await pg.evaluate(() => import(new URL('js/act.js', location.href).href).then((m) => m.press({ code: 'B01', job: null, input: { text: '記一句' } })));
+        await q.redraw();
+        ok(!(await foot()).includes('已複製'), `新結果被清掉之後：底部又寫「${await foot()}」`);
+      }
     } catch (e) {
       r.bad.push(`面板的複製：走到一半停下：${String(e?.message ?? e).split('\n').slice(0, 3).join(' ')}`);
     }
