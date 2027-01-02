@@ -128,6 +128,7 @@ const NOT_SPOKEN: &[&str] = &[
     "priority_set",
     "snooze_set",
     "start_anyway",
+    "sub_set",
     "take_accept",
     "take_comment",
     "type_set",
