@@ -7,7 +7,8 @@
 
 mod workspace_common;
 
-use foreman::github::gh::{Gh, Mode};
+use foreman::engine::program::github::seen::{Seen, Why, seen_by_others};
+use foreman::github::gh::{Gh, Mode, SeenAsk};
 use std::time::{Duration, Instant};
 use workspace_common::{exec_file, scratch};
 
@@ -50,6 +51,43 @@ fn gh_api_puts_the_repo_in_the_path_and_other_commands_keep_the_flag() {
 
     gh.call(&["pr", "view", "1"], None).unwrap();
     assert_eq!(args(), ["pr", "view", "1", "--repo", "o/r"]);
+
+    // 問誰看得到（放棄的收尾用）：三條路徑、不帶 `--repo`、每頁筆數照寫。
+    for (ask, path) in [
+        (SeenAsk::Repo, "repos/o/r"),
+        (SeenAsk::Collaborators, "repos/o/r/collaborators?per_page=2"),
+        (SeenAsk::Invitations, "repos/o/r/invitations?per_page=1"),
+    ] {
+        gh.who_sees(ask).unwrap();
+        assert_eq!(args(), ["api", path]);
+    }
+    // 假的 gh 照路徑回真實長相的輸出（私人、兩個協作者）：判成別人看得到，不往下問邀請。
+    let put_seen = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\ncase \"$2\" in\n\
+         */collaborators*) echo '[{{\"login\":\"a\",\"type\":\"User\"}},{{\"login\":\"b\",\"type\":\"User\"}}]' ;;\n\
+         */invitations*) echo '[]' ;;\n\
+         *) echo '{{\"name\":\"r\",\"private\":true,\"visibility\":\"private\"}}' ;;\nesac\n",
+        seen.display()
+    );
+    std::fs::remove_file(&seen).unwrap();
+    exec_file::write(&dir.join("gh"), &put_seen);
+    assert_eq!(seen_by_others(&gh), Seen::Others(Why::Seen));
+    assert_eq!(
+        args(),
+        [
+            "api",
+            "repos/o/r",
+            "api",
+            "repos/o/r/collaborators?per_page=2"
+        ]
+    );
+    exec_file::write(
+        &dir.join("gh"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho '{{}}'\n",
+            seen.display()
+        ),
+    );
 
     // 檢查的紀錄：沒帶那個旗標時，真的 `gh`（2.106）整份拒絕。
     let put = |body: &str| exec_file::write(&dir.join("gh"), &format!("#!/bin/sh\n{body}"));

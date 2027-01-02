@@ -43,6 +43,15 @@ pub struct Gh {
     peek_until: Option<Instant>,
 }
 
+/// 問誰看得到這個 repo 時問哪一條（`Gh::who_sees`）：repo 本身（公開、私人、內部）、協作者（最多列 2 筆就分得出幾個）、
+/// 邀請中的（列 1 筆就分得出有沒有）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeenAsk {
+    Repo,
+    Collaborators,
+    Invitations,
+}
+
 /// 設了 `peek_until` 時，標準輸出最多收幾個位元組。
 const PEEK_MAX: usize = 2 << 20;
 
@@ -116,6 +125,24 @@ impl Gh {
             Mode::Fake { state, remote } => {
                 Ok(fake::run(state, remote, &self.repo, &["api", &full], ""))
             }
+            Mode::Gh => {
+                let limit = Some((Duration::from_secs(60), 1 << 16));
+                self.start(&["api", &full], None, false, limit)
+            }
+        }
+    }
+
+    /// 問誰看得到這個 repo 的三條路徑之一，不判讀（判讀在 `engine/program/github/seen.rs`）。
+    /// 只收 `SeenAsk`、路徑在這裡組（`tests/only_outbound_sends.rs` 守只有 `seen.rs` 叫）。時限同 `visibility`。
+    /// 假 GitHub 走 `fake::who_sees`：只看 `Faults::seen`，不吃關 PR 那步排好的毛病。
+    pub fn who_sees(&self, ask: SeenAsk) -> Result<GhOut, String> {
+        let full = match ask {
+            SeenAsk::Repo => format!("repos/{}", self.repo),
+            SeenAsk::Collaborators => format!("repos/{}/collaborators?per_page=2", self.repo),
+            SeenAsk::Invitations => format!("repos/{}/invitations?per_page=1", self.repo),
+        };
+        match &self.mode {
+            Mode::Fake { state, .. } => Ok(fake::who_sees(state, ask, &full)),
             Mode::Gh => {
                 let limit = Some((Duration::from_secs(60), 1 << 16));
                 self.start(&["api", &full], None, false, limit)

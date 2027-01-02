@@ -2,6 +2,7 @@
 //! 只演控制程式用到的九種：`pr list`、`pr create`、`pr edit`、`pr comment`、`pr view`、`pr merge`、`pr close`（放棄後的收尾）、
 //! `issue view <號> --json state,url`（號碼是 PR 時照真的 gh：成功，網址是 `/pull/`）、
 //! `api <路徑>`（只讀；路徑不含 `repos/<repo>/`，只有問專案本身的 `repos/<repo>`（`Gh::visibility`）例外；回什麼由測試寫在 `Faults::api`；沒寫時只演一顆提交的檢查數，見 `counted`）。
+//! 另有問誰看得到這個 repo 的 `who_sees`（`Gh::who_sees`，回什麼看 `Faults::seen`）。
 //! 另有只讀的入口 `peek`（`Gh::peek_until` 設了時走，工人在 AI 起來之前問一次用）：在狀態的複本上演，不動任何東西。
 //!
 //! 欄位名與旗標照這台機器的 gh 2.106（12-18 對過 `gh pr view --help` 的 JSON FIELDS、`gh pr list --help`、`gh pr create --help`）；
@@ -29,7 +30,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::gh::{GhOut, NOT_LOGGED_IN};
+use super::gh::{GhOut, NOT_LOGGED_IN, SeenAsk};
 
 /// 整份狀態。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +166,11 @@ pub struct Faults {
     /// 只讀的那幾次（`peek`）一律回錯：`SLOW` 演等不到，別的字照原文回結束碼 1。不會被用掉。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peek_fault: Option<String>,
+    /// 問誰看得到這個 repo 的三條（`Gh::who_sees`）各回什麼：鍵是 `repo`、`collaborators`、`invitations`。
+    /// 值照 `api` 的寫法（`null` 斷線、字串照原文、`{"error": …}` 回那句錯），多一種 `{"error": …, "code": 4}` 指定結束碼。
+    /// 沒列的演「私人、一個帳號、沒邀請」。只有這一格管這三條：`fail_next`、`fail_with`、`logged_out` 不套用（那幾格已經用在關 PR）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seen: BTreeMap<String, Value>,
 }
 
 /// 讀狀態檔；不在是空的。
@@ -261,6 +267,39 @@ pub fn peek(
             &format!("只讀的假 GitHub 不演這個指令：{}", args.join(" ")),
         ),
     })
+}
+
+/// 演一次問誰看得到（`Gh::who_sees`，見 `Faults::seen`）：`full` 是真的 `gh` 會送的路徑，記進 `asked`。
+pub fn who_sees(state: &Path, ask: SeenAsk, full: &str) -> GhOut {
+    let key = match ask {
+        SeenAsk::Repo => "repo",
+        SeenAsk::Collaborators => "collaborators",
+        SeenAsk::Invitations => "invitations",
+    };
+    let answer = with_state(state, |s| {
+        s.asked.push(full.to_string());
+        s.faults.seen.get(key).cloned()
+    });
+    let answer = match answer {
+        Ok(a) => a.unwrap_or_else(|| match ask {
+            SeenAsk::Repo => json!({"visibility": "private", "private": true}),
+            SeenAsk::Collaborators => json!([{"login": "you"}]),
+            SeenAsk::Invitations => json!([]),
+        }),
+        Err(e) => return fail(1, &e),
+    };
+    match answer {
+        Value::Null => fail(
+            1,
+            "error connecting to api.github.com（假 GitHub 演的斷線）",
+        ),
+        Value::String(text) => ok(text),
+        v if v["error"].is_string() => {
+            let code = v["code"].as_i64().and_then(|c| i32::try_from(c).ok());
+            fail(code.unwrap_or(1), v["error"].as_str().unwrap_or(""))
+        }
+        v => ok(format!("{v}\n")),
+    }
 }
 
 /// 抓紀錄等不到的那種錯。

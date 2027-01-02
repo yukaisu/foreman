@@ -150,7 +150,8 @@ pub struct OrderWorkspace {
 /// 放棄的收尾那一格（巡查組，`worker/watch.rs` 的 `tidy_order`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderDropped {
-    /// 存好的檔放哪，不帶副檔名：`<資料檔>-dropped/j<工作>-<建立時間>`，接 `.bundle` 是存好的程式、接 `.left.json` 是記下的樣子。
+    /// 存好的檔放哪，不帶副檔名：`<資料檔>-dropped/j<工作>-<建立時間>`，接 `-<since>.bundle` 是存好的程式（別人看得到的專案才有，
+    /// `left::bundle_file`）、接 `.left.json` 是記下的樣子。
     pub keep: std::path::PathBuf,
     /// 這次放棄的時間（`jobs.place_since`）：記下的樣子帶著它，同一件又放棄一次時重新量。
     pub since: crate::store::Millis,

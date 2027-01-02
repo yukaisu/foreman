@@ -8,6 +8,8 @@
 //! 3. `.api(` 只准出現在那兩個檔，而且那個入口的參數只有路徑：多收一個參數就能拿去寫東西。
 //!    讀檢查紀錄的入口（`.job_log(`）只准 `ci_log.rs` 叫，只收關號、時限、大小，路徑在裡面組。
 //!    問專案公不公開的入口（`.visibility(`）只准 `run_checks.rs` 叫，不收參數，路徑在裡面組。
+//!    問誰看得到這個 repo 的入口（`.who_sees(`）只准 `github/seen.rs` 叫，只收三種之一、路徑寫死在裡面；
+//!    判讀的 `seen_by_others` 只准放棄的收尾（`workspace/tidy.rs`）叫。
 //! 4. gitleaks 是用路徑變數叫的、搜不到字面，所以改守「起程式（`Command::new(`）只准出現在列出的這幾個檔、各幾處」：
 //!    多一處就紅，加的人要在這裡登記並說明為什麼不會把東西送上 GitHub。
 //!
@@ -233,6 +235,46 @@ fn whether_the_repo_is_public_is_only_asked_by_the_checks_step() {
         assert!(
             body.contains(part),
             "`Gh::visibility` 不收參數、只准送這一條讀的路徑：少了「{part}」"
+        );
+    }
+}
+
+#[test]
+fn who_sees_the_repo_is_only_asked_before_keeping_a_dropped_job() {
+    let all = sources();
+    let files_with = |needle: &str| -> Vec<String> {
+        (all.iter())
+            .filter(|(_, text)| text.contains(needle))
+            .map(|(rel, _)| rel.clone())
+            .collect()
+    };
+    assert_eq!(
+        files_with(concat!(".who_", "sees(")),
+        ["crates/foreman/src/engine/program/github/seen.rs"]
+    );
+    assert_eq!(
+        files_with(concat!("seen_by_", "others(")),
+        [
+            "crates/foreman/src/engine/program/github/seen.rs",
+            "crates/foreman/src/engine/program/workspace/tidy.rs"
+        ]
+    );
+    let (_, gh) = (all.iter())
+        .find(|(rel, _)| rel == "crates/foreman/src/github/gh.rs")
+        .unwrap();
+    let from = gh
+        .find("pub fn who_sees(&self, ask: SeenAsk)")
+        .expect("入口改了樣子");
+    let body = &gh[from..from + gh[from..].find("\n    }\n").unwrap()];
+    for part in [
+        "SeenAsk::Repo => format!(\"repos/{}\", self.repo),",
+        "SeenAsk::Collaborators => format!(\"repos/{}/collaborators?per_page=2\", self.repo),",
+        "SeenAsk::Invitations => format!(\"repos/{}/invitations?per_page=1\", self.repo),",
+        "self.start(&[\"api\", &full], None, false, limit)",
+    ] {
+        assert!(
+            body.contains(part),
+            "`Gh::who_sees` 只收三種、只准送這三條讀的路徑：少了「{part}」"
         );
     }
 }

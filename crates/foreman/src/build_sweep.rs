@@ -1,8 +1,11 @@
-//! 工作停著等你滿 2 小時，清掉它的編譯結果（Rust 的 `target/debug` 這類）：一件的兩份程式碼各編一次，留著常有好幾 GB。
-//! 你回覆之後那件第一次要從頭編譯。程式、檢查紀錄、截圖都不動。
+//! 工作停著等你滿 2 小時，或放棄滿 2 小時、收尾已經存好，清掉它的編譯結果（Rust 的 `target/debug` 這類）：
+//! 一件的兩份程式碼各編一次，留著常有好幾 GB。你回覆之後那件第一次要從頭編譯。程式、檢查紀錄、截圖都不動；
+//! 放棄的程式碼資料夾照樣由收尾留滿一天才刪，這裡只拿掉編譯結果。
 //!
 //! 每 `LOOK` 看一次，四道都過才清（都在 `sweep` 這一支裡，沒有別的地方會搬）：
-//! 1. 停著等你、從 `IDLE` 之前就在等（`Reader::stopped_before`；移到暫停、在等別件或日期的不算）。
+//! 1. 兩種之一：停著等你、從 `IDLE` 之前就在等（`Reader::stopped_before`；移到暫停、在等別件或日期的不算）；
+//!    或放棄、從 `IDLE` 之前就放棄，而且收尾第一段已經存好（`Reader::dropped_saved_before`）。
+//!    放棄的刻意不清：收尾卡住（`stuck`）、再試中（`retry`）、還沒存好（沒有幾點刪）的：收尾出狀況或程式還沒存走，留著給人看、給下一輪收尾。
 //! 2. 資料夾是這件的（`j<工作>.owner` 對得上），而且認得出是編譯結果：`target` 底下直接有 `.cargo-lock` 的資料夾（編譯工具自己放的）。捷徑一律不跟。
 //! 3. 被 `.gitignore` 略過、裡面沒有檔進版控（`workspace::safe_to_drop`）。
 //! 4. 沒有程式的工作位置或執行檔在那件的任一份裡（讀 `/proc`）；有就兩份都不清。
@@ -22,6 +25,7 @@ use crate::store::read::Reader;
 use crate::store::{JobId, Millis};
 use crate::worker::watch::owned_by;
 use crate::workspace::{self, Places, git};
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::marker::PhantomData;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -118,20 +122,32 @@ impl BuildSweep {
     /// 四道都查過才搬（見檔頭）；沒有別的地方會搬。回清掉了哪些、哪些沒清與原因。
     fn sweep(&self, now: Millis) -> (Vec<String>, Vec<String>) {
         let (mut done, mut bad) = (Vec::new(), Vec::new());
-        let jobs = Reader::open(&self.db).and_then(|r| r.stopped_before(now - IDLE));
+        // 停著等你滿 2 小時的，加上放棄、已存好滿 2 小時的（程式碼照樣留滿一天）。
+        let jobs = Reader::open(&self.db).and_then(|r| {
+            let mut jobs = tagged(r.stopped_before(now - IDLE)?, Why::Waiting);
+            jobs.extend(tagged(r.dropped_saved_before(now - IDLE)?, Why::Dropped));
+            Ok(jobs)
+        });
         let jobs = match jobs {
             Ok(jobs) => jobs,
             Err(e) => {
-                bad.push(format!("讀不了哪些工作停著等你，先不清編譯結果：{e}"));
+                bad.push(format!(
+                    "讀不了哪些工作停著等你或放棄了，先不清編譯結果：{e}"
+                ));
                 return (done, bad);
             }
         };
         let mut found = Vec::new();
+        let mut seen = HashSet::new();
         git::until(Instant::now() + GIT, || {
-            for (job, name, created_at) in jobs {
+            for (job, name, created_at, why) in jobs {
+                // 理論上不會兩份都有；有也只清一次、照先看到的那種寫。
+                if !seen.insert(job) {
+                    continue;
+                }
                 match self.copies(job, created_at) {
                     Ok(copies) if copies.iter().all(|c| c.builds.is_empty()) => {}
-                    Ok(copies) => found.push((job, name, copies)),
+                    Ok(copies) => found.push((job, name, copies, why)),
                     Err(e) => bad.push(format!("{name} 的編譯結果先不清：{e}")),
                 }
             }
@@ -147,7 +163,7 @@ impl BuildSweep {
             }
         };
         let mut n = 0;
-        for (job, name, copies) in found {
+        for (job, name, copies, why) in found {
             if copies.iter().any(|c| has_user(&c.dir, &used)) {
                 continue;
             }
@@ -166,8 +182,12 @@ impl BuildSweep {
             }
             if cleared > 0 {
                 let hours = IDLE / 3_600_000;
+                let what = match why {
+                    Why::Waiting => "停著等你",
+                    Why::Dropped => "放棄",
+                };
                 done.push(format!(
-                    "{name} 停著等你滿 {hours} 小時，清掉編譯結果 {cleared} 份"
+                    "{name} {what}滿 {hours} 小時，清掉編譯結果 {cleared} 份"
                 ));
             }
         }
@@ -227,6 +247,22 @@ impl BuildSweep {
         self.going = Some(back);
         Ok(())
     }
+}
+
+/// 為什麼清這件：紀錄那行照這個寫。
+#[derive(Clone, Copy)]
+enum Why {
+    /// 停著等你滿 `IDLE`。
+    Waiting,
+    /// 放棄滿 `IDLE`、收尾已經存好。
+    Dropped,
+}
+
+/// 每件帶上為什麼要清。
+fn tagged(jobs: Vec<(JobId, String, Millis)>, why: Why) -> Vec<(JobId, String, Millis, Why)> {
+    (jobs.into_iter())
+        .map(|(job, name, created_at)| (job, name, created_at, why))
+        .collect()
 }
 
 /// 這一輪的 `now` 裡上一輪沒說過的；記住這一輪的。
