@@ -1958,8 +1958,9 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
         if (box.calm) {
           // 改成 AI 正在跑：沒有步驟的 working 停滿 10 分鐘會被算成「無法判定等待原因」，又回到需要處理。
           for (const j of s.jobs) if (['needs_you', 'failed'].includes(j.state)) Object.assign(j, { state: 'working', you: null, ai: { ...j.ai, running: true, blocked: null, retry: null, step: { kind: 'ai', action: null, since: null } } });
-          // 按過開始、要等的都到了卻還沒開始的（`step` 是 `start`），停滿 10 分鐘也算需要處理，整件拿掉。
-          s.jobs = s.jobs.filter((j) => j.place !== 'undecided' && j.ai?.step?.kind !== 'start');
+          // 按過開始、要等的都到了卻還沒開始的（`step` 是 `start`），停滿 10 分鐘也算需要處理，整件拿掉；
+          // 停在收尾、已定案事項還沒交代或還在討論的（`waits_for.settled`）也算需要處理，一起拿掉。
+          s.jobs = s.jobs.filter((j) => j.place !== 'undecided' && j.ai?.step?.kind !== 'start' && !j.waits_for?.settled);
         }
       },
     };
