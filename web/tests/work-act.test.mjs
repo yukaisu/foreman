@@ -657,7 +657,7 @@ test('討論交看法的題：都不先點好，〔全部照建議〕不送出�
   await press(byK(block(), 'opn:send'));
   assert.deepEqual(sent.map((b) => [b.button, b.input.text]), [['B20', '回你問的題：\n打錯字也找得到，要不要做？ → 先不做\n用說的找書，要不要做？ → 先不做\n\n另外想問價錢']]);
   assert.equal(jobView(460).data.chat.at(-1)?.text, sent[0].input.text, '跟〔回一句〕一樣，送出的那句接在對話最後');
-  assert.equal(opinionReply([q('甲？', 'yes'), q('乙？', 'no')], { 0: 'yes' }), '回你問的題：\n甲？ → 要\n乙？ → 沒回（不算同意）');
+  assert.equal(opinionReply([q('甲？', 'yes'), q('乙？\n', 'no')], { 0: 'yes' }), '回你問的題：\n甲？ → 要\n乙？ → 沒回（不算同意）', '頭尾換行不拆散一題一行');
   panel({ conclusion: '不用換', questions: [] });
   jobOf(460).version += 1;
   await loadJob(jobOf(460));
@@ -671,9 +671,8 @@ test('討論交看法的題：都不先點好，〔全部照建議〕不送出�
   globalThis.fetch = () => new Promise(() => {});
   jobOf(460).version += 1;
   loadJob(jobOf(460));
-  byK(block(), 'opn:0:yes').click();
   assert.equal(jobView(460).state, 'loading');
-  assert.equal(byK(block(), 'opn:send').disabled, true, '重抓中按不動');
+  for (const k of ['opn:send', 'opn:all', 'opn:0:yes']) assert.equal(byK(block(), k).disabled, true, `${k} 重抓中按不動`);
 });
 
 // 停下後另一個 AI 還在查原因（checking）：分組在做組，點開的按鈕照等你的失敗卡給，〔重試〕（B21）照樣按得到。

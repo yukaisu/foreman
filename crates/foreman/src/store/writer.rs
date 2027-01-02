@@ -1043,7 +1043,7 @@ fn serve(
             Request::OpenDigest(act, reply) => {
                 let result = apply::digest::open(&mut conn, clock(), &act);
                 out.answer(&mut conn, reply, result, |d| {
-                    // 加進同一天那件的也換了標題、說明、版本號：不發，別的分頁還是舊版，按了先回畫面過期。
+                    // 加進同一天那件的也換了標題、說明、版本號，也要發：沒發的話別的分頁還是舊版，按了先回畫面過期。
                     (d.iter().filter(|d| d.new || d.joined))
                         .map(|d| job_changed(d.job, d.version))
                         .collect()
