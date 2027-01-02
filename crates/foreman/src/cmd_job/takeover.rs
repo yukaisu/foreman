@@ -14,6 +14,7 @@ use super::{said, settled};
 use crate::cmd_table::say;
 use crate::engine::program::github::{CHECKING, MERGED, needs_merge_press};
 use crate::store::codes::label;
+use crate::store::opinion::{self, Opinion};
 use crate::store::read::Reader;
 use crate::store::said::SaidOption;
 use crate::store::snap::QuestionRow;
@@ -376,6 +377,10 @@ fn readable(
     section("最近一次審查與檢查", review);
     section("方向全文", full("direction"));
     section("計畫全文", full("plan"));
+    section(
+        "AI 問使用者的題（他沒親口回的不算同意）",
+        asked_lines(opinion::latest(&texts)),
+    );
     section("AI 的看法全文", full("take"));
     out.extend(super::press::takeover_lines(ctx, job)?);
     out.push(END.to_string());
@@ -818,4 +823,32 @@ pub fn gate_buttons(
             None,
         ),
     }
+}
+
+/// 討論最新一版看法的一句結論與題目（面板上同一塊）：每題的選項、選了會怎樣、AI 建議哪個。沒交（量測、舊的討論）不印。
+fn asked_lines(opinion: Option<Opinion>) -> Vec<String> {
+    let Some(o) = opinion else {
+        return Vec::new();
+    };
+    let mut out = vec![format!("結論：{}", plain(&o.conclusion))];
+    if o.questions.is_empty() {
+        out.push("這一版沒有要他決定的題。".to_string());
+        return out;
+    }
+    for (i, q) in o.questions.iter().enumerate() {
+        out.push(format!("{}. {}", i + 1, plain(&q.text)));
+        for c in &q.options {
+            let mark = if c.recommended { "（AI 建議）" } else { "" };
+            out.push(format!(
+                "   - {}{mark}：{}",
+                plain(&c.text),
+                plain(&c.outcome)
+            ));
+        }
+    }
+    out.push(
+        "面板上沒有先替他點好；他沒親口回的不要寫成照建議定了。他回了哪幾題，用上面存筆記的那行指令記下來。"
+            .to_string(),
+    );
+    out
 }

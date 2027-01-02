@@ -74,6 +74,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::StreamChanged { .. } => "stream_changed",
         Note::TypeChanged { .. } => "type_changed",
         Note::BriefChanged { .. } => "brief_changed",
+        Note::DigestJoined { .. } => "digest_joined",
         Note::ChildAdded { .. } => "child_added",
         Note::AddRefused { .. } => "add_refused",
         Note::Attached { .. } => "attached",
@@ -330,6 +331,13 @@ fn every_history_note_reads_as_a_chinese_line() {
                 to: "搜尋結果顯示庫存".into(),
             },
             "標題從「搜尋結果加上庫存」改成「搜尋結果顯示庫存」",
+        ),
+        (
+            Note::DigestJoined {
+                key: "a".into(),
+                title: "看看「外掛\n商店」值不值得用".into(),
+            },
+            "每日整理那天又按了一則〔現在就想試〕，加進這件：看看「外掛 商店」值不值得用",
         ),
         (
             Note::TypeChanged {

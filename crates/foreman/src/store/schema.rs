@@ -318,12 +318,16 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/081_settled_board.sql"),
     ),
     (
-        "082_own_merge",
-        include_str!("../../migrations/082_own_merge.sql"),
+        "082_digest_gather",
+        include_str!("../../migrations/082_digest_gather.sql"),
     ),
     (
-        "083_own_off_backfill",
-        include_str!("../../migrations/083_own_off_backfill.sql"),
+        "083_own_merge",
+        include_str!("../../migrations/083_own_merge.sql"),
+    ),
+    (
+        "084_own_off_backfill",
+        include_str!("../../migrations/084_own_off_backfill.sql"),
     ),
 ];
 

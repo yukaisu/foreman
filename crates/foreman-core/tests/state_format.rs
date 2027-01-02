@@ -1029,6 +1029,13 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             ),
         ),
         (
+            Note::DigestJoined {
+                key: "a".into(),
+                title: "看看「外掛」值不值得用".into(),
+            },
+            r#"{"kind":"digest_joined","key":"a","title":"看看「外掛」值不值得用"}"#,
+        ),
+        (
             Note::TakenToEditor { step: 6 },
             r#"{"kind":"taken_to_editor","step":6}"#,
         ),
@@ -1326,7 +1333,8 @@ fn note_index(note: &Note) -> usize {
         Note::Stalled { .. } => 64,
         Note::Redone { .. } => 65,
         Note::RepickedLater { .. } => 66,
-        Note::OwnPassed { .. } => 67,
+        Note::DigestJoined { .. } => 67,
+        Note::OwnPassed { .. } => 68,
     }
 }
 

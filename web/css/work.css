@@ -659,3 +659,23 @@ button.crumb{text-decoration:underline;text-decoration-color:var(--edge-3);text-
 .nt-more[open] .mo,.nt-more:not([open]) .less{display:none}
 .nt-gone{margin-top:18px}
 @media (prefers-reduced-motion:reduce){.nt-fold>.ic{transition:none}}
+
+/* 討論交看法：一句結論與要你決定的題（work-opinion.js） */
+.opn{margin-top:14px;border:1px solid rgba(170,198,224,.3);border-radius:12px;background:rgba(20,28,36,.72)}
+.opn :is(h4,h5,p){margin:0}
+.opn header{padding:15px 18px 13px}
+.opn h4{font-size:16px;font-weight:650;line-height:1.5;text-wrap:balance;overflow-wrap:anywhere}
+.opn header p{margin-top:4px;font-size:14px;line-height:1.6;color:var(--ink)}
+.opn-q{padding:14px 18px;border-top:1px solid var(--line)}
+.opn h5{font-size:14px;font-weight:600;line-height:1.6;color:var(--ink);overflow-wrap:anywhere}
+.opn .ops{padding:10px 0 0}
+.op.opn-o{grid-template-columns:15px minmax(0,1fr);text-align:left;color:inherit;font:inherit;cursor:pointer}
+.op.opn-o span{grid-column:2}
+.op.opn-o em{margin-left:8px}
+.op.opn-o:disabled{cursor:default;opacity:.6}
+.op.opn-o:disabled:hover{background:rgba(9,13,18,.22)}
+.op.opn-o:disabled:not(.on):hover{border-color:#3A4A58}
+.op.opn-o:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.opn-f{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:14px 18px;border-top:1px solid var(--line);font-size:14px}
+.opn-f .go:disabled{opacity:.5;cursor:not-allowed}
+@media (max-width:720px){.opn .go{min-height:44px}}
