@@ -1058,7 +1058,7 @@ fn ticked_by_label(w: &World, id: JobId) -> Vec<Note> {
 }
 
 /// 照標籤放行現在關著（放寬核准，使用者沒同意打開）：標什麼都一樣，方向確認卡沒有那行字、硬送記號整筆不收，
-/// 按〔方向對〕之後計畫審過照舊停在核准計畫。把 `look.rs` 的 `PASSING_DEPTHS` 填回標籤，這支會紅。
+/// 按〔確認方向〕之後計畫審過照舊停在核准計畫。把 `look.rs` 的 `PASSING_DEPTHS` 填回標籤，這支會紅。
 #[test]
 fn a_light_label_does_not_pass_the_plan_while_switched_off() {
     let mut w = World::empty("label-switched-off");

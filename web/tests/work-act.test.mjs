@@ -747,7 +747,7 @@ test('按第一下收掉的結果字與提醒：那一行還在、帶著舊字�
   assert.equal(said.textContent, '');
 });
 
-test('做到好開著時「做到好中」與〔停〕排在〔更多〕後面；沒開時照原位', () => {
+test('做到好已開啟時「做到好進行中」與〔停止〕排在〔更多〕後面；沒開時照原位', () => {
   show(normal());
   const acts = () => foot(421).querySelector('.acts');
   const off = acts();
@@ -757,11 +757,11 @@ test('做到好開著時「做到好中」與〔停〕排在〔更多〕後面�
   const on = acts();
   const box = on.querySelector('.thr-on');
   assert.ok(box, '開著時有 .thr-on');
-  assert.ok(box.querySelector('[data-button="B83"]'), '〔停〕在 .thr-on 裡');
-  assert.match(box.textContent, /做到好中/);
+  assert.ok(box.querySelector('[data-button="B83"]'), '〔停止〕在 .thr-on 裡');
+  assert.match(box.textContent, /做到好進行中/);
   assert.ok(on.kids.indexOf(box) > kidIndex(on, (e) => e.attrs['data-k'] === 'pop:more'), '排在〔更多〕後面');
   assert.ok(on.kids.indexOf(box) < kidIndex(on, (e) => e.attrs['data-k'] === 'session'), '〔到編輯器處理〕緊接在後');
-  // 停下來、後端沒給〔停〕（暫停、已結束）：沒東西可搬，不畫空的靠右框把〔到編輯器處理〕擠走。
+  // 停下來、後端沒給〔停止〕（暫停、已結束）：沒東西可搬，不畫空的靠右框把〔到編輯器處理〕擠走。
   jobOf(421).through = { at: view.now - DAY / 24, stopped: { why: 'look_first' } };
   delete jobOf(421).buttons.B83;
   assert.equal(acts().querySelector('.thr-on'), null);

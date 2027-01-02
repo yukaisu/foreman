@@ -2717,7 +2717,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
 
   // 按兩下才送出的按鈕，按第一下之後不移位（用真的滑鼠座標按，量按鈕離頁頂與左邊的位置）。
   //   〔更多〕裡的〔放棄〕：視窗 845×900、845×480（浮框要自己捲）、390×640；底部先留著別顆「沒成功」那行字時再走一次。
-  //   〔做到好〕：第一下前後每顆位置一樣、確認句四角點得到；做到好開著時〔停〕不蓋在〔開始〕〔做到好〕原本的位置上。
+  //   〔做到好〕：第一下前後每顆位置一樣、確認句四角點得到；做到好已開啟時〔停止〕不蓋在〔開始〕〔做到好〕原本的位置上。
   //   〔更多〕裡的勾選框：勾上、取消勾第一下之後勾選框不動，理由很長時那塊捲得動；〔複製原文〕按了當下就寫「已複製原文」。
   // 按兩下之間：離第一下不到 CONFIRM_GAP_MS 的第二下算手滑不送，多撥 0.1 秒；要小於 ARM_MS，不然紅色那顆先自己收回。用假時鐘往前撥，不真的等。
   const GAP = CONFIRM_GAP_MS + 100;
@@ -2819,15 +2819,15 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
         ok(corners === 0, `${id} 確認句${corners === null ? '沒出現' : `有 ${corners} 個角點不到`}`);
         if (id === 421) {
           await snap(page, { path: join(out, `work-still-through-sure-${width}.png`) });
-          // 做到好開著、子工作一起開始（〔開始〕不見）：〔停〕不能落在剛才〔開始〕〔做到好〕的位置。
+          // 做到好已開啟、子工作一起開始（〔開始〕不見）：〔停止〕不能落在剛才〔開始〕〔做到好〕的位置。
           await page.keyboard.press('Escape');
           await seeJob(page, 421);
           const was = [await spot(page.locator('#drawer [data-button="B33"]')), await spot(b83)];
           box.edit = (s) => { const j = s.jobs.find((x) => x.id === 421); j.through = { at: s.at, stopped: null }; delete j.buttons.B33; j.version += 1; };
           await changed(page, box);
-          ok((await page.locator('#drawer .acts .thru').count()) === 1, '做到好開著時沒寫「做到好中」，這條等於沒驗');
+          ok((await page.locator('#drawer .acts .thru').count()) === 1, '做到好已開啟時沒寫「做到好進行中」，這條等於沒驗');
           const stop = await spot(b83);
-          ok(stop && was.every((w) => w && !overlap(w, stop)), `做到好開著時〔停〕${JSON.stringify(stop)} 蓋到剛才〔開始〕〔做到好〕的位置 ${JSON.stringify(was)}`);
+          ok(stop && was.every((w) => w && !overlap(w, stop)), `做到好已開啟時〔停止〕${JSON.stringify(stop)} 蓋到剛才〔開始〕〔做到好〕的位置 ${JSON.stringify(was)}`);
           await snap(page, { path: join(out, `work-still-through-on-${width}.png`) });
         }
       } catch (e) {
@@ -2849,7 +2849,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
       await q.fulfill({ response: res, json: body });
     });
     // [名字, trouble 哪一件, 勾哪一格, 再點一下勾選框送幾次]：勾上那種再點一下就送；取消勾那種再點一下是收起。
-    for (const [name, id, code, twice] of [['勾上〔檢查過了就自己合〕', 458, 'B25', 1], ['取消勾〔計畫寫好先停下〕理由很長', 470, 'B76', 0]]) {
+    for (const [name, id, code, twice] of [['勾選〔檢查通過後自動合併〕', 458, 'B25', 1], ['取消勾選〔計畫完成後由我檢視〕理由很長', 470, 'B76', 0]]) {
       const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`按第一下不移位 ${name}：${what}`); return yes; };
       const p = await openAt(b, 'trouble', 845, 900, code === 'B76' ? lengthen : async () => {});
       const { page } = p;
