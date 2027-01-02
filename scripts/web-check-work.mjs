@@ -108,7 +108,7 @@ function layoutFaults() {
   return [...new Set(bad)].slice(0, 6);
 }
 
-export function workCheck({ openPage, setClock, measure, snap, refetch, base, out }) {
+export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefRoutes, base, out }) {
   const openWork = (b, width, f, opts = {}) => openPage(b, width, `${base}?f=${f}`, opts);
   // 攔下整包換成 tweak 過的；之後改 box.edit 再叫 catchUp 就是「資料更新了」。
   const serve = (box) => async (page) => {
@@ -2352,6 +2352,40 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
+  // 內文裡的產出檔名：點看法裡的檔名，切到〔產出〕顯示那個檔，〔回到清單〕照樣能用（假資料怎麼換見 web-check.mjs 的 fileRefRoutes）。
+  async function fileRefs(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`內文點檔名 寬 ${width}：${what}`); };
+    const p = await openWork(b, width, 'review', { before: (page) => fileRefRoutes(page) });
+    const { page } = p;
+    await ready(page);
+    while (await page.locator('.fold-h[aria-expanded="false"]').count()) await page.locator('.fold-h[aria-expanded="false"]').first().click();
+    await page.locator('#main [data-id="460"]').click();
+    const ref = '.sb .fref[data-file="搜尋秒數.csv"]';
+    // 秒數只防卡死：等點開的內容畫出來；沒等到由下一句報。
+    const there = (sel) => page.waitForSelector(sel, { timeout: 10_000 }).then(() => true, () => false);
+    ok(await there(ref), '看法裡沒有點得動的檔名');
+    const look = async (what) => {
+      await page.mouse.move(0, 0);
+      await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'), null, { timeout: 5000 }).catch(() => {});
+      const { hscroll, findings } = await measure(page, MIN_PX);
+      ok(!hscroll, `${what}：橫向捲動`);
+      for (const f of findings.filter((x) => !(width < 640 && x.detail === '0px')).slice(0, 5)) ok(false, `${what}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
+      await snap(page, { path: join(out, `work-file-ref-${what}-${width}.png`) });
+    };
+    if (r.bad.length === 0) {
+      await look('card');
+      await page.click(ref);
+      ok(await there('#wtab-outputs[aria-selected="true"]'), '點了沒切到〔產出〕');
+      ok(await there('.sb button:has-text("回到清單")') && (await page.locator('.sb').innerText()).includes('首頁,1.9'), '沒顯示那個檔的內容');
+      await look('open');
+      await page.click('.sb button:has-text("回到清單")');
+      ok(await there('.sb button[data-button="B65"]'), '按〔回到清單〕沒回到產出清單');
+    }
+    await finish(p, r);
+    return r;
+  }
+
   // 原本首頁 12-30 還在用的六樣，新面板各找得到一次。額度用有帳號的 normal；系統提醒另外塞一則。
   async function parity(b) {
     const r = { bad: [], consoleErrors: [], n: 0 };
@@ -2385,6 +2419,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ...[390, 1200].map((w) => ({ name: `新面板每日整理 寬 ${w}`, go: (b) => digesting(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板系統通知 寬 ${w}`, go: (b) => notices(b, w) })),
     { name: '新面板找得到原本首頁的六樣', go: parity },
+    ...[390, 1200].map((w) => ({ name: `新面板內文點檔名 寬 ${w}`, go: (b) => fileRefs(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板另一個 AI 在查 寬 ${w}`, go: (b) => checking(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板截止日 寬 ${w}`, go: (b) => dues(b, w) })),
     ...[390, 845, 1920].map((w) => ({ name: `新面板搜尋清單 寬 ${w}`, go: (b) => finding(b, w) })),

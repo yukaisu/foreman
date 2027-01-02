@@ -1406,6 +1406,31 @@ async function checkListPresses(browser, url) {
   return { bad, consoleErrors };
 }
 
+// 內文裡的產出檔名：460 的 AI 回覆與產出清單換成下面這份、讀檔也在這裡回，不改假資料。outputs: false 只換回覆、不給清單。
+// 清單裡有一個打不開的（其他）、一個比寬 390 一行還長的檔名；回覆另提到一個清單上沒有的。
+const REF_LONG = `${'很長的檔名'.repeat(8)}.csv`;
+const REF_TEXT = `長表在 \`搜尋秒數.csv\`，怎麼讀在 \`說明.md\`。\n\n- 打不開的 \`封存.zip\`、清單上沒有的 \`舊表.csv\`\n- \`${REF_LONG}\``;
+const REF_NAMES = ['搜尋秒數.csv', '說明.md', REF_LONG];
+const REF_FILES = { '搜尋秒數.csv': '頁面,秒數\n首頁,1.9\n', '說明.md': '## 怎麼讀\n\n數字在 `搜尋秒數.csv`。' };
+export async function fileRefRoutes(page, { outputs = true } = {}) {
+  await page.route('**/api/panel?*', async (r) => {
+    const res = await refetch(r);
+    if (!res) return;
+    const body = await res.json();
+    const panel = body.panel ?? body;
+    panel.summary.take = REF_TEXT;
+    panel.chat[0].text = REF_TEXT;
+    const file = (name, kind) => ({ name, kind, size: 60, rows: null, modified_at: panel.chat[0].at });
+    if (outputs) panel.outputs = { dir: 'outputs/lines/搜尋/', files: [...REF_NAMES.map((n) => file(n, n.endsWith('.md') ? 'text' : 'table')), file('封存.zip', 'other')] };
+    await r.fulfill({ response: res, json: body });
+  });
+  await page.route('**/api/file?*', async (r) => {
+    const text = REF_FILES[new URL(r.request().url()).searchParams.get('name')];
+    await r.fulfill({ json: { format: 4, ok: true, kind: 'text', text: text ?? '', cut: false } });
+  });
+}
+const refSel = (name, where = '#panel .pb') => `${where} .fref[data-file="${name}"]`;
+
 // 按到一半剛好收到新資料（checkHeld）：按住時不重畫、放開後那一下照算；同意類的只送看到的那一版。
 // 「有變了」的通知、面板內容什麼時候回都由這裡決定；要算 0.6 秒的先把頁面的時鐘停住再往前撥，不受電腦快慢影響。
 const CHANGED_SAY = '沒送出：內容剛更新，請再看一次';
@@ -1611,6 +1636,26 @@ async function checkHeld(browser, base, out) {
       if (!(await t.hits())) no('放開後那一下沒算');
       if (was !== null && (await isOpen()) === was) no('補畫之後又變回按之前的樣子');
     }, { f });
+  }
+
+  for (const how of ['滑鼠', '空白鍵']) {
+    add(`按住內文的產出檔名時換了一版（${how}）`, async ({ page, t }, no) => {
+      await fileRefRoutes(page);
+      await page.click(openBtn(460));
+      const sel = refSel('搜尋秒數.csv');
+      await page.waitForSelector(sel);
+      await t.count(sel);
+      if (how === '滑鼠') await t.hold(sel);
+      else {
+        await page.focus(sel);
+        await page.keyboard.down('Space');
+      }
+      await t.turn();
+      if (await t.drawn()) no('按著時就重畫了');
+      await (how === '滑鼠' ? page.mouse.up() : page.keyboard.up('Space'));
+      if (!(await appear(page, '#panel [data-tab="outputs"][aria-selected="true"]'))) no('放開後沒打開');
+      same(no, await t.hits(), 1, '那個檔名收到的 click 次數');
+    }, { f: 'review' });
   }
 
   // 不經過整頁重畫的那幾個入口。
@@ -4751,6 +4796,77 @@ async function checkFixes(browser, srvUrl, doc) {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     return bad;
   });
+  // 內文裡的產出檔名（寬 1000、390）：反引號裡剛好是產出清單上打得開的檔名，點了就在〔產出〕打開那個檔；其他反引號字照舊是程式碼。
+  // 卡片、〔對話〕、打開的 .md 裡都點得動；鍵盤 Tab 停得到、Enter 打得開；長檔名在中間換行。
+  await add(at('review'), '內文點檔名打開', async (page) => {
+    const bad = [];
+    await fileRefRoutes(page);
+    const onOutputs = () => appear(page, '#panel [data-tab="outputs"][aria-selected="true"]');
+    const shows = (text) => page.waitForFunction((x) => document.querySelector('#panel .pb')?.textContent.includes(x), text, { timeout: SLOW_MS }).then(() => true, () => false);
+    const backToList = async (here) => {
+      await page.click('#panel .pb button:has-text("回到清單")');
+      if (!(await appear(page, '#panel .pb button[data-button="B65"]'))) bad.push(`${here}：按〔回到清單〕沒回到產出清單`);
+    };
+    for (const width of [1000, 390]) {
+      const here = `寬 ${width}`;
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.goto(at('review'));
+      if (!(await waitReady(page)) || !(await openJob(page, 460))) return [...bad, `${here}：460 的面板沒打開`];
+      if (!(await appear(page, '#panel .pb .fref', SLOW_MS))) return [...bad, `${here}：卡片裡沒有點得動的檔名`];
+      const got = await page.$eval('#panel .pb', (pb, long) => {
+        const refs = [...pb.querySelectorAll('.fref')];
+        const style = getComputedStyle(refs[0]);
+        return {
+          names: refs.map((e) => e.textContent),
+          plain: [...pb.querySelectorAll('.md code:not(.fref)')].map((e) => [e.textContent, e.getAttribute('role'), e.getAttribute('tabindex')]),
+          look: [style.textDecorationLine, style.cursor, style.color === getComputedStyle(refs[0].closest('.md')).color],
+          longLines: refs.find((e) => e.textContent === long).getClientRects().length,
+        };
+      }, REF_LONG);
+      if (JSON.stringify(got.names) !== JSON.stringify(REF_NAMES)) bad.push(`${here}：點得動的是 ${JSON.stringify(got.names)}`);
+      if (JSON.stringify(got.plain) !== JSON.stringify([['封存.zip', null, null], ['舊表.csv', null, null]])) bad.push(`${here}：照舊的反引號字是 ${JSON.stringify(got.plain)}`);
+      if (JSON.stringify(got.look) !== JSON.stringify(['underline', 'pointer', false])) bad.push(`${here}：檔名的樣子（底線、游標、跟內文同色）是 ${JSON.stringify(got.look)}`);
+      if (width === 390 && !(got.longLines > 1)) bad.push(`${here}：長檔名沒有在中間換行`);
+      const m = await measure(page);
+      if (m.hscroll) bad.push(`${here}：有橫向捲動`);
+      if (m.findings.length) bad.push(`${here}：${m.findings[0].detail}（${m.findings[0].where}）`);
+      await shot(page, `file-ref-${width}`);
+
+      await page.click(refSel('搜尋秒數.csv'));
+      if (!(await onOutputs()) || !(await shows('首頁,1.9'))) bad.push(`${here}：點卡片的檔名沒打開那個檔`);
+      await backToList(here);
+      await page.click('#panel [data-tab="chat"]');
+      await page.click(refSel('說明.md', '#panel .pb .msg'));
+      if (!(await onOutputs()) || !(await appear(page, '#panel .pb .md h2'))) bad.push(`${here}：點〔對話〕裡的檔名沒打開那個檔`);
+      await page.click(refSel('搜尋秒數.csv'));
+      if (!(await shows('首頁,1.9'))) bad.push(`${here}：在打開的 .md 裡點另一個檔名沒換成那個檔`);
+      await backToList(here);
+
+      // 鍵盤：Tab 停得到檔名，Enter 打開，焦點落到面板標題（跟〔打開〕一樣）。
+      await page.click('#panel [data-tab="sum"]');
+      let tabbed = false;
+      for (let i = 0; i < 30 && !tabbed; i++) {
+        await page.keyboard.press('Tab');
+        tabbed = await page.evaluate(() => document.activeElement.classList.contains('fref'));
+      }
+      if (!tabbed) bad.push(`${here}：按 Tab 停不到檔名`);
+      else {
+        await page.keyboard.press('Enter');
+        if (!(await onOutputs()) || !(await shows('首頁,1.9'))) bad.push(`${here}：按 Enter 沒打開那個檔`);
+        const focused = await page.evaluate(() => document.activeElement.id);
+        if (focused !== 'panel-title') bad.push(`${here}：打開後焦點在「${focused}」，該在面板標題`);
+      }
+    }
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    // 沒有產出清單的：反引號照舊是程式碼，不是按鈕。
+    await fileRefRoutes(page, { outputs: false });
+    await page.goto(at('review'));
+    if (!(await waitReady(page)) || !(await openJob(page, 460)) || !(await appear(page, '#panel .pb .md code', SLOW_MS))) return [...bad, '沒有產出：460 的回覆沒畫出來'];
+    const made = await page.$$eval('#panel .pb :is(.fref, .md [role="button"])', (els) => els.length);
+    if (made) bad.push(`沒有產出：多出 ${made} 個點得動的檔名`);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    return bad;
+  });
   // 清資料夾那格問過 GitHub（寬 1000、500）：說還沒合併的給〔重試〕〔放棄〕、放棄按得到送出；問不到的給〔先不清〕、沒有〔放棄〕。
   // 兩張都不寫「程式已經合併」，原因全文看得到。
   await add(at('from-store'), '清資料夾前問過 GitHub', async (page) => {
@@ -7568,7 +7684,7 @@ async function runFixtures(chromium, part = null) {
     const loadFx = async (n) => JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${n}.json`), 'utf8'));
     const flows = [
       ...oldFlows({ url: srv.url, quick: quick.url, doc, loadFx, out }),
-      ...workCheck({ openPage, setClock, measure, snap, refetch, base: srv.url, out }).map((t) => ({ kind: 'work', ...t })),
+      ...workCheck({ openPage, setClock, measure, snap, refetch, fileRefRoutes, base: srv.url, out }).map((t) => ({ kind: 'work', ...t })),
       ...preventCheck({ openPage, measure, snap, base: srv.url, out }).map((t) => ({ kind: 'work', ...t })),
     ].map((f) => ({ ...f, run: async (b) => (f.got = await f.go(b)), result: () => f.got }));
     const scenes = [
