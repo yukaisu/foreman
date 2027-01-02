@@ -80,6 +80,8 @@ pub use apply::settled::{
     SettleTopic, SettledDone, SettledGo, SettledLine, SettledView, SettledWrite, judge_cover,
     topic_key,
 };
+/// 從舊看板抄定案進來。
+pub use apply::settled_pull::{BoardRow, BoardTable, PullCount, PullDone};
 pub use apply::waits::{WHAT_MAX as WAIT_WHAT_MAX, WaitRow};
 
 use crate::cmd_job::shell_word;
