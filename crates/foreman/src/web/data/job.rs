@@ -109,8 +109,8 @@ pub fn one(
         Read::Unreadable(u) => unreadable(read, u, side, now),
     };
     let grant = |what: &str| side.grants.iter().find(|g| g.what == what);
-    // merge 那格：勾的那一版已經不是 PR 現在那一版就給沒勾（AI 推了新的一版，再勾一次才算同意新那版）。
-    // 例外是解衝突換的新版：先前勾的還算數、解完會照它自己合，所以還是勾著；停在合併等你按時才變回沒勾。
+    // merge 那格：勾的那一版已經不是 PR 現在那一版就給沒勾。
+    // 例外是先前勾的還算數（解衝突、或 AI 改過之後審過會照它自己合，`store/grant.rs` 的 `conflict_agreed`），所以還是勾著；停在合併等你按時才變回沒勾。
     let merge = grant("merge").map(|g| {
         let (head, pr) = (g.head.as_deref(), side.pr.as_ref());
         g.given

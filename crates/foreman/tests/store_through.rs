@@ -1295,7 +1295,7 @@ fn changing_the_criteria_while_it_merges_by_itself_stops_it() {
     running(&w, id, "ci");
     let back = ("land".to_string(), "ci".to_string());
     let running_back = (back.0, back.1, AutoWhy::CriteriaChanged, AutoFrom::Running);
-    assert_eq!(auto_returns(&w, id), [running_back.clone()]);
+    assert_eq!(auto_returns(&w, id), std::slice::from_ref(&running_back));
     assert_eq!(told_to_stop(&w, id), [merging]);
     assert!(w.reader.approved_heads(id).unwrap().is_empty());
     assert_eq!(given(&w, id, "through"), Some(true));
@@ -1870,7 +1870,7 @@ fn three_reasons_return_by_themselves_without_counting_as_yours() {
     fail(&w, id);
     go(&w, id, "ci", &FINE);
     send(&w, id, GrantWhat::Merge, true, None).unwrap();
-    let backs_before = now(&w, id).row.job.backs.clone();
+    let backs_before = now(&w, id).row.job.backs;
     assert!(!backs_before.is_empty());
     w.you_said(id, "標題改短一點");
     pass(&w, id, &FINE);
@@ -1895,10 +1895,7 @@ fn three_reasons_return_by_themselves_without_counting_as_yours() {
         .reader
         .merge_facts(&r.row, r.table.as_ref().unwrap(), &walked))
     .unwrap();
-    let returned = [
-        (ReturnedBy::Step("ci".into()), 1),
-        (ReturnedBy::Program, 1),
-    ];
+    let returned = [(ReturnedBy::Step("ci".into()), 1), (ReturnedBy::Program, 1)];
     assert_eq!(facts.returned, returned);
 
     // 同一句還沒讀到（這裡沒有真的派工）：回到合併就停，原因多「已經退回過一次」。

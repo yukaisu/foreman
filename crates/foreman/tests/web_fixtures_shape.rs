@@ -929,7 +929,11 @@ const NESTED: &[(&str, T)] = &[
             ("at", Time),
             (
                 "stopped",
-                Opt(&Obj(&[("why", Code("through.why")), ("raw", Opt(&Str))])),
+                Opt(&Obj(&[
+                    ("why", Code("through.why")),
+                    ("raw", Opt(&Str)),
+                    ("blocked", Opt(&Str)),
+                ])),
             ),
         ]),
     ),

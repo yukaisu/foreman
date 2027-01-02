@@ -679,6 +679,7 @@ test('合併前「退回重做」那列：誰退的各幾次，分得出你退�
   assert.equal(returnedText([]), '沒有');
   assert.equal(returnedText([{ by: '跑檢查', n: 1 }, { by: 'you', n: 2 }, { by: 'retry', n: 1 }]), '4 次：跑檢查退回 1 次、你退回 2 次、你叫它重做 1 次');
   assert.equal(returnedText([{ by: '開 PR', n: 2 }]), '2 次：開 PR 退回 2 次', '英文後面空一格');
+  assert.equal(returnedText([{ by: 'program', n: 1 }, { by: 'you', n: 1 }]), '2 次：程式自己退回 1 次、你退回 1 次', '程式自己退回的不寫成你退回');
 });
 
 test('完成條件只有全達到、條件沒改過、判完程式沒再改才收成一行', () => {
@@ -990,6 +991,12 @@ test('throughStopText：停在合併的原因每種一句，有原話的接在�
   assert.equal(say('others'), 'PR 裡有別人推的提交，沒有審過');
   assert.equal(say('only_you'), '改到你指定要自己按合併的檔');
   assert.equal(say('words_waiting'), '你在〔對話〕說的話還沒有 AI 照做，看過再決定要不要合');
+  // 本來會自己退回、卻停下的：原因後面多一句；不認得的不寫。
+  const blocked = (why, b) => throughStopText({ why, raw: null, blocked: b });
+  assert.equal(blocked('not_reviewed', 'same_round'), '最後一次改完之後，還沒有另一個 AI 審過。同一版已經自動退回過一次，這次停下等你');
+  assert.equal(blocked('criteria_changed', 'too_many'), '審過之後你改了完成條件。已經自動退回 3 次，這次停下等你');
+  assert.equal(blocked('criteria_changed', 'constructor'), '審過之後你改了完成條件');
+  assert.equal(blocked('not_reviewed', null), say('not_reviewed'));
   for (const why of ['other', '以後多的', 'constructor', undefined]) assert.equal(say(why), '停在合併，等你按', String(why));
   // 每種各寫各的，不會兩種原因同一句。
   assert.equal(new Set(Object.keys(THROUGH_STOP).map((k) => say(k))).size, Object.keys(THROUGH_STOP).length);
@@ -1006,6 +1013,8 @@ test('throughLine：摘要那行寫開著、停下的原因、移出本週要怎
   const words = [{ at: NOW, text: '先別合' }];
   const held = (why, kind) => ({ ...job({ at: NOW, stopped: { why, raw: null } }), you: { kind }, words });
   assert.equal(throughLine(held('words_waiting', 'merge'), TZ), '停下來了：上面那幾句還沒有 AI 照做');
+  const again = { ...held('words_waiting', 'merge'), through: { at: NOW, stopped: { why: 'words_waiting', raw: null, blocked: 'same_round' } } };
+  assert.equal(throughLine(again, TZ), '停下來了：上面那幾句還沒有 AI 照做。同一版已經自動退回過一次，這次停下等你');
   assert.equal(throughLine(held('criteria_changed', 'merge'), TZ), '停下來了：審過之後你改了完成條件');
   // 引用的按鈕名要跟卡上的一樣。
   assert.equal(throughLine(held('not_latest', 'merge'), TZ), '停下來了：PR 上的不是最新那一版，按〔這幾句不用了，合併〕會合進這個舊版。要最新的就按〔退回去修〕，做到好會跟著停');

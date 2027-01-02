@@ -1563,7 +1563,7 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     let id = w.ids["through_merge"];
     let now = || job(&home(&w), id)["through"].clone();
     let stop = |what: &str, why: &str, raw: Value| {
-        let want = json!({"at": ago(300), "stopped": {"why": why, "raw": raw}});
+        let want = json!({"at": ago(300), "stopped": {"why": why, "raw": raw, "blocked": null}});
         assert_eq!(now(), want, "{what}");
     };
     let fact = |sql: &str| {

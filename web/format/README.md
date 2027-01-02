@@ -150,7 +150,7 @@
 | `card` | 看板上那張卡：`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, priority, due, behind}`，`wait` 是 `{kind, what, until, job, set_by, picked, since, met_at, held_by}`、`job` 與 `came_from` 是 `{id, code, title}`，見下面「`card`」；步驟表或狀態讀不回來的工作是 null | 物件 | 可 | 會（`priority` 例外，不讓它加一） | `type`、`column`、`guessed` 有；說明的字與 `incomplete` 有，AI 還沒交過的是 null 與 false；`wait`、`came_from`、`due`、`behind` 有 |
 | `pr` | PR：`{number, state, url, others: [{sha, title, seen}], local_only}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`others` 是 PR 裡不是控制程式推的提交（舊的在前），沒有就空陣列；`title` 是外面來的文字，只能當純文字顯示；`seen` 是真代表已經收進來、另一個 AI 審過，其他一律當沒審過（資料檔裡沒記的，後端送假）；畫面在按得到〔合併〕或〔檢查過了就自己合〕的卡上分兩格：沒審過的寫「沒審過」（黃字，附按下去會怎樣），審過的寫「別人推的」（一般字），各數各的，`local_only` 是真代表 GitHub 上沒有這一版完整的檢查結果（沒開機器跑、或專案沒有自動檢查）、靠跑 foreman 那台電腦的結果判過，畫面在按得到〔合併〕的卡上寫明，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
 | `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值（沒勾過 `children_plan` 給 false），其他是 null；`merge` 勾的那一版已經不是 PR 現在那一版（AI 推了新的）時給 false | 物件 | 否 | 會 | 有（沒勾過的那格是 null） |
-| `through` | 〔做到好〕：開著是 `{at, stopped}`，`stopped` 是 `{why, raw}` 或 null，見下面「`through`」；沒開、工作結束了、PR 已經合掉是 null | 物件 | 可 | 會 | 有 |
+| `through` | 〔做到好〕：開著是 `{at, stopped}`，`stopped` 是 `{why, raw, blocked}` 或 null，見下面「`through`」；沒開、工作結束了、PR 已經合掉是 null | 物件 | 可 | 會 | 有 |
 | `look` | 計畫標了要你本人看：`{who, why, review_why, late, off, by}`，見下面「`look`」；沒標、步驟表讀不出來是 null。標了的，計畫審過一定停在核准計畫，〔計畫審過就直接做〕〔做到好〕與指揮線的〔子線計畫審過就直接做〕都過不了 | 物件 | 可 | 會 | 有 |
 | `lead_plan` | 上面的指揮線勾著〔子線計畫審過就直接做〕，而且管得到這件的計畫（審計畫的 AI 每一格都被問過要不要先給你看）：真代表審過就由程式替你核准，除非標了要你本人看、完成條件跟核准過的不同，審過之後又換過步驟表、有人用指令改過完成條件草稿，或那份計畫開始寫之後才換過目標、說明。編輯器裡的 AI 在勾上之後才收進來的是假，使用者再勾一次才是真。畫面拿來寫會不會停，指揮線的名字用 `parent.title` | 真假 | 否 | 看上面那件 | 有 |
 | `label_pass` | 停在方向確認、標了「不用管」（`skip`）或「抓重點」（`gist`），按〔方向對…〕（B57）會同時勾上〔計畫審過就直接做〕的：給標籤的代號，其他是 null。只在下面都成立時有值：審計畫的 AI 每一格都會被問要不要先給你看、你沒取消過這件的〔計畫審過就直接做〕、沒標要你本人看、步驟表有核准計畫那一關，而且不這樣勾的話計畫審過會停下（開著〔做到好〕、已經勾著、指揮線管得到的本來就不停，是 null）。畫面照它在「風險」下面多一列「計畫」寫明按下去等於勾上，按 B57 時 `input` 多帶 `{plan_pass: true}` | 代號 | 可 | 看上面那件 | 有 |
@@ -286,9 +286,11 @@
 
 ### `through`
 
-〔做到好〕（B83）開著時是 `{at, stopped}`：`at` 是你按下去的時間；`stopped` 平常是 null，停在合併那關、或停在合併那格只差你按〔合併〕時是 `{why, raw}`，畫面照它寫為什麼沒自己合。停在別的地方等你時（方向、AI 問問題、出錯）`stopped` 是 null，處理完那張卡就接著走。出錯停在合併那格時按〔送回去修〕，重跑之後會不會自己合進去現在算不準，所以只要這欄不是 null，畫面就提醒可能會。
+〔做到好〕（B83）開著時是 `{at, stopped}`：`at` 是你按下去的時間；`stopped` 平常是 null，停在合併那關、或停在合併那格只差你按〔合併〕時是 `{why, raw, blocked}`，畫面照它寫為什麼沒自己合。停在別的地方等你時（方向、AI 問問題、出錯）`stopped` 是 null，處理完那張卡就接著走。出錯停在合併那格時按〔送回去修〕，重跑之後會不會自己合進去現在算不準，所以只要這欄不是 null，畫面就提醒可能會。
 
 `why` 是第一個中的原因：`still_talking` 你說過的事還沒談定（按〔合併〕也不收），`not_latest` PR 上的不是控制程式最後做出來的那一版，`not_reviewed` 最後一次改完還沒審過，`criteria_changed` 審過之後你改了完成條件，`old_table` 舊的步驟表、判斷不了，`guarded` 改到自動檢查的設定或檢查腳本（步驟表有「推上去前看一眼」那關的，`.github/` 在那裡看過了，只剩檢查腳本會停在合併），`look_first` 審的 AI 說要先給你看，`ui_not_seen` 改到畫面、開工前說不用畫示意圖，所以你還沒看過，`others` PR 裡有不是控制程式推的、還沒審過的提交，`only_you` 改到專案指定要你本人按〔合併〕的檔（檔名在面板的 `facts.only_you`），`just_settled` 剛談定、程式可能還沒照著改，`words_waiting` 你在〔對話〕說的話還沒有 AI 讀到，`unsorted` AI 讀過、卻沒有人看過談定了沒（這兩種排最後；那幾句畫面列在這格上面，這裡不再重複），`other` 查不出是哪一種。`raw` 只有 `guarded`（哪個檔）、`look_first`（審的 AI 那句）、`still_talking` 與 `just_settled`（白話一句，一行一件）有，沒寫到的與其他種是 null。
+
+`not_reviewed`、`criteria_changed`、`words_waiting` 這三種，停在合併關卡時程式會自己退回寫程式那格、不停下（〔做到好〕還開著）；`blocked` 是這三種卻沒有退、停在這裡等你的原因：`same_round` 同一版（補的話那種：同一句話）為同一個原因已經自動退回過一次，`too_many` 這件已經自動退回 3 次。其他種、沒被擋下的是 null。畫面照它在原因後面多寫一句，不認得的不寫。
 
 ### `look`
 

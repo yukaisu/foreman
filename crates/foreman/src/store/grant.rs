@@ -838,7 +838,8 @@ fn reviewed_agreed(
     if agreed == head {
         return Ok(None);
     }
-    let sql = "SELECT p.others, h.at FROM prs p JOIN history h ON h.job_id = p.job_id AND h.seq = p.agreed_seq          WHERE p.job_id = ?1";
+    let sql = "SELECT p.others, h.at FROM prs p JOIN history h ON h.job_id = p.job_id AND h.seq = p.agreed_seq \
+         WHERE p.job_id = ?1";
     let row: Option<(String, Millis)> = tx
         .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
@@ -1223,9 +1224,6 @@ fn through_may_merge(
     Ok(mergeable(tx, job)?.is_some() && through_stop(tx, job, table, state)?.is_none())
 }
 
-/// `through_stop` 的 `auto` 版：是真時，程式會自己退回的三種（沒再審、改了完成條件、補的話沒讀到）跳過不回，
-/// 其他照原順序；`return_by_through` 問它「除了那三種還有沒有別的原因要停」。
-
 /// 可合的 PR：不是控制程式推的提交（`prs.others` 原文）、是不是最新那一版（`prs.latest`）；沒有 PR、不是可合是 `None`。
 fn mergeable(conn: &Connection, job: JobId) -> Result<Option<(String, bool)>, StoreError> {
     let sql = "SELECT others, latest FROM prs WHERE job_id = ?1 AND state = 'mergeable'";
@@ -1333,8 +1331,9 @@ pub fn through_stop(
     stop_as(conn, job, table, state, false)
 }
 
-/// `through_stop` 的本體，`auto` 見 `through_may_merge` 下面那段。程式會自己退回的三種在 `auto` 是假時帶 `auto_blocked`：
-/// 開著〔做到好〕才算（沒開的不會自己退回，不帶）。
+/// `through_stop` 的本體。`auto` 是真時，程式會自己退回的三種（沒再審、改了完成條件、補的話沒讀到）跳過不回，
+/// 其他照原順序：`return_by_through` 問它「除了那三種還有沒有別的原因要停」。
+/// 那三種在 `auto` 是假時帶 `auto_blocked`：開著〔做到好〕才算（沒開的不會自己退回，不帶）。
 fn stop_as(
     conn: &Connection,
     job: JobId,

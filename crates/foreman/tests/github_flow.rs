@@ -2298,7 +2298,8 @@ fn agreeing_ahead_does_not_cover_a_conflict_the_ai_resolved() {
     assert_eq!(r.calls("merged "), 1);
 }
 
-/// 開著〔做到好〕，等檢查時碰到衝突、AI 解完：重新審過才自己合；行數變少、審程式那格被跳過的，停在合併等你按。
+/// 開著〔做到好〕，等檢查時碰到衝突、AI 解完：重新審過才自己合。行數變少、審程式那格被跳過的，停在合併時程式自己退回寫程式那格
+/// （最後一次改完沒審過），AI 再改過、真的審過才合，不會沒審就合。
 #[test]
 fn going_all_the_way_merges_a_resolved_conflict_only_after_a_new_review() {
     for again in [true, false] {
@@ -2311,15 +2312,21 @@ fn going_all_the_way_merges_a_resolved_conflict_only_after_a_new_review() {
         r.publish_snap(table.clone());
         let job = r.open_with(table);
         r.through(job, true);
-        r.until_gate(job, if again { "after" } else { "approve-merge" });
+        r.until_gate(job, "after");
         assert_eq!(r.reasons(job, "wait-ci").len(), 1, "碰到一次衝突");
         let review = (0..20).find(|i| r.step_name(job, *i) == "review").unwrap();
         let sql = format!("SELECT run FROM runs WHERE job_id = {job} AND step = {review}");
         assert_eq!(
             flow_common::query(&r.db, &sql).len(),
-            1 + usize::from(again)
+            2,
+            "{again}：合之前最後那一版審過"
         );
-        assert_eq!(r.calls("merged "), usize::from(again));
+        let sql =
+            format!("SELECT note FROM history WHERE job_id = {job} AND kind = 'auto_returned'");
+        let auto = flow_common::query(&r.db, &sql);
+        assert_eq!(auto.len(), usize::from(!again), "{again}：{auto:?}");
+        assert!(auto.iter().all(|n| n.contains("not_reviewed")), "{auto:?}");
+        assert_eq!(r.calls("merged "), 1);
     }
 }
 

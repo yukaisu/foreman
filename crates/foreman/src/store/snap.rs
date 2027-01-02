@@ -161,7 +161,7 @@ pub struct PrRow {
     pub head: String,
     /// 你按〔合併〕時看到的那一版（`prs.approved_head`；按過就不清）。
     pub approved_head: Option<String>,
-    /// 碰過衝突、先前的同意還算數（`store/grant.rs` 的 `agreed`）時，你同意的是哪一版；其他是 `None`。只給〔檢查過了就自己合〕那格用。
+    /// 碰過衝突、或同意之後 AI 又推了新版，先前的同意還算數（`store/grant.rs` 的 `agreed`）時，你同意的是哪一版；其他是 `None`。只給〔檢查過了就自己合〕那格用。
     pub agreed: Option<String>,
     /// 不是控制程式推的提交，JSON 原文（`prs.others`，`[{sha, title, seen, files, cut}]`，後三個沒有就不寫）。
     pub others: String,
@@ -991,10 +991,13 @@ impl<'a> Snap<'a> {
             s.behind = r.get(1)?;
             Ok(())
         })?;
-        // 碰過衝突的很少，才逐件問同意還算不算數。
+        // 碰過衝突、或同意之後 AI 又推了新版還沒合的很少，才逐件問同意還算不算數。
         let hit = std::cell::RefCell::new(Vec::new());
         self.each(
-            &format!("SELECT job_id FROM prs WHERE agreed_hit = 1 AND job_id {THESE}"),
+            &format!(
+                "SELECT job_id FROM prs WHERE (agreed_hit = 1 OR (agreed_head IS NOT NULL \
+                 AND agreed_head <> head AND state <> 'merged')) AND job_id {THESE}"
+            ),
             ids,
             |r| {
                 hit.borrow_mut().push(r.get(0)?);

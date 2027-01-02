@@ -1,5 +1,5 @@
 //! 使用者同意過合併（按過〔合併〕、或勾著〔檢查過了就自己合〕）之後，只因為跟主分支衝突而換了一版：檢查過、審過就照先前的同意過關
-//! （`store/grant.rs` 的 `conflict_agreed`）。該停的一種一列：〔做到好〕的十種（還在談、剛談定在 `store_still_talking.rs`）、認不出多了什麼、比的不是這兩版、
+//! （`store/grant.rs` 的 `conflict_agreed`）；不是解衝突、AI 又改過的，審的人答剛好「不用」也照過（`reviewed_agreed`）。該停的一種一列：〔做到好〕的十種（還在談、剛談定在 `store_still_talking.rs`）、認不出多了什麼、比的不是這兩版、
 //! 同意之後你又按過或說過什麼、升級前就開的。過關之後、還沒合掉時：改完成條件、取消勾當場停下；暫停再開始、說過話不再算；
 //! 〔放行重跑〕接著合。首頁〔檢查過了就自己合〕那格什麼時候勾著也在這裡。
 //!
@@ -528,23 +528,38 @@ fn the_new_review_prompt_does_not_loosen_a_resolved_conflict() {
     running(&w, id, "land", "都好");
 }
 
-/// 認不出多了什麼、或比的不是「同意的那一版」與「PR 現在那一版」：停。升級前就開的（沒記過同意）也停。
+/// 認不出多了什麼、或比的不是「同意的那一版」與「PR 現在那一版」：不算解衝突，改看 AI 改過、另一個 AI 審過（`reviewed_agreed`）：
+/// 審的人答剛好「不用」照先前的同意過、記成 `agreed_reviewed`；答別的停。升級前就開的（沒記過同意）也停。
 #[test]
-fn an_unrecognised_or_mismatched_version_stops() {
+fn an_unrecognised_or_mismatched_version_goes_by_the_review() {
     let mut w = World::empty("agreed_versions");
     for (name, found) in [
         ("認不出來", None),
         ("比的是別的同意", resolved("a0", "b2")),
         ("比的不是 PR 現在那一版", resolved("a1", "b1")),
     ] {
-        let id = pressed(&mut w, name, TABLE);
-        let how = How {
-            resolved: found,
-            ..fine()
-        };
-        go(&w, id, "land", &how);
-        stopped(&w, id, name);
-        assert_eq!(stop(&w, id), None, "{name}");
+        for look in ["不用", "要：改到登入"] {
+            let key = format!("{name}，答{look}");
+            let id = pressed(&mut w, &key, TABLE);
+            let how = How {
+                resolved: found.clone(),
+                look,
+                ..fine()
+            };
+            go(&w, id, "land", &how);
+            let reviewed = w.reader.history(id).unwrap().into_iter().any(
+                |h| matches!(&h.note, Note::AgreedReviewed { step: 8, from, .. } if from == "a1"),
+            );
+            if look == "不用" {
+                running(&w, id, "land", &key);
+                assert!(reviewed, "{key}：記成 AI 改過、另一個 AI 審過");
+            } else {
+                stopped(&w, id, &key);
+                assert!(!reviewed, "{key}");
+                let want = ThroughStop::LookFirst(look.to_string());
+                assert_eq!(stop(&w, id), Some(want), "{key}");
+            }
+        }
     }
     let id = pressed(&mut w, "升級前", TABLE);
     w.exec(
@@ -553,6 +568,106 @@ fn an_unrecognised_or_mismatched_version_stops() {
     );
     go(&w, id, "land", &fine());
     stopped(&w, id, "升級前");
+}
+
+/// 開一件走到停在合併那關，按〔合併〕，合併那格檢查紅了、等檢查又紅，退回實作讓 AI 修。`tick` 是真時改成按〔退回去修〕、等檢查時只勾〔檢查過了就自己合〕。
+fn red_after(w: &mut World, key: &str, prompt: &str, tick: bool) -> JobId {
+    let key: &'static str = Box::leak(key.to_string().into_boxed_str());
+    let id = w.open_with(key, "修紅燈", TABLE, true, |job| {
+        job.snapshot = snapshot_of(TABLE, prompt);
+    });
+    go(w, id, "land", &first());
+    w.approve(id);
+    let fail = |w: &World| {
+        let reason = "紅了".to_string();
+        let run = w.run(id);
+        w.event(id, Event::Failed { run, reason }, Actor::Program);
+    };
+    go(w, id, "land", &first());
+    stopped(w, id, key);
+    if tick {
+        // 先退回去修（PR 已經開了），等檢查時才勾。
+        let event = Event::Reject {
+            run: w.run(id),
+            note: "再看一下".to_string(),
+        };
+        w.event(id, event, you(w, id));
+        go(w, id, "ci", &first());
+        grant(w, id, GrantWhat::Merge, true);
+    } else {
+        press_merge(w, id);
+        running(w, id, "land", key);
+        fail(w);
+        running(w, id, "ci", key);
+    }
+    fail(w);
+    running(w, id, "code", key);
+    id
+}
+
+/// 按過〔合併〕（或只勾〔檢查過了就自己合〕，使用者 01-01 選兩種都算）之後檢查紅了、AI 修過（不是解衝突）：
+/// 審的人答剛好「不用」照先前的同意合，記成 `agreed_reviewed`、寫同意的是哪一版；
+/// 答「不用：動到…」、改到要本人按的檔、有別人推的提交、之後你又說過一句：照停。拿掉 `reviewed_agreed` 頭兩列會紅。
+#[test]
+fn an_ai_fix_after_you_agreed_passes_on_the_review() {
+    let mut w = World::empty("agreed_reviewed");
+    let prompt = "做一件事。合併前寫有沒有把檢查或權限放鬆";
+    let fixed = How {
+        head: "b2",
+        ..first()
+    };
+    let reviewed = |w: &World, id: JobId| {
+        (w.reader.history(id).unwrap().into_iter())
+            .filter(
+                |h| matches!(&h.note, Note::AgreedReviewed { step: 8, from, .. } if from == "a1"),
+            )
+            .count()
+    };
+    for (key, tick) in [("按過", false), ("只勾", true)] {
+        let id = red_after(&mut w, key, prompt, tick);
+        go(&w, id, "land", &fixed);
+        running(&w, id, "land", key);
+        assert_eq!(reviewed(&w, id), 1, "{key}");
+        assert!(
+            heads(&w, id).contains(&"b2".to_string()),
+            "{key}：合併那格認這一版"
+        );
+    }
+    let other = OtherCommit {
+        sha: "c".repeat(40),
+        title: "別人推的".to_string(),
+        seen: true,
+        files: Vec::new(),
+        cut: false,
+    };
+    let others = How {
+        others: vec![other],
+        ..fixed.clone()
+    };
+    let touched = How {
+        look: "不用：動到合併判斷，沒有放鬆",
+        ..fixed.clone()
+    };
+    let yours = How {
+        yours: true,
+        ..fixed.clone()
+    };
+    for (key, how) in [
+        ("答動到", touched),
+        ("改到要本人按的檔", yours),
+        ("別人推的", others),
+        ("說過一句", fixed),
+    ] {
+        let id = red_after(&mut w, key, prompt, false);
+        if key == "說過一句" {
+            w.you_said(id, "謝謝");
+            w.all_heard(id);
+            w.all_sorted(id);
+        }
+        go(&w, id, "land", &how);
+        stopped(&w, id, key);
+        assert_eq!(reviewed(&w, id), 0, "{key}");
+    }
 }
 
 /// 同意之後你又按過任何一樣、說過任何一句，舊的同意就不算。十種停下都沒中，只靠這一條擋。
@@ -612,6 +727,7 @@ fn anything_you_press_or_say_after_agreeing_takes_it_back() {
     let id = pressed(&mut w, "退回去修", TABLE);
     let unseen = How {
         resolved: None,
+        look: "要：改到登入",
         ..fine()
     };
     go(&w, id, "land", &unseen);
@@ -842,7 +958,7 @@ fn after_passing_only_a_retry_keeps_the_agreement() {
     has(&w, id, "說過話再放行重跑", false);
 }
 
-/// 首頁〔檢查過了就自己合〕那格：解完衝突還勾著，走到合併停下等你才變回沒勾；沒碰過衝突的新版照舊沒勾。
+/// 首頁〔檢查過了就自己合〕那格：解完衝突、AI 改過的新版都還勾著，走到合併停下等你才變回沒勾。
 #[test]
 fn the_tick_stays_on_while_the_agreement_still_counts() {
     let mut w = World::empty("agreed_tick");
@@ -857,6 +973,7 @@ fn the_tick_stays_on_while_the_agreement_still_counts() {
     };
     let unseen = How {
         resolved: None,
+        look: "要：改到登入",
         ..fine()
     };
     let id = ticked(&mut w, "解完");
@@ -885,7 +1002,7 @@ fn the_tick_stays_on_while_the_agreement_still_counts() {
     push(&w, id);
     assert_eq!(tick(&w, id), true, "解到一半才勾");
 
-    // 沒碰過衝突、AI 重做的新版：勾的不是這一版。
+    // 沒碰過衝突、AI 重做的新版：先前勾的還算數、審過會照它合（`reviewed_agreed`），也還勾著；再說一句就不算。
     let id = w.open("沒衝突", "沒衝突", TABLE, true);
     go(&w, id, "land", &first());
     w.approve(id);
@@ -901,7 +1018,9 @@ fn the_tick_stays_on_while_the_agreement_still_counts() {
     grant(&w, id, GrantWhat::Merge, true);
     fail(&w);
     push(&w, id);
-    assert_eq!(tick(&w, id), false, "沒碰過衝突");
+    assert_eq!(tick(&w, id), true, "沒碰過衝突");
+    w.you_said(id, "先不要合");
+    assert_eq!(tick(&w, id), false, "沒碰過衝突、說過一句");
 }
 
 /// 標上、拿掉「計畫要使用者本人看」只管計畫那一關，不是收回同意：解衝突途中、合併正在跑時都一樣。

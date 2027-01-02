@@ -524,6 +524,16 @@ fn said_while_handing_in(name: &str, refused: bool) -> (Rig, JobId, Option<(Stri
 fn said_while(
     name: &str,
     refused: bool,
+    hand_in: impl FnMut(&Order) -> Answer + 'static,
+) -> (Rig, JobId, Option<(String, Why)>) {
+    said_while_as(name, refused, true, hand_in)
+}
+
+/// 同上，`through` 是假時不按〔做到好〕、只按〔開始〕。
+fn said_while_as(
+    name: &str,
+    refused: bool,
+    through: bool,
     mut hand_in: impl FnMut(&Order) -> Answer + 'static,
 ) -> (Rig, JobId, Option<(String, Why)>) {
     let db = Rc::new(RefCell::new(PathBuf::new()));
@@ -545,7 +555,9 @@ fn said_while(
     db.replace(r.db.clone());
     let job = r.open();
     r.until_gate(job, "start-ok");
-    r.press(job, "B83", json!({"on": true}));
+    if through {
+        r.press(job, "B83", json!({"on": true}));
+    }
     r.press(job, "B57", Value::Null);
     let stop = r.stop(job);
     (r, job, stop)
@@ -557,16 +569,31 @@ fn unheard(r: &Rig) -> Vec<String> {
     query(&r.db, sql)
 }
 
-/// 審查的 AI 看得到你的話、但不算收到：審過就停在合併、不自己合、寫得出原因；按〔退回去修〕，寫程式的 AI 拿得到那句。
+/// 審查的 AI 看得到你的話、但不算收到。開著〔做到好〕：停在合併時程式自己退回寫程式那格（不關〔做到好〕），
+/// 寫程式的 AI 拿得到那句，重審過才自己合一次。沒開〔做到好〕：停在合併、列得出那句；按〔退回去修〕，寫程式的 AI 拿得到那句。
 #[test]
 fn your_words_said_before_the_review_stop_the_merge_and_go_back_to_the_coder() {
-    let (mut r, job, stop) = said_while_handing_in("words-stop", false);
-    assert_eq!(stop, Some(("approve-merge".to_string(), Why::Gate)));
+    let (r, job, stop) = said_while_handing_in("words-stop", false);
+    assert_eq!(stop, None, "要自己合、自己結束");
     assert!(r.asked("code-review", 1).contains(WORDS), "只列給它看");
+    assert!(
+        r.asked("implement", 2).contains(WORDS),
+        "程式自己退回，寫程式的拿得到"
+    );
+    assert!(unheard(&r).is_empty());
+    let sql = format!("SELECT note FROM history WHERE job_id = {job} AND kind = 'auto_returned'");
+    let auto = query(&r.db, &sql);
+    assert_eq!(auto.len(), 1, "{auto:?}");
+    assert!(auto[0].contains("words_waiting"), "{auto:?}");
+    assert_eq!((r.times("code-review"), r.merged()), (2, 1));
+
+    let change = ai(|d, n| write(d, "a.txt", &format!("{n}\n")));
+    let (mut r, job, stop) = said_while_as("words-stop-plain", false, false, change);
+    assert_eq!(stop, Some(("approve-merge".to_string(), Why::Gate)));
     assert_eq!(unheard(&r), [WORDS], "審查的 AI 讀走了");
     assert_eq!(r.merged(), 0);
-    let why = r.on_web(job)["through"]["stopped"]["why"].clone();
-    assert_eq!(why, "words_waiting");
+    let words = r.on_web(job)["words"].clone();
+    assert_eq!(words.as_array().map(Vec::len), Some(1), "{words}");
     r.press(job, "B26", json!({"reason": "照我說的改"}));
     r.until_gate(job, "approve-merge");
     assert!(r.asked("implement", 2).contains(WORDS));
@@ -2052,27 +2079,28 @@ fn ui_shots_answer_to_the_photographer_reaches_the_coder_and_the_reviewer() {
     }
 }
 
-/// 拍圖的 AI 不收你的話（它不改程式，讀走了沒人照做）：寫程式的交件那刻說的，先存著，停在合併、不自己合。
+/// 拍圖的 AI 不收你的話（它不改程式，讀走了沒人照做）：寫程式的交件那刻說的，先存著；停在合併時開著〔做到好〕，
+/// 程式自己退回寫程式那格照做，重審過才合。
 #[test]
 fn ui_shots_step_does_not_take_your_words() {
     // 畫過示意圖，停下的原因才會是「還有話沒人照做」。
-    let (mut r, job, stop) = said_while("ui-words", false, drawing(None));
-    assert_eq!(stop, Some(("approve-merge".to_string(), Why::Gate)));
-    assert_eq!(r.times("shots"), 1);
+    let (r, job, stop) = said_while("ui-words", false, drawing(None));
+    assert_eq!(stop, None, "自動退回、重審過自己合");
     assert!(!r.asked("shots", 1).contains(WORDS));
-    assert_eq!(unheard(&r), [WORDS]);
-    assert_eq!(r.merged(), 0);
-    let why = r.on_web(job)["through"]["stopped"]["why"].clone();
-    assert_eq!(why, "words_waiting");
+    assert!(unheard(&r).is_empty());
+    assert_eq!(r.merged(), 1);
+    let sql = format!("SELECT note FROM history WHERE job_id = {job} AND kind = 'auto_returned'");
+    let auto = query(&r.db, &sql);
+    assert!(
+        auto.len() == 1 && auto[0].contains("words_waiting"),
+        "{auto:?}"
+    );
     // 還沒有人照做時列在「還沒有人照做的話」，寫程式的讀到之後改列在「中途說過的話」：每一份題目只印一次，不漏也不重複。
     let printed = |r: &Rig, step: &str, entry| {
         let text = without_sorting(&r.asked(step, entry));
         text.matches(WORDS).count()
     };
     assert_eq!(printed(&r, "code-review", 1), 1);
-    r.press(job, "B26", json!({"reason": "照我說的改"}));
-    r.until_gate(job, "approve-merge");
-    assert!(unheard(&r).is_empty());
     for (step, times) in [("implement", 1), ("shots", 0), ("code-review", 1)] {
         assert_eq!(printed(&r, step, 2), times, "{step}");
     }
