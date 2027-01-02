@@ -375,6 +375,14 @@ const PINNED: &[(&str, &str)] = &[
         "082_digest_gather",
         "e8d72fd48af143f968c5244e201ff523b1810299cf45554f09be491fed945eb3",
     ),
+    (
+        "083_own_merge",
+        "33f43d9e2f2d8f63b6b549f854078e590931b0e32d23443ab35dba959ef6481a",
+    ),
+    (
+        "084_own_off_backfill",
+        "bf21cde5605abcc0cb38e35a2e99f6ac63b9f4571c11041975a31058c42ed5c4",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -524,6 +532,8 @@ const PLACES: &[(usize, &[Place])] = &[
     (80, BUILT_V18),
     (81, BUILT_V18),
     (82, BUILT_V18),
+    (83, BUILT_V18),
+    (84, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -995,7 +1005,7 @@ fn filled_rows_close_like_any_other() {
 
 /// 第 31 版的 `prs` 多 `latest`、第 32 版多 `local_only`：前一版的樣本升上來，原本的欄位一欄不差，新的都是 0
 /// （沒確認過是最新的，不會自己合；不說是靠這台電腦判的）。第 37 版多的六欄都是沒有：升級前同意過的，解完衝突照舊停下等你按。
-/// 第 43 版多的一欄是空的。
+/// 第 43 版多的一欄是空的；第 83 版多的 `own_head` 也是空的（升級前沒有總開關過關的）。
 #[test]
 fn prs_keep_their_columns_and_are_not_latest_yet() {
     let rows = |conn: &Connection| -> Vec<String> {
@@ -1013,7 +1023,7 @@ fn prs_keep_their_columns_and_are_not_latest_yet() {
         .map(|r| r.unwrap().join("|"))
         .collect()
     };
-    let none = "|Null|Null|Null|Null|Null|Integer(0)|Null";
+    let none = "|Null|Null|Null|Null|Null|Integer(0)|Null|Null";
     for (from, added) in [
         (30, format!("|Integer(0)|Integer(0){none}")),
         (31, format!("|Integer(0){none}")),
@@ -1525,7 +1535,7 @@ const FILL_UNWRITTEN: &str = "
 UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令', issue = 412,
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
 INSERT INTO projects VALUES ('p', '/work/p', 'https://github.com/o/p', 'main', 'scripts/check.sh', 1,
-  '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2, '[\"web/\"]', 1, '/work/p-lessons.md', 'conventional', '[\"bin/\"]', '[\"hooks/\"]', 1);
+  '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2, '[\"web/\"]', 1, '/work/p-lessons.md', 'conventional', '[\"bin/\"]', '[\"hooks/\"]', 1, 1);
 INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
 INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO priority VALUES (3, 2);
@@ -1533,7 +1543,7 @@ INSERT INTO seen VALUES (3, 2);
 INSERT INTO prs VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4,
   '[{\"sha\":\"fed987\",\"title\":\"補抽查用的商品照清單\"}]', 1, 1, 'abc123', 7, 0,
   '{\"from\":\"abc123\",\"at\":\"abc123\",\"main\":\"b0b0b0\",\"places\":[{\"path\":\"src/a.rs\",\"n\":2,\"lines\":14}]}', 'abc123', 1,
-  '{\"files\":[\"hooks/gate.py\"],\"total\":1,\"pressed\":\"abc123\"}');
+  '{\"files\":[\"hooks/gate.py\"],\"total\":1,\"pressed\":\"abc123\"}', 'abc123');
 INSERT INTO accounts VALUES ('a@example.com', 2, 9, 'rejected', 2);
 INSERT INTO account_usage VALUES ('a@example.com', 'five_hour', 23, 9);
 INSERT INTO alerts (kind, subject, raw, since, cleared_at) VALUES ('account', 'a@example.com', 'rejected', 2, 9);
@@ -1596,6 +1606,7 @@ INSERT INTO checkups (job_id, run, ran, state, why, at, started_at, tries, fault
 INSERT INTO settled_wait VALUES (2, 1, '[]', '{}', 3, 2, 3, NULL),
   (2, 2, '[]', '{}', 5, 4, NULL, NULL);
 INSERT INTO stall_misses VALUES (6, 1, 5, 'cancelled', 1200000, 300000);
+INSERT INTO own_off VALUES (3, 4);
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
@@ -2671,4 +2682,51 @@ fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
         .collect();
     let code: Vec<&str> = Action::ALL.iter().map(|a| a.as_str()).collect();
     assert_eq!(listed, code);
+}
+
+/// 第 83 版把 foreman、claude-config 標成自己的工具（別的專案不標）；第 84 版替這兩個專案裡還沒結束、
+/// 以前收回過合併同意（merge 或 through 那格 given = 0）的工作補「不要自己合」，兩格都有取晚的；
+/// 做完的、同意還在的、別的專案的都不補。拿掉 084 的任一條件這支紅。
+#[test]
+fn own_tools_are_marked_and_old_take_backs_stay_off() {
+    let db = temp_dir("mig-own-merge").join("foreman.db");
+    load_sample_then_upgrade(&db, 82, &MIGRATIONS[..82]);
+    let mut conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TEMP TABLE t AS SELECT * FROM projects WHERE name = 'p';
+         UPDATE t SET name = 'foreman'; INSERT INTO projects SELECT * FROM t;
+         UPDATE t SET name = 'claude-config'; INSERT INTO projects SELECT * FROM t;
+         DROP TABLE t;
+         UPDATE jobs SET project = 'p', version = version + 1 WHERE id = 15;
+         INSERT INTO grants (job_id, what, given, head, actor, at) VALUES
+           (3, 'merge', 0, NULL, 'web', 7),
+           (5, 'merge', 0, NULL, 'web', 7),
+           (9, 'through', 0, NULL, 'web', 5), (9, 'merge', 0, NULL, 'web', 8),
+           (14, 'through', 1, NULL, 'web', 6),
+           (15, 'merge', 0, NULL, 'web', 7);",
+    )
+    .unwrap();
+    migrate(&mut conn, MIGRATIONS).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT name || '=' || own_tool FROM projects ORDER BY name")
+        .unwrap();
+    let marks: Vec<String> = stmt
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(marks, ["claude-config=1", "foreman=1", "p=0"]);
+    let mut stmt = conn
+        .prepare("SELECT job_id, at FROM own_off ORDER BY job_id")
+        .unwrap();
+    let off: Vec<(i64, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        off,
+        [(3, 7), (9, 8)],
+        "只補還沒結束、收回過、算自己的工具的那幾件"
+    );
 }

@@ -1,4 +1,4 @@
--- 資料檔第 82 版：面板的〔工具自己合〕總開關（store/grant.rs 的 own_covers）。
+-- 資料檔第 83 版：面板的〔工具自己合〕總開關（store/grant.rs 的 own_covers）。
 -- 總開關本身存在 switches 的 own_merge 那列，沒有那列＝關（store/pace.rs 的 switch_on），這裡不插。
 -- projects.own_tool：這個專案算「自己的工具」，總開關開著時審過、檢查過就自己合。沒有指令打得開；
 --   換 repo 位置或遠端時跟 auto_start 一起清掉（store/writer.rs 的 set_project）。

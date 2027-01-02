@@ -731,6 +731,10 @@ const NESTED: &[(&str, T)] = &[
         ]),
     ),
     (
+        "snapshot.own_merge",
+        Obj(&[("on", Bool), ("projects", Arr(&Str))]),
+    ),
+    (
         "snapshot.when_met",
         Obj(&[
             ("on", Bool),
@@ -932,6 +936,13 @@ const NESTED: &[(&str, T)] = &[
                 Opt(&Obj(&[("why", Code("through.why")), ("raw", Opt(&Str))])),
             ),
         ]),
+    ),
+    (
+        "job.own",
+        Obj(&[(
+            "stopped",
+            Opt(&Obj(&[("why", Code("through.why")), ("raw", Opt(&Str))])),
+        )]),
     ),
     (
         "job.look",
@@ -2842,7 +2853,7 @@ fn broken_cases_are_caught() {
 fn only_the_listed_columns_can_be_left_out() {
     let spec = Spec::from_doc(&doc());
     let all: BTreeSet<String> = spec.snapshot.iter().map(|f| f.name.clone()).collect();
-    assert_eq!(spec.optional.len(), 16, "{:?}", spec.optional);
+    assert_eq!(spec.optional.len(), 17, "{:?}", spec.optional);
     assert!(spec.optional.is_subset(&all), "{:?}", spec.optional);
     let partial = fixture("partial");
     let given: BTreeSet<String> = partial["snapshot"]

@@ -478,6 +478,8 @@ mod store_migrations;
 mod store_notes;
 #[path = "../store_open.rs"]
 mod store_open;
+#[path = "../store_own_merge.rs"]
+mod store_own_merge;
 #[path = "../store_pace.rs"]
 mod store_pace;
 #[path = "../store_picks.rs"]

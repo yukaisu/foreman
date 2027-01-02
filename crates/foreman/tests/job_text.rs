@@ -650,7 +650,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 2 格 extra-check 在編輯器說不改了",
         ),
     ];
-    covers(&samples, note_kind, 63);
+    covers(&samples, note_kind, 64);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
