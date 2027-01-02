@@ -285,6 +285,7 @@ const TESTS = {
   stall: [`${SRC}worker/stall`, `${SRC}worker/checkup`, `${SRC}store/stall.rs`, `${SRC}worker/message.rs`, `${SRC}worker/watch`, `${SRC}guard/mod.rs`, `${SRC}store/read.rs`, `${SRC}store/chat.rs`, `${SRC}taipei.rs`],
   stall_act_flow: [`${CORE}decide.rs`, `${SRC}store/apply.rs`, `${SRC}store/stall.rs`, `${SRC}store/writer.rs`, `${SRC}worker/stall`, `${SRC}worker/watch`],
   stall_flow: [`${SRC}cmd_job/show.rs`, `${SRC}cmd_job/text.rs`, `${SRC}store/snap.rs`, `${SRC}web/data/panel.rs`, `${SRC}worker/repeat.rs`, `${SRC}store/checkup.rs`, `${SRC}store/read.rs`, `${SRC}store/stall.rs`, `${SRC}store/writer.rs`, `${SRC}worker/checkup`, `${SRC}worker/message.rs`, `${SRC}worker/name.rs`, `${SRC}worker/stall`, `${SRC}worker/watch`],
+  stall_talk: [`${SRC}store/stall.rs`, `${SRC}store/apply.rs`, `${SRC}store/writer.rs`, 'crates/foreman/migrations/', `${CORE}table.rs`, `${CORE}decide.rs`, `${SRC}worker/stall`, `${SRC}store/loan.rs`, `${SRC}store/waits.rs`],
   stats: [`${SRC}stats.rs`, 'tables/code-change.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml'],
   store_agreed: [`${SRC}engine/program/github/mod.rs`, `${SRC}store/apply.rs`, `${SRC}store/grant.rs`, `${SRC}web/data/job.rs`, `${SRC}web/data/mod.rs`],
   store_apply: [`${CORE}decide.rs`, `${SRC}store/apply.rs`, `${SRC}store/writer.rs`],
