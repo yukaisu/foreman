@@ -17,6 +17,7 @@
 //   另一個 AI 在查停下的原因：卡在執行中那區、寫最晚幾點有結果，點開有失敗卡與〔重試〕，寬 390 與 1200；截圖 work-checking-*.png
 //   還沒開成工作的事：入口件數、照專案分組、看全部時每組收著、記一句、劃掉、拿回來後清單跟著變、不分專案不帶專案、〔帶我討論〕複製那組那句、
 //   〔開成工作〕打開填好的表、送出後那條不見、展開、焦點回入口、沒配對按不動，寬 390 與 1280；截圖 work-notes-*.png
+//   按第一下不移位：〔放棄〕三種視窗、〔做到好〕兩種寬度、勾選框、〔複製原文〕，用真的滑鼠座標按，量第一下前後按鈕位置；截圖 work-still-*.png
 //   原本首頁還在用的六樣：每日整理、步驟表換新版、系統通知、收尾、系統提醒全文、帳號額度，在新面板各找得到
 //   操作：點開、上下一件、展開、Esc、篩選（含從指揮線的說明只看它底下）、搜尋清單（已結束的、鍵盤、照清單走上下一件、找不到）、已結束、去別頁再按上一頁、頁尾不再連回原本的首頁、重抓後都還在、按住時不重畫、連不上
 import { NEXT_QUESTION_MS } from '../web/js/act.js';
@@ -2487,6 +2488,192 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     return r;
   }
 
+  // 按兩下才送出的按鈕，按第一下之後不移位（用真的滑鼠座標按，量按鈕離頁頂與左邊的位置）。
+  //   〔更多〕裡的〔放棄〕：視窗 845×900、845×480（浮框要自己捲）、390×640；底部先留著別顆「沒成功」那行字時再走一次。
+  //   〔做到好〕：第一下前後每顆位置一樣、確認句四角點得到；做到好開著時〔停〕不蓋在〔開始〕〔做到好〕原本的位置上。
+  //   〔更多〕裡的勾選框：勾上、取消勾第一下之後勾選框不動，理由很長時那塊捲得動；〔複製原文〕按了當下就寫「已複製原文」。
+  const GAP = 1100; // 按兩下之間：太快第二下不算（防誤按），多等一點
+  const openAt = async (b, f, width, height, before = async () => {}) => {
+    const p = await openWork(b, width, f, { before });
+    await p.page.setViewportSize({ width, height });
+    await ready(p.page);
+    while (await p.page.locator('.fold-h[aria-expanded="false"]').count()) await p.page.locator('.fold-h[aria-expanded="false"]').first().click();
+    return p;
+  };
+  const seeJob = async (page, id) => {
+    await page.locator(`#main [data-id="${id}"]`).click();
+    await page.waitForSelector('#drawer .drawer');
+    // 秒數只防卡死：等滑進來的過場做完再量。
+    await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'), null, { timeout: 5000 }).catch(() => {});
+  };
+  const spot = async (loc) => { const q = await loc.boundingBox(); return q ? [q.x, q.y, q.width, q.height].map(Math.round) : null; };
+  const overlap = (a, c) => c[0] < a[0] + a[2] && c[0] + c[2] > a[0] && c[1] < a[1] + a[3] && c[1] + c[3] > a[1];
+
+  async function stillDrop(b, width, height) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const drop = '#drawer [data-button="B23"]';
+    for (const left of [false, true]) {
+      const at = `〔放棄〕${width}×${height}${left ? '（上面留著別顆沒成功的字）' : ''}`;
+      const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`按第一下不移位 ${at}：${what}`); return yes; };
+      const p = await openAt(b, 'normal', width, height, (pg) => pg.route('**/api/press*', (q) => (left && q.request().postDataJSON()?.button === 'B57' ? q.fulfill({ json: { format: 4, ok: false, error: 'server', raw: '先前那顆沒成功' } }) : q.fallback())));
+      const { page } = p;
+      try {
+        await seeJob(page, 470);
+        if (left) {
+          await page.click('#drawer [data-button="B57"]');
+          ok(await page.waitForSelector('#drawer .res[data-result="bad"]', { timeout: 5000 }).then(() => true, () => false), '〔開始〕沒成功那行沒出現，這條等於沒驗');
+        }
+        const sent0 = p.presses.n;
+        await page.click('[data-k="pop:more"]');
+        await page.locator(drop).scrollIntoViewIfNeeded();
+        const was = await spot(page.locator(drop));
+        const mid = [was[0] + was[2] / 2, was[1] + was[3] / 2];
+        const tops = [was[1]];
+        const tap = async (go) => { await page.waitForTimeout(GAP); await go(); await page.waitForSelector(drop); await page.waitForTimeout(150); tops.push((await spot(page.locator(drop)))[1]); };
+        await tap(() => page.mouse.click(...mid));
+        ok((await page.locator('#drawer .reason').count()) > 0, '按第一下沒跳出原因框');
+        await tap(() => page.mouse.click(...mid));
+        await tap(() => page.click('#drawer .reason button:has-text("取消")'));
+        await tap(() => page.mouse.click(...mid));
+        ok(new Set(tops).size === 1, `按、空白再按、取消、再按，離頂端 ${tops.join('、')}，該都一樣`);
+        const under = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('[data-button]')?.textContent ?? document.elementFromPoint(x, y)?.className, mid);
+        ok(under === '確定放棄？', `原地第二下按到的是「${under}」，該是〔確定放棄？〕`);
+        ok(p.presses.n === sent0, `沒寫原因，假後端卻收到 ${p.presses.n - sent0} 次`);
+        if (!left) await snap(page, { path: join(out, `work-still-drop-${width}x${height}.png`) });
+      } catch (e) {
+        ok(false, `走到一半停下：${String(e?.message ?? e).split('\n').slice(0, 3).join(' ')}`);
+      }
+      await finish(p, r);
+    }
+    return r;
+  }
+
+  async function stillThrough(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const at = `〔做到好〕寬 ${width}`;
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`按第一下不移位 ${at}：${what}`); return yes; };
+    const all = (page) => page.$$eval('#drawer .acts :is([data-button],[data-k])', (els) => els.map((e) => { const q = e.getBoundingClientRect(); return [e.dataset.button ?? e.dataset.k, Math.round(q.left), Math.round(q.top), Math.round(q.width)]; }));
+    for (const id of [470, 421, 414]) {
+      const box = {};
+      const p = await openAt(b, 'normal', width, 900, serve(box));
+      const { page } = p;
+      try {
+        await seeJob(page, id);
+        const b83 = page.locator('#drawer [data-button="B83"]');
+        const before = await all(page);
+        const sent0 = p.presses.n;
+        const q = await spot(b83);
+        await page.mouse.click(q[0] + q[2] / 2, q[1] + q[3] / 2);
+        await page.waitForTimeout(150);
+        ok((await b83.textContent()) === '確定做到好？', `${id} 按第一下沒變成〔確定做到好？〕`);
+        const after = await all(page);
+        ok(JSON.stringify(after) === JSON.stringify(before), `${id} 按第一下前後位置不一樣：${JSON.stringify(before)} → ${JSON.stringify(after)}`);
+        ok(p.presses.n === sent0, `${id} 按一下就送了`);
+        // 確認句：四個角往內 2px 點下去都點到它，沒被切掉也沒被蓋住。
+        const corners = await page.evaluate(() => {
+          const due = document.querySelector('#drawer .fa .due.pop');
+          if (!due) return null;
+          const q = due.getBoundingClientRect();
+          return [[q.left + 2, q.top + 2], [q.right - 2, q.top + 2], [q.left + 2, q.bottom - 2], [q.right - 2, q.bottom - 2]].filter(([x, y]) => !due.contains(document.elementFromPoint(x, y))).length;
+        });
+        ok(corners === 0, `${id} 確認句${corners === null ? '沒出現' : `有 ${corners} 個角點不到`}`);
+        if (id === 421) {
+          await snap(page, { path: join(out, `work-still-through-sure-${width}.png`) });
+          // 做到好開著、子工作一起開始（〔開始〕不見）：〔停〕不能落在剛才〔開始〕〔做到好〕的位置。
+          await page.waitForTimeout(GAP);
+          await page.keyboard.press('Escape');
+          await seeJob(page, 421);
+          const was = [await spot(page.locator('#drawer [data-button="B33"]')), await spot(b83)];
+          box.edit = (s) => { const j = s.jobs.find((x) => x.id === 421); j.through = { at: s.at, stopped: null }; delete j.buttons.B33; j.version += 1; };
+          await changed(page, box);
+          ok((await page.locator('#drawer .acts .thru').count()) === 1, '做到好開著時沒寫「做到好中」，這條等於沒驗');
+          const stop = await spot(b83);
+          ok(stop && was.every((w) => w && !overlap(w, stop)), `做到好開著時〔停〕${JSON.stringify(stop)} 蓋到剛才〔開始〕〔做到好〕的位置 ${JSON.stringify(was)}`);
+          await snap(page, { path: join(out, `work-still-through-on-${width}.png`) });
+        }
+      } catch (e) {
+        ok(false, `${id} 走到一半停下：${String(e?.message ?? e).split('\n').slice(0, 3).join(' ')}`);
+      }
+      await finish(p, r);
+    }
+    return r;
+  }
+
+  async function stillChecks(b) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const long = '會改到結帳頁的金額，算錯顧客會付錯錢。'.repeat(40);
+    const lengthen = (page) => page.route('**/api/panel*', async (q) => {
+      const res = await refetch(q);
+      if (!res) return;
+      const body = await res.json();
+      if (body.panel?.risk) body.panel.risk.why = long;
+      await q.fulfill({ response: res, json: body });
+    });
+    // [名字, trouble 哪一件, 勾哪一格, 再點一下勾選框送幾次]：勾上那種再點一下就送；取消勾那種再點一下是收起。
+    for (const [name, id, code, twice] of [['勾上〔檢查過了就自己合〕', 458, 'B25', 1], ['取消勾〔計畫寫好先停下〕理由很長', 470, 'B76', 0]]) {
+      const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`按第一下不移位 ${name}：${what}`); return yes; };
+      const p = await openAt(b, 'trouble', 845, 900, code === 'B76' ? lengthen : async () => {});
+      const { page } = p;
+      try {
+        await seeJob(page, id);
+        const box = page.locator(`#drawer input[data-button="${code}"]`);
+        if (!(await box.isVisible().catch(() => false))) await page.click('[data-k="pop:more"]');
+        // 改成低要等面板的風險讀到才按得動。
+        await page.waitForFunction((s) => document.querySelector(s)?.disabled === false, `#drawer input[data-button="${code}"]`, { timeout: 10_000 }).catch(() => {});
+        await box.scrollIntoViewIfNeeded();
+        const was = await spot(box);
+        const mid = [was[0] + was[2] / 2, was[1] + was[3] / 2];
+        const sent0 = p.presses.n;
+        await page.mouse.click(...mid);
+        await page.waitForTimeout(150);
+        const sure = '#drawer .r.over > .pop';
+        ok((await page.locator(sure).count()) === 1, '按第一下沒跳出確認框');
+        ok(JSON.stringify(await spot(box)) === JSON.stringify(was), `按第一下勾選框從 ${was} 移到 ${await spot(box)}`);
+        // 確認框整個在浮框看得到的範圍裡、紅色那顆點得到。
+        const seen = await page.evaluate((s) => {
+          const e = document.querySelector(s);
+          const o = e.closest('.dfoot>.pop').getBoundingClientRect();
+          const q = e.getBoundingClientRect();
+          const yes = e.querySelector('.confirm');
+          const y = yes.getBoundingClientRect();
+          return { inside: q.top >= o.top - 1 && q.bottom <= o.bottom + 1, hit: yes.contains(document.elementFromPoint(y.x + y.width / 2, y.y + y.height / 2)) };
+        }, sure);
+        ok(seen.inside, '確認框被〔更多〕框切掉');
+        ok(seen.hit, '確認框裡紅色那顆點不到');
+        if (code === 'B76') ok(await page.$eval(`${sure} .sure`, (e) => e.scrollHeight > e.clientHeight + 1 && getComputedStyle(e).overflowY === 'auto'), '理由很長，那塊字卻不能捲');
+        await snap(page, { path: join(out, `work-still-${code}-845.png`) });
+        await page.waitForTimeout(GAP);
+        await page.mouse.click(...mid);
+        await page.waitForTimeout(400);
+        ok(p.presses.n - sent0 === twice, `原地再點一下，假後端收到 ${p.presses.n - sent0} 次，該是 ${twice} 次`);
+      } catch (e) {
+        ok(false, `走到一半停下：${String(e?.message ?? e).split('\n').slice(0, 3).join(' ')}`);
+      }
+      await finish(p, r);
+    }
+    return r;
+  }
+
+  async function copyNow(b) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`按第一下不移位 複製原文：${what}`); return yes; };
+    const p = await openAt(b, 'trouble', 845, 900);
+    const { page } = p;
+    try {
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+      await seeJob(page, 450);
+      // 收在〔更多〕裡時先打開。
+      if (!(await page.locator('#drawer [data-button="B75"]').isVisible().catch(() => false))) await page.click('[data-k="pop:more"]');
+      await page.click('#drawer [data-button="B75"]');
+      // 剪貼簿寫好就該寫上；等的秒數只防電腦慢，不等下一次別的事觸發重畫。
+      ok(await page.waitForFunction(() => document.querySelector('#drawer .dfoot')?.textContent.includes('已複製原文'), null, { timeout: 2000 }).then(() => true, () => false), '按了〔複製原文〕沒寫「已複製原文」');
+    } catch (e) {
+      ok(false, `走到一半停下：${String(e?.message ?? e).split('\n').slice(0, 3).join(' ')}`);
+    }
+    await finish(p, r);
+    return r;
+  }
+
   // 原本首頁 12-30 還在用的六樣，新面板各找得到一次。額度用有帳號的 normal；系統提醒另外塞一則。
   async function parity(b) {
     const r = { bad: [], consoleErrors: [], n: 0 };
@@ -2528,6 +2715,10 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     ...[390, 845, 1200, 1920].map((w) => ({ name: `新面板小事清單 寬 ${w}`, go: (b) => small(b, w) })),
     { name: '選字選到一半收到新資料', go: picking },
     { name: '新面板的按鈕', go: presses },
+    ...[[845, 900], [845, 480], [390, 640]].map(([w, hh]) => ({ name: `新面板按第一下不移位 放棄 ${w}×${hh}`, go: (b) => stillDrop(b, w, hh) })),
+    ...[845, 1920].map((w) => ({ name: `新面板按第一下不移位 做到好 寬 ${w}`, go: (b) => stillThrough(b, w) })),
+    { name: '新面板按第一下不移位 勾選框', go: stillChecks },
+    { name: '新面板按第一下不移位 複製原文', go: copyNow },
     ...[390, 1200].map((w) => ({ name: `新面板看得到原因 寬 ${w}`, go: (b) => reasons(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板新增工作有主線 寬 ${w}`, go: (b) => mainlines(b, w) })),
     ...WIDTHS.flatMap((w) => ['normal', 'trouble', 'wrap-up', 'unpaired'].map((f) => ({ name: `新面板 ${f} 每件點開 寬 ${w}`, go: (b) => every(b, f, w) }))),

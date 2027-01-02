@@ -679,3 +679,18 @@ button.crumb{text-decoration:underline;text-decoration-color:var(--edge-3);text-
 .opn-f{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:14px 18px;border-top:1px solid var(--line);font-size:14px}
 .opn-f .go:disabled{opacity:.5;cursor:not-allowed}
 @media (max-width:720px){.opn .go{min-height:44px}}
+
+/* 按兩下才送出的按鈕：第一下之後位置不動（照原本首頁 now.css 的兩條先留位置） */
+/* 按鈕先照〔確定…？〕的字留寬度：.go 是橫排，改直排讓看不見的那行疊在下面、高度 0 */
+:is(.go,.btn)[data-room]{flex-direction:column;justify-content:center;gap:0}
+:is(.go,.btn)[data-room]::after{content:attr(data-room);content:attr(data-room) / "";height:0;overflow:hidden;visibility:hidden;font-weight:700}
+/* 結果字收掉時留著同樣寬的空位 */
+.res[data-room]::after{content:attr(data-room);content:attr(data-room) / "";visibility:hidden}
+/* 浮框裡勾選框的確認框排到勾選框上面；理由很長時自己捲，不被浮框切掉 */
+.pop .r.over>.pop{order:-1}
+.pop .r.over>.pop>.sure{display:grid;gap:4px;max-height:min(32vh,200px);overflow:auto;overflow-wrap:anywhere}
+/* 〔做到好〕的確認句：字不貼邊、四角看得到 */
+.fa .due.pop{border-radius:6px;padding:8px 10px;box-shadow:none}
+/* 做到好開著時「做到好中」與〔停〕靠右，〔到編輯器處理〕緊接在後 */
+.thr-on{display:flex;align-items:center;gap:8px;margin-left:auto}
+.thr-on~.go.end{margin-left:0}
