@@ -2,12 +2,16 @@
 //!
 //! 邊界：AI 沒收到答案時問兩題，收到答案就交「過」。答題直接走資料檔的題目寫入（網頁按鈕那段在
 //! `web_press_table.rs`、`store_questions.rs`）；到期照預設由巡查自己處理。時間是測試撥的，不真的等。
+//! 要停著等的題標要你動手（改得回來又不用你動手的，交出來就當場照建議答掉）。
 //! 1. 同一次問兩題、各答各的：答一題不叫 AI；兩題都答完，接著做的那次派工單裡兩題的答案各對到自己的題。
 //! 2. 等你答題的期間那一格不會被判做太久（格子時限 30 分鐘，等 2 小時才答），答完 AI 照常接著做。
-//! 3. 到期照預設：巡查自己答，AI 收到「使用者沒回，先照你的建議做，之後可能改選」。
-//! 4. 移出本週再回來：沒答的題不再出現（AI 重新做那一格），已答的照樣帶給 AI。
-//! 5. 關卡退回、同一格重新進格：上一次進格答過的題不帶給 AI（答案只跟著同一次進格）。
-//! 6. 選項寫了選完去哪裡：存得住、網頁拿得到；沒寫的照舊。選了之後真的換地方不在這裡驗。
+//! 3. 升級前存下的舊題到期照預設：巡查自己答，AI 收到「使用者沒回，先照你的建議做，之後可能改選」。
+//! 4. 改得回來又不用你動手的題：交出來當場照建議答，沒停下等你，AI 接回同一段對話、拿到「程式先照你的建議答了」。
+//! 5. 一題當場答、一題要你動手：當場答的不叫 AI；你答完另一題，AI 拿到的兩題答案各寫各的答法。
+//! 6. 同一格同一次進格一直問：前 3 次當場答，第 4 次停下等你。
+//! 7. 移出本週再回來：沒答的題不再出現（AI 重新做那一格），已答的照樣帶給 AI。
+//! 8. 關卡退回、同一格重新進格：上一次進格答過的題不帶給 AI（答案只跟著同一次進格）。
+//! 9. 選項寫了選完去哪裡：存得住、網頁拿得到；沒寫的照舊。選了之後真的換地方不在這裡驗。
 //!
 //! 保護不到：真的 Claude Code 會不會問（`claude_real.rs` 的 `asks_when_ambiguous`，本機跑）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -45,7 +49,8 @@ const FORMAT_Q: &str = "待辦清單要匯出成哪種格式？";
 const DONE_Q: &str = "已完成的項目要不要一起匯出？";
 const HOUR: i64 = 3_600_000;
 
-fn questions() -> serde_json::Value {
+/// 問兩題；`needs_you` 照序標第一題、第二題要不要你動手。
+fn questions_marked(needs_you: [bool; 2]) -> serde_json::Value {
     let options = |a: (&str, &str), b: (&str, &str)| {
         serde_json::json!([
             {"key": a.0, "text": a.1, "outcome": format!("做成 {}", a.1), "recommended": true},
@@ -56,11 +61,25 @@ fn questions() -> serde_json::Value {
         "summary": {"asks": "匯出前要問兩件事"},
         "questions": [
             {"text": FORMAT_Q, "context": "你只說「表格檔」", "options": options(("csv", "CSV"), ("xlsx", "Excel")),
-             "default": "csv", "due_hours": 12, "undoable": true, "needs_you": false},
+             "default": "csv", "due_hours": 12, "undoable": true, "needs_you": needs_you[0]},
             {"text": DONE_Q, "options": options(("all", "一起匯出"), ("open", "只匯出沒做完的")),
-             "default": "all", "due_hours": 12, "undoable": true, "needs_you": false},
+             "default": "all", "due_hours": 12, "undoable": true, "needs_you": needs_you[1]},
         ],
     })
+}
+
+/// 兩題都要你動手：停著等你答。
+fn questions() -> serde_json::Value {
+    questions_marked([true, true])
+}
+
+/// 某一格第 `n` 次叫 AI（從 0 數）收到的題目。
+fn nth(f: &flow_common::Flow, step: &str, n: usize) -> String {
+    (f.sys.asked.borrow().iter())
+        .filter(|(s, _, _)| s == step)
+        .nth(n)
+        .map(|(_, _, t)| t.clone())
+        .unwrap()
 }
 
 /// 沒收到答案就問兩題，收到答案就交「過」。
@@ -157,6 +176,8 @@ fn unanswered_questions_take_the_default_when_due() {
     let job = open(&f);
     f.tick_after(1_000);
     f.tick_after(1_000);
+    // 改成升級前存的樣子：不然標要你動手的題一直等、不會到期。
+    store_common::questions_as_before(&f.db, job, 1);
     choose(&f, job, 1, "xlsx", FORMAT_Q);
     // 第二題沒回：期限 12 小時（寫入那邊的時間是開工作那刻），過了巡查照預設答。
     f.tick_after(13 * HOUR);
@@ -175,6 +196,88 @@ fn unanswered_questions_take_the_default_when_due() {
     assert!(second.contains(&format!("- {FORMAT_Q} → Excel（使用者選的）\n")));
     let how = f.sql("SELECT id, answered_as, answered_by FROM questions ORDER BY id");
     assert_eq!(how, ["1|chosen|web", "2|default|program"]);
+}
+
+/// 改得回來又不用你動手的題：交出來同一筆就照建議答掉，沒停在「選一個」，AI 換下一次執行接回同一段對話。
+#[test]
+fn a_reversible_question_is_answered_at_once_and_the_ai_goes_on() {
+    let mut f = flow("q-auto", |order: &Order| {
+        if order.answers.is_empty() {
+            let mut form = questions_marked([false, false]);
+            form["questions"].as_array_mut().unwrap().truncate(1);
+            Answer::asking(form)
+        } else {
+            Answer::passed(serde_json::json!({}))
+        }
+    });
+    let job = open(&f);
+    f.tick_after(1_000);
+    f.tick_after(1_000);
+    assert_eq!(choosing(&f.db, job), None, "沒停下等你");
+    f.until_gate(job, "ok");
+    assert_eq!(f.times("make"), 2);
+    let second = nth(&f, "make", 1);
+    let want = format!("- {FORMAT_Q} → CSV（程式先照你的建議答了，使用者之後可能改選）\n");
+    assert!(second.contains(&want), "{second}");
+    let runs = f.sql("SELECT run, step, entry, coalesce(result, '空') FROM runs ORDER BY run");
+    assert_eq!(&runs[..2], ["1|0|1|asked", "2|0|1|passed"]);
+    let how = f.sql(
+        "SELECT answered_as, answered_by, auto_at IS NOT NULL, answered_at = asked_at FROM questions",
+    );
+    assert_eq!(how, ["default|program|1|1"], "交題目那一刻就答");
+}
+
+/// 同一次問兩題、一題當場答一題要你動手：當場答的先答掉、不叫 AI；你答完另一題，AI 拿到的答案兩題都有、各寫各的答法。
+#[test]
+fn one_question_answered_at_once_waits_with_the_one_for_you() {
+    let mut f = flow("q-auto-one", |order: &Order| {
+        if order.answers.is_empty() {
+            Answer::asking(questions_marked([true, false]))
+        } else {
+            Answer::passed(serde_json::json!({}))
+        }
+    });
+    let job = open(&f);
+    f.tick_after(1_000);
+    f.tick_after(1_000);
+    assert_eq!(choosing(&f.db, job), Some(vec![1]), "只等要你動手的那題");
+    f.tick_after(1_000);
+    assert_eq!(f.times("make"), 1, "當場答掉那題不叫 AI");
+    choose(&f, job, 1, "xlsx", FORMAT_Q);
+    f.until_gate(job, "ok");
+    assert_eq!(f.times("make"), 2);
+    let second = nth(&f, "make", 1);
+    for want in [
+        format!("- {FORMAT_Q} → Excel（使用者選的）\n"),
+        format!("- {DONE_Q} → 一起匯出（程式先照你的建議答了，使用者之後可能改選）\n"),
+    ] {
+        assert!(second.contains(&want), "少了「{want}」：\n{second}");
+    }
+    let how = f.sql("SELECT id, answered_as, answered_by FROM questions ORDER BY id");
+    assert_eq!(how, ["1|chosen|web", "2|default|program"]);
+}
+
+/// 同一格同一次進格一直問（每次換一題）：前 3 次當場答、AI 接著做，第 4 次停下等你。
+#[test]
+fn the_fourth_round_of_questions_in_one_step_waits_for_you() {
+    let calls = Rc::new(Cell::new(0));
+    let seen = calls.clone();
+    let mut f = flow("q-auto-rounds", move |_: &Order| {
+        seen.set(seen.get() + 1);
+        let mut form = questions_marked([false, false]);
+        let q = &mut form["questions"][0];
+        q["text"] = format!("第 {} 次：{FORMAT_Q}", seen.get()).into();
+        form["questions"].as_array_mut().unwrap().truncate(1);
+        Answer::asking(form)
+    });
+    let job = open(&f);
+    for _ in 0..12 {
+        f.tick_after(1_000);
+    }
+    assert_eq!(calls.get(), 4, "問了 4 次才停");
+    assert_eq!(choosing(&f.db, job), Some(vec![4]));
+    let answered = f.sql("SELECT count(*) FROM questions WHERE auto_at IS NOT NULL");
+    assert_eq!(answered, ["3"]);
 }
 
 #[test]

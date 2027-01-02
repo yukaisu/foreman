@@ -14,6 +14,7 @@
 //   每日整理：〔新〕、停在最新那天、換一天、按反應鈕後重畫、自動送一次看過、Esc 焦點回那顆，寬 390 與 1200；截圖 work-digest-*.png
 //   系統通知：件數、還沒看與看過的兩頁、〔看完了〕後移到看過的、看過那則看全文再回清單，寬 390 與 1200；截圖 work-notice-*.png
 //   截止日與後面幾件在等它：三種排法的字、剩 3 天以內才紅、收著的標題寫幾件快到期、小卡不寫後面幾件、點開的說明那列，寬 390 與 1200；截圖 work-due-*.png
+//   小條與攤開鈕：底下超過 10 件的小條每段看得到、字不變大、頁名照舊；〔看被擋了什麼〕〔看每一條〕鍵盤按完焦點不跑掉，寬 390 與 1200；截圖 work-panel-fix-*.png
 //   另一個 AI 在查停下的原因：卡在執行中那區、寫最晚幾點有結果，點開有失敗卡與〔重試〕，寬 390 與 1200；截圖 work-checking-*.png
 //   還沒開成工作的事：入口件數、照專案分組、看全部時每組收著、記一句、劃掉、拿回來後清單跟著變、不分專案不帶專案、〔帶我討論〕複製那組那句、
 //   〔開成工作〕打開填好的表、送出後那條不見、展開、焦點回入口、沒配對按不動，寬 390 與 1280；截圖 work-notes-*.png
@@ -1646,6 +1647,197 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     await u.page.waitForTimeout(300);
     ok((await u.page.locator('[data-report] [data-button="B27"]').isDisabled()) && (await u.page.locator('.drawer [data-k="to-pair"]').count()) === 1, '沒配對該按不動、有〔輸入配對碼〕');
     await finish(u.p, r);
+    return r;
+  }
+
+  // 討論停在看 AI 的回覆（示意圖「交看法」那張）：一句結論、要你回的題。四種樣子各拍一張：有題還沒選、選了一部分、換了一版正在重抓、這次沒有題。
+  // 選項不先點好；〔全部照建議〕只點起來、什麼都不送；〔談完了〕旁原本那句還在，有題時後面多一句。
+  async function opining(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const at = `交看法 寬 ${width}`;
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
+    let empty = false;
+    // 「正在重抓」那張：這件換一版、面板先不回，重抓期間選項與按鈕該按不動；拍完再放行。
+    let stall = false;
+    let held = null;
+    const box = {};
+    const sent = [];
+    const p = await openWork(b, width, 'review', {
+      before: async (page) => {
+        await serve(box)(page);
+        page.on('request', (q) => { if (q.url().includes('/api/press') && q.postDataJSON()?.action !== 'job_seen') sent.push(q.postDataJSON()); });
+        // 「這次沒有題」那張：同一件的面板內容拿掉題目。
+        await page.route('**/api/panel?*', async (q) => {
+          if (new URL(q.request().url()).searchParams.get('job') !== '460') return q.fallback();
+          if (stall) { held = q; return; }
+          if (!empty) return q.fallback();
+          const res = await refetch(q);
+          if (!res) return;
+          const json = await res.json();
+          json.panel.summary.opinion.questions = [];
+          await q.fulfill({ response: res, json });
+        });
+      },
+    });
+    const { page } = p;
+    await ready(page);
+    const text = (sel) => page.locator(sel).first().innerText().catch(() => '');
+    const open = async () => {
+      while (await page.locator('.fold-h[aria-expanded="false"]').count()) await page.locator('.fold-h[aria-expanded="false"]').first().click();
+      await page.locator('#main [data-id="460"]').click();
+      // 秒數只防卡死：等看法那塊畫出來；沒等到由下面的檢查報
+      await page.locator('.drawer .opn').waitFor({ timeout: 8000 }).catch(() => {});
+      // 秒數只防卡死：等抽屜滑進來的過場做完再量、再拍
+      await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'), null, { timeout: 5000 }).catch(() => {});
+    };
+    const look = async (what) => {
+      const { hscroll, csp, findings } = await measure(page, MIN_PX);
+      if (hscroll) r.bad.push(`${at} ${what}：橫向捲動`);
+      for (const c of csp) r.bad.push(`${at} ${what}：安全設定攔截 ${c}`);
+      // 手機寬度的三顆排法只剩圖示、字收成 0（名字在 aria-label），不算字太小。
+      for (const f of findings.filter((x) => !(width < 640 && x.detail === '0px')).slice(0, 5)) r.bad.push(`${at} ${what}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
+      const wide = await page.evaluate(() => [...document.querySelectorAll('.drawer, .opn, .opn-q, .opn-f, .opn-o')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className));
+      ok(!wide.length, `${what}：字超出框 ${wide}`);
+      for (const f of await page.evaluate(layoutFaults)) ok(false, `${what}：${f}`);
+      await page.locator('.drawer .opn').scrollIntoViewIfNeeded().catch(() => {});
+      await snap(page, { path: join(out, `work-opinion-${what}-${width}.png`) });
+    };
+
+    await open();
+    ok((await page.locator('.drawer .opn').count()) === 1, '停在看 AI 的回覆、有看法時該畫那一塊');
+    ok((await text('.opn h4')) === '先不換搜尋引擎，在現在的搜尋上補錯字容錯', `一句結論寫的是「${await text('.opn h4')}」`);
+    ok((await text('.opn header p')).includes('有 2 題要你回。沒回不算同意'), '該寫幾題要你回、沒回不算同意');
+    ok((await page.locator('.opn-o[aria-checked="true"]').count()) === 0, '選項不該先點好');
+    ok(await page.locator('[data-k="opn:send"]').isDisabled(), '一題都沒選、框也空時〔送出選的〕該按不動');
+    const note = await text('.drawer');
+    ok(note.includes('這一版的 2 題還沒從這裡送出') && note.includes('要算數先按〔送出選的〕'), '〔談完了〕旁該多一句幾題還沒送出');
+    await look('有題');
+    await page.locator('[data-k="opn:0:yes"]').click();
+    // 秒數只防卡死：等底下那句改成選了 1 題；沒等到由下一句報
+    await page.locator('.opn-f span', { hasText: '選了 1 題' }).waitFor({ timeout: 5000 }).catch(() => {});
+    ok((await text('.opn-f span')) === '選了 1 題，共 2 題' && !(await page.locator('[data-k="opn:send"]').isDisabled()), '選了一題該寫選了 1 題、〔送出選的〕按得動');
+    await look('選了一部分');
+    await page.locator('[data-k="opn:all"]').click();
+    // 秒數只防卡死：等兩題都點起來；沒等到由下一句報
+    await page.waitForFunction(() => document.querySelectorAll('.opn-o[aria-checked="true"]').length === 2, null, { timeout: 5000 }).catch(() => {});
+    // 秒數證明沒發生：〔全部照建議〕按完不會送出任何一筆。700 毫秒：真的送出時，本機假後端的 request 事件幾十毫秒內就到，留十倍以上餘裕
+    await page.waitForTimeout(700);
+    ok((await page.locator('.opn-o[aria-checked="true"]').count()) === 2 && sent.length === 0, `〔全部照建議〕該只點起來兩題、不送出（送了 ${sent.length} 筆）`);
+    stall = true;
+    box.edit = (s) => { const j = s.jobs.find((x) => x.id === 460); if (j) j.version += 1; };
+    await changed(page, box);
+    // 秒數只防卡死：等重抓開始、按鈕停用；沒等到由下一句報
+    await page.waitForFunction(() => document.querySelector('[data-k="opn:send"]')?.disabled, null, { timeout: 5000 }).catch(() => {});
+    const stuck = await page.evaluate(() => ['opn:send', 'opn:all', 'opn:0:yes'].filter((k) => !document.querySelector(`[data-k="${k}"]`)?.disabled));
+    ok(!stuck.length, `重抓中該按不動：${stuck}`);
+    // 滑到已選的選項上：外框照舊是選了的顏色，不變回沒選的
+    await page.locator('[data-k="opn:0:yes"]').hover();
+    const edge = await page.locator('[data-k="opn:0:yes"]').evaluate((e) => getComputedStyle(e).borderTopColor);
+    ok(edge === 'rgb(141, 116, 68)', `重抓中滑到已選的選項，外框該維持選了的顏色（現在 ${edge}）`);
+    await look('重抓中');
+    await page.mouse.move(0, 0);
+    stall = false;
+    box.edit = null;
+    if (held) { const res = await refetch(held); if (res) await held.fulfill({ response: res }); held = null; }
+    await page.keyboard.press('Escape');
+    if (await page.locator('.drawer').count()) await page.keyboard.press('Escape');
+    empty = true;
+    await open();
+    ok((await text('.opn header p')) === '這次沒有要你決定的。', '沒有題時該寫這次沒有要你決定的');
+    ok((await page.locator('[data-k="opn:send"], [data-k="opn:all"]').count()) === 0, '沒有題時兩顆按鈕不該出現');
+    ok(!(await text('.drawer')).includes('還沒從這裡送出'), '沒有題時〔談完了〕旁不該多那句');
+    await look('沒有題');
+    await finish(p, r);
+    return r;
+  }
+
+  // 底下超過 10 件的小條：窄畫面每段看得到、字跟旁邊一樣大，頁頂那排頁名的樣子不受影響。
+  // 說明欄原地攤開的兩顆（看被擋了什麼、看每一條）：鍵盤按完焦點留在那顆。
+  async function panelFix(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const at = `小條與攤開鈕 寬 ${width}`;
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
+    const box = { edit(s) { const j = s.jobs.find((x) => x.id === 435); if (j) j.children = { done: 96, cancelled: 1, total: 100 }; } };
+    const p = await openWork(b, width, 'normal', {
+      before: async (page) => {
+        await serve(box)(page);
+        // 〔看每一條〕只在完成條件全達到時出現：假資料的 416 改成全達到。
+        await page.route('**/api/panel?*', async (q) => {
+          if (new URL(q.request().url()).searchParams.get('job') !== '416') return q.fallback();
+          const res = await refetch(q);
+          if (!res) return;
+          const json = await res.json();
+          for (const item of json.panel.criteria.items) item.verdict = 'met';
+          await q.fulfill({ response: res, json });
+        });
+      },
+    });
+    const { page } = p;
+    await ready(page);
+    const open = async (sel, want) => {
+      await page.locator(sel).click();
+      // 秒數只防卡死：等那塊畫出來、抽屜滑進來的過場做完；沒等到由下面的檢查報
+      await page.locator(want).first().waitFor({ timeout: 8000 }).catch(() => {});
+      await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'), null, { timeout: 5000 }).catch(() => {});
+    };
+
+    await open('#main .lead[data-id="435"]', '#drawer .kids .p5 i');
+    const bar = await page.evaluate(() => {
+      const kids = document.querySelector('#drawer .kids');
+      if (!kids) return null;
+      const value = kids.closest('.v');
+      const name = document.querySelector('.names a.pg');
+      return {
+        cells: [...kids.querySelectorAll('.p5 i')].map((e) => e.getBoundingClientRect().width),
+        gaps: [...kids.querySelectorAll('.p5 i + i')].map((e) => e.getBoundingClientRect().left - e.previousElementSibling.getBoundingClientRect().right),
+        bar: kids.querySelector('.p5').getBoundingClientRect().width,
+        over: kids.querySelector('.pn').getBoundingClientRect().right - value.getBoundingClientRect().right,
+        words: getComputedStyle(kids.querySelector('.pn')).fontSize,
+        around: getComputedStyle(value).fontSize,
+        name: [getComputedStyle(name).fontSize, getComputedStyle(name).whiteSpace, name.getBoundingClientRect().height],
+      };
+    });
+    ok(!!bar, '指揮線的說明欄該有底下工作的小條');
+    if (bar) {
+      const [done, ...rest] = bar.cells;
+      ok(bar.cells.length === 3 && bar.cells.every((w) => w >= 6) && rest.every((w) => done > w * 5), `小條三段每段至少 6px、做完那段最長，現在 ${bar.cells.map((w) => w.toFixed(1))}`);
+      // 放棄那格的 class 叫 no，跟欄頭編號的 .no 撞名，沒蓋掉會多 7px 空隙。
+      ok(bar.gaps.every((g) => Math.abs(g - 3) <= 0.5), `小條各段之間都隔 3px，現在 ${bar.gaps.map((g) => g.toFixed(1))}`);
+      ok(Math.abs(bar.bar - 120) <= 1, `小條總寬該是 120px，現在 ${bar.bar.toFixed(1)}`);
+      ok(bar.over <= 1, `件數超出那一格 ${bar.over.toFixed(1)}px`);
+      ok(bar.words === bar.around, `件數的字該跟旁邊一樣大（${bar.around}），現在 ${bar.words}`);
+      const [size, wrap, height] = bar.name;
+      ok(size === '18px' && wrap === 'nowrap' && height >= 36, `頁頂頁名該照舊 18px、不換行、至少 36px 高，現在 ${bar.name}`);
+    }
+    // 截圖前把要看的那塊捲到中間（按鈕貼著底邊時，攤開的清單在畫面外），滑鼠移開、不截到滑過去的樣子。
+    const shot = async (loc, name) => {
+      await page.mouse.move(0, 0);
+      await loc.evaluate((e) => e.scrollIntoView({ block: 'center' })).catch(() => {});
+      await snap(page, { path: join(out, `work-panel-fix-${name}-${width}.png`) });
+    };
+    await shot(page.locator('#drawer .kids'), 'kids');
+
+    // 原地攤開的兩顆：鍵盤按 Enter 攤開、再按收起，焦點都還在那顆（重畫後找得回來）。
+    const toggles = async (id, sel, name) => {
+      await page.keyboard.press('Escape');
+      if (await page.locator('.drawer').count()) await page.keyboard.press('Escape');
+      await open(`#main [data-id="${id}"]`, sel);
+      const btn = page.locator(sel);
+      ok((await btn.count()) === 1, `#${id} 該有〔${name}〕`);
+      if ((await btn.count()) !== 1) return;
+      await btn.focus();
+      for (const [state, word] of [['true', '攤開'], ['false', '收起']]) {
+        await page.keyboard.press('Enter');
+        // 秒數只防卡死：等重畫完；沒等到由下面兩句報
+        await page.waitForFunction(([s, v]) => document.querySelector(s)?.getAttribute('aria-expanded') === v, [sel, state], { timeout: 5000 }).catch(() => {});
+        ok((await btn.getAttribute('aria-expanded')) === state, `〔${name}〕按 Enter 該${word}`);
+        ok(await btn.evaluate((e) => e === document.activeElement), `〔${name}〕${word}之後焦點該留在那顆`);
+        if (state === 'true') await shot(btn, `${id}`);
+      }
+    };
+    await toggles(418, '#drawer [data-denied="toggle"]', '看被擋了什麼');
+    await toggles(416, '#drawer [data-crit="toggle"]', '看每一條');
+    await finish(p, r);
     return r;
   }
 
@@ -3373,6 +3565,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     ...WIDTHS.flatMap((w) => ['normal', 'trouble', 'wrap-up', 'unpaired'].map((f) => ({ name: `新面板 ${f} 每件點開 寬 ${w}`, go: (b) => every(b, f, w) }))),
     ...[390, ...WIDTHS].map((w) => ({ name: `新面板其他要處理的事 寬 ${w}`, go: (b) => others(b, w) })),
     ...[390, 1280].map((w) => ({ name: `新面板還沒開成工作的事 寬 ${w}`, go: (b) => noting(b, w) })),
+    ...[390, 1280].map((w) => ({ name: `新面板交看法 寬 ${w}`, go: (b) => opining(b, w) })),
+    ...[390, 1200].map((w) => ({ name: `新面板小條與攤開鈕 寬 ${w}`, go: (b) => panelFix(b, w) })),
     ...WIDTHS.flatMap((w) => [...['normal', 'trouble', 'many', 'offline'].map((f) => ({ name: `新面板 ${f} 寬 ${w}`, go: (b) => fixture(b, f, w) })), { name: `新面板長字 寬 ${w}`, go: (b) => long(b, w) }, { name: `新面板新增工作 寬 ${w}`, go: (b) => adding(b, w) }]),
   ];
 }

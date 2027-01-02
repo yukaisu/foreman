@@ -994,6 +994,10 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             },
         ]),
         settled_bad: None,
+        opinion: Some(serde_json::from_value(serde_json::json!({"conclusion": "先做 CSV 匯出", "questions": [{"text": "要不要順便做 JSON？", "options": [
+            {"key": "yes", "text": "要", "outcome": "多花半天", "recommended": false},
+            {"key": "no", "text": "先不做", "outcome": "記下來，有人要再做", "recommended": true},
+        ]}]})).unwrap()),
         questions: vec![SaidQuestion {
             text: "匯出成哪種格式？".to_string(),
             context: text("兩種都做得到"),

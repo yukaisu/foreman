@@ -367,6 +367,18 @@ const PINNED: &[(&str, &str)] = &[
         "080_stall_misses",
         "d9248ebf1cc169a46f8c6621eeaea6738e36889a4765c7a5e6b0a5757c524092",
     ),
+    (
+        "081_settled_board",
+        "b79966bd4888e2f2acb9339dfce8abe5bea0b56e9323f409a2ebca1032f80bc7",
+    ),
+    (
+        "082_digest_gather",
+        "e8d72fd48af143f968c5244e201ff523b1810299cf45554f09be491fed945eb3",
+    ),
+    (
+        "083_question_auto",
+        "67e8ce7cfa29aa5987d20fb6bfe19e871109d6dd2b7f84ff5b0358fe9072765b",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -514,6 +526,9 @@ const PLACES: &[(usize, &[Place])] = &[
     (78, BUILT_V18),
     (79, BUILT_V18),
     (80, BUILT_V18),
+    (81, BUILT_V18),
+    (82, BUILT_V18),
+    (83, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1318,6 +1333,38 @@ fn results_start_is_filled_from_the_last_update_and_left_alone() {
     assert_eq!(start(&empty), [], "新開的資料檔沒有更早的結果要藏");
 }
 
+/// 第 82 版重建每日整理那張表（一件能對到好幾則）：升級前的每一列原樣搬過去、沒有引用、不算攢的，每一則都還查得到開成哪件。
+#[test]
+fn old_digest_rows_survive_the_new_key() {
+    let db = temp_dir("mig-digest-gather").join("foreman.db");
+    load_sample_then_upgrade(&db, 81, &MIGRATIONS[..81]);
+    let mut conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "INSERT INTO digest_jobs (job_id, date, key, url) VALUES
+         (2, '2026-12-08', 'b', ''), (3, '2026-12-07', 'a', 'https://example.com/plugin');",
+    )
+    .unwrap();
+    let rows = |conn: &Connection, cols: &str| -> Vec<String> {
+        let sql = format!("SELECT {cols} FROM digest_jobs ORDER BY job_id");
+        let mut stmt = conn.prepare(&sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let cols = "job_id || '|' || date || '|' || key || '|' || url";
+    let before = rows(&conn, cols);
+    assert_eq!(before.len(), 3);
+    migrate(&mut conn, MIGRATIONS).unwrap();
+    assert_eq!(rows(&conn, cols), before);
+    let added = "coalesce(quote, '-') || gather";
+    assert_eq!(rows(&conn, added), vec!["-0"; 3]);
+    drop(conn);
+    let reader = Reader::open(&db).unwrap();
+    for (job, date, key, url) in [(1, "2026-12-09", "a", "x"), (2, "2026-12-08", "b", "")] {
+        let got = reader.one_read(|s| s.digest_taken(date, key, url)).unwrap();
+        assert_eq!(got.map(|(j, _)| j), Some(job), "{date} {key}");
+    }
+}
+
 /// 第 30 版重建授權那張表：升級前勾的每一格原樣搬過去。
 #[test]
 fn old_grants_survive_the_new_kind() {
@@ -1512,7 +1559,9 @@ INSERT INTO mainlines VALUES ('書店', 2);
 INSERT INTO mainline_projects VALUES ('p', '書店');
 INSERT INTO mainline_olds VALUES ('P1', '書店主線', '書店');
 INSERT INTO said_sorted VALUES (5, 1, 1, 'talking', '手機版要不要先做', '我再想想', 'chat:1#0', 3, 4);
-INSERT INTO mainline_settled VALUES (1, 5, '手機版', '手機版', '先做手機版', 4, NULL);
+INSERT INTO mainline_settled (id, job_id, topic, key, body, at, over) VALUES (1, 5, '手機版', '手機版', '先做手機版', 4, NULL);
+INSERT INTO mainline_settled (id, job_id, topic, key, body, at, over, board, source, said_at, fp, gone_at)
+  VALUES (2, NULL, '排序', '排序', '照書名', 5, NULL, 'P1', '線 T12，2026-12-01，使用者原話「照書名」', 3, printf('%064d', 7), 6);
 INSERT INTO spoken VALUES (1, 5, 'plan_approve', 'u1', '可以', 3, 4, 4), (2, 5, 'plan_return', 'u2', '首頁先不要動', 5, 6, NULL);
 INSERT INTO settled_to VALUES (1, 5, 1, 1, 1, NULL, 4), (2, 5, 1, 1, NULL, '只有這件', 5);
 INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go, wait_job, look_on, looks, block_id, chore_id, same_as, other_project)
@@ -1526,7 +1575,7 @@ INSERT INTO upgrades (job_id, table_name, to_version, at, skipped)
   VALUES (5, 'walk', 1, 2, '[{\"job\":9,\"title\":\"暫停\",\"raw\":\"讀不懂\"}]');
 INSERT INTO upgrade_items (upgrade, target, from_version, from_fp, listed, outcome, kept_by_you)
   SELECT 5, 8, 1, fingerprint, state, 'kept', 1 FROM jobs WHERE id = 8;
-INSERT INTO digest_jobs VALUES (1, '2026-12-09', 'a', 'https://example.com/plugin');
+INSERT INTO digest_jobs VALUES (1, '2026-12-09', 'a', 'https://example.com/plugin', '一句話：可以直接裝外掛', 1);
 INSERT INTO plan_looks VALUES (2, 'review', '會刪資料', NULL, 2);
 INSERT INTO prevent_items (title, make, scope, again, proposal, state, rev, decided_at, actor, by_editor, said, text, rule_at, project, became_job, must, proof)
   VALUES ('測試拿秒數判斷', 'check', 'project', '新寫的測試', '寫了就紅', 'closed', 4, 5, 'cli', 1, '做成檢查', NULL, NULL, 'p', 5, '放壞例子會紅', '放了，紅了');
@@ -1708,7 +1757,8 @@ fn build_sample(db: &Path) -> String {
         })
         .unwrap();
 
-        // 第 15 件：AI 問了兩題（題目表有程式寫之後改走程式）：第一題人選了，第二題按了〔再討論〕、還在等。
+        // 第 15 件：AI 問了三題（題目表有程式寫之後改走程式）：第一題人選了，第二題按了〔再討論〕、還在等，
+        // 第三題只差一個選擇、交出來就照建議答掉（第 83 版起）。
         let job = open(started_walk_job("問了題", true));
         let option = |key: &str, text: &str, outcome: &str, recommended| SaidOption {
             key: key.to_string(),
@@ -1734,14 +1784,15 @@ fn build_sample(db: &Path) -> String {
         let asked = Said::Gave(Gave {
             lines: vec![("asks".to_string(), serde_json::json!("匯出前要問兩件事"))],
             questions: vec![
-                ask("匯出成哪種格式？", Some("兩種都做得到"), true, Some(false)),
+                ask("匯出成哪種格式？", Some("兩種都做得到"), true, Some(true)),
                 ask("已完成的要不要一起匯出？", None, false, None),
+                ask("檔名要不要帶日期？", None, true, Some(false)),
             ],
             ..Gave::default()
         });
         h.apply(Act {
             said: Some(asked),
-            ..Act::new(job, Event::Asked { run: 1, count: 2 }, p)
+            ..Act::new(job, Event::Asked { run: 1, count: 3 }, p)
         })
         .unwrap();
         h.question(QuestionWrite::Answer(Answer {
@@ -2089,10 +2140,12 @@ fn build_sample(db: &Path) -> String {
     // 照建表的先後（重建過的表排在重建那時）：只有指到前面的表，照這個順序塞不會被外鍵擋。
     // `blocks`、`chores` 排最前面：`leftovers` 建得比它們早，指它們的那兩欄是後來加的；它們自己不指別的表。
     // `jobs` 第 45 版整張重建、排到最後，幾乎每張表都指它：拉回 `snapshots` 後面。
+    // `mainline_settled` 第 81 版整張重建，`settled_to` 指它、它只指 `jobs`：排在 `jobs` 後面。
     let tables: Vec<String> = conn
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
-             ORDER BY CASE name WHEN 'blocks' THEN 0 WHEN 'chores' THEN 0 WHEN 'snapshots' THEN 1 WHEN 'jobs' THEN 2 ELSE 3 END, rowid",
+             ORDER BY CASE name WHEN 'blocks' THEN 0 WHEN 'chores' THEN 0 WHEN 'snapshots' THEN 1 WHEN 'jobs' THEN 2 \
+             WHEN 'mainline_settled' THEN 3 ELSE 4 END, rowid",
         )
         .unwrap()
         .query_map([], |r| r.get(0))
@@ -2337,6 +2390,72 @@ fn rebuilding_jobs_changes_one_check_only() {
     assert_eq!(put(5), Ok(1));
     let own = put(1).unwrap_err().to_string();
     assert!(own.contains("CHECK constraint failed"), "{own}");
+}
+
+/// 第 81 版重建 `mainline_settled`：第 80 版的每一列每一欄照搬、新欄位是空的，`settled_to` 照舊指得到、號碼接著數；
+/// 從舊看板抄來的（沒有工作）收得下，兩邊欄位混寫的不收。漏搬一欄、搬錯欄位、檢查條件寫反，這支會紅。
+#[test]
+fn rebuilding_settled_keeps_every_row_and_takes_board_rows() {
+    let db = temp_dir("mig-settled-board").join("foreman.db");
+    load_sample_then_upgrade(&db, 80, &MIGRATIONS[..80]);
+    let mut conn = Connection::open(&db).unwrap();
+    // 樣本只有一列、`over` 空、主題與鍵一樣：多塞一列，漏搬 `over`、主題與鍵對調才看得出來。
+    let sql = "INSERT INTO mainline_settled (id, job_id, topic, key, body, at, over) \
+         VALUES (7, 5, '**手機版**', '手機版', '手機版改成平板也要', 8, 1)";
+    conn.execute(sql, []).unwrap();
+    const OLD: &str =
+        "SELECT id, job_id, topic, key, body, at, over FROM mainline_settled ORDER BY id";
+    const TO: &str = "SELECT * FROM settled_to ORDER BY id";
+    let (old, to) = (dump(&conn, OLD), dump(&conn, TO));
+    assert!(!old.is_empty() && !to.is_empty(), "樣本沒有定案");
+    migrate(&mut conn, &MIGRATIONS[..81]).unwrap();
+    assert_eq!(dump(&conn, OLD), old);
+    assert_eq!(dump(&conn, TO), to);
+    let blank = "SELECT count(*) FROM mainline_settled WHERE board IS NOT NULL OR source IS NOT NULL \
+         OR said_at IS NOT NULL OR fp IS NOT NULL OR gone_at IS NOT NULL OR under IS NOT NULL";
+    assert_eq!(
+        conn.query_row(blank, [], |r| r.get::<_, i64>(0)).unwrap(),
+        0
+    );
+    let joined = "SELECT count(*) FROM settled_to t JOIN mainline_settled m ON m.id = t.settled";
+    let joined: i64 = conn.query_row(joined, [], |r| r.get(0)).unwrap();
+    assert!(joined > 0, "settled_to 指不到重建後的表");
+
+    let put = |job: Option<i64>, board: Option<&str>, source: Option<&str>, fp: Option<&str>| {
+        let sql = "INSERT INTO mainline_settled (job_id, topic, key, body, at, board, source, fp) \
+             VALUES (?1, '排序', '排序', '照書名', 9, ?2, ?3, ?4)";
+        conn.execute(sql, rusqlite::params![job, board, source, fp])
+    };
+    assert_eq!(put(None, Some("P7"), Some("線 T12"), Some("a")), Ok(1));
+    let id: i64 = conn
+        .query_row("SELECT max(id) FROM mainline_settled", [], |r| r.get(0))
+        .unwrap();
+    assert!(id > 7, "號碼接著數");
+    for (job, board, source, fp, why) in [
+        (
+            None,
+            Some("P7"),
+            Some("線 T12"),
+            Some("a"),
+            "同一個代號同一個指紋",
+        ),
+        (None, None, None, None, "沒有工作也沒有代號"),
+        (
+            Some(5),
+            Some("P7"),
+            Some("線 T12"),
+            Some("b"),
+            "有工作又有代號",
+        ),
+        (None, Some("P7"), None, Some("c"), "抄來的沒有出處"),
+        (Some(5), None, Some("線 T12"), None, "foreman 寫的有出處"),
+    ] {
+        let e = put(job, board, source, fp);
+        assert!(e.is_err(), "{why}：不該收");
+    }
+    let sql = "UPDATE mainline_settled SET under = 1 WHERE id = 1";
+    let e = conn.execute(sql, []);
+    assert!(e.is_err(), "foreman 寫的壓在別列底下：不該收");
 }
 
 /// 升到一半失敗（後面一號寫壞、磁碟沒有空間）：整筆退回，停在第 44 版、內容一樣。升到一半被砍由 `migrate_kill.rs` 走。

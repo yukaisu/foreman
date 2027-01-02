@@ -74,6 +74,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::StreamChanged { .. } => "stream_changed",
         Note::TypeChanged { .. } => "type_changed",
         Note::BriefChanged { .. } => "brief_changed",
+        Note::DigestJoined { .. } => "digest_joined",
         Note::ChildAdded { .. } => "child_added",
         Note::AddRefused { .. } => "add_refused",
         Note::Attached { .. } => "attached",
@@ -329,6 +330,13 @@ fn every_history_note_reads_as_a_chinese_line() {
                 to: "搜尋結果顯示庫存".into(),
             },
             "標題從「搜尋結果加上庫存」改成「搜尋結果顯示庫存」",
+        ),
+        (
+            Note::DigestJoined {
+                key: "a".into(),
+                title: "看看「外掛\n商店」值不值得用".into(),
+            },
+            "每日整理那天又按了一則〔現在就想試〕，加進這件：看看「外掛 商店」值不值得用",
         ),
         (
             Note::TypeChanged {
@@ -589,7 +597,7 @@ fn every_history_note_reads_as_a_chinese_line() {
                 run: 4,
                 count: 2,
             },
-            "第 2 格 extra-check 的 AI 問了你 2 題，停著等你答",
+            "第 2 格 extra-check 的 AI 問了你 2 題",
         ),
         (
             Note::Answered { step: 1, run: 4 },
@@ -637,7 +645,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 2 格 extra-check 在編輯器說不改了",
         ),
     ];
-    covers(&samples, note_kind, 62);
+    covers(&samples, note_kind, 63);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -666,7 +674,7 @@ fn every_history_note_reads_as_a_chinese_line() {
         text::note(&reopened(Some(12), None), &steps),
         "從工作 12 重新開啟，另開的這件，按〔開始〕才會動"
     );
-    // 答題是人選的、照預設到期，各有自己的說法。
+    // 答題是人選的、照預設到期、當場照建議、沿用，各有自己的說法。
     let chosen = Note::QuestionAnswered {
         question: 3,
         text: "匯出成哪種格式？".into(),
@@ -679,6 +687,31 @@ fn every_history_note_reads_as_a_chinese_line() {
         text::note(&chosen, &steps),
         "「匯出成哪種格式？」你選了 Excel"
     );
+    // 交題目當下程式照建議答的、沿用你之前選的：不寫成「沒回」，也不寫成你又選了一次。
+    for (how, want) in [
+        (
+            "auto",
+            "「匯出成哪種格式？」AI 先照建議選了 Excel，你還能改",
+        ),
+        ("kept", "「匯出成哪種格式？」沿用你之前選的 Excel"),
+    ] {
+        let n = Note::QuestionAnswered {
+            question: 3,
+            text: "匯出成哪種格式？".into(),
+            key: "xlsx".into(),
+            picked: "Excel".into(),
+            how: how.into(),
+            was: None,
+        };
+        assert_eq!(text::note(&n, &steps), want);
+    }
+    // Asked 那句不寫停不停：當場答掉的緊接著就是答了。
+    let asked = Note::Asked {
+        step: 1,
+        run: 4,
+        count: 1,
+    };
+    assert!(!text::note(&asked, &steps).contains("停著"));
     // 改選：寫出從哪個改成哪個。
     let repicked = Note::QuestionAnswered {
         question: 3,
