@@ -1,7 +1,7 @@
 name: ci
 
 # 小檢查：合進 main、或急修合進 rc/ 之前跑，只跑跟這次改動有關的。全部跑一遍的大檢查在 full.yml，合併之後攢一批跑。
-# 分 9 台同時跑：test 那台跑排版、語法檢查、行數、網頁測試；rust 那 4 台各跑一份後端測試；browser 那 4 台用真瀏覽器看畫面，
+# 分 9 台同時跑：test 那台跑排版、語法檢查、測試名單、行數、網頁測試；rust 那 4 台各跑一份後端測試；browser 那 4 台用真瀏覽器看畫面，
 # 沒改到畫面時一分鐘內就結束。任何一台紅，這輪就是紅的。
 # 怎麼挑、怎麼分都在 scripts/checks.sh 與 scripts/long-tests.mjs，本機跑的是同一支。要多久看 `node scripts/batch.mjs ci`。
 # PR 分支的 push 不另外跑：開著 PR 時 pull_request 已經會跑，兩個都開會多跑一輪。

@@ -59,7 +59,7 @@ const TESTS = {
   checkup_hide: [`${CORE}recover.rs`, `${SRC}cmd_job/text.rs`, `${SRC}notify/`, `${SRC}store/checkup.rs`, `${SRC}store/mod.rs`, `${SRC}store/read.rs`, `${SRC}web/data/job.rs`, `${SRC}web/data/sort.rs`, `${SRC}worker/watch/checkup_round.rs`],
   checks_leftovers: [`${SRC}cmd_program.rs`, `${SRC}engine/program/pen.rs`, `${SRC}engine/program/probe.rs`, `${SRC}engine/program/run_checks.rs`],
   checks_queue: [`${SRC}checks_queue.rs`, 'scripts/checks.sh', 'scripts/queue.sh', 'scripts/test-parallel.sh', 'scripts/ticket.mjs', 'scripts/cargo-ticket', 'scripts/web-check.mjs', `${SRC}ticket.rs`],
-  checks_script: [`${CORE}check_report.rs`, `${CORE}check_run.rs`, 'scripts/checks', 'scripts/queue.sh', 'scripts/long-tests.mjs', 'scripts/test-parallel.sh', 'scripts/web-check', 'scripts/web-dev.mjs', 'scripts/job-id.mjs'],
+  checks_script: [`${CORE}check_report.rs`, `${CORE}check_run.rs`, 'scripts/checks', 'scripts/queue.sh', 'scripts/long-tests.mjs', 'scripts/test-guard.mjs', 'scripts/test-parallel.sh', 'scripts/test-removals.txt', 'scripts/test-seconds.mjs', 'scripts/web-check', 'scripts/web-dev.mjs', 'scripts/job-id.mjs'],
   ci_files: ['.github/workflows/', 'CLAUDE.md', 'README.md', 'scripts/batch.mjs', 'scripts/checks.sh'],
   ci_in_prompt: [`${SRC}engine/program/github/ci_log.rs`, `${SRC}engine/program/github/ci_now.rs`, `${SRC}engine/program/github/left.rs`, `${SRC}engine/program/github/no_machine.rs`, `${SRC}github/fake.rs`, `${SRC}github/gh.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/run.rs`, `${SRC}worker/watch.rs`, 'tables/code-change.toml', 'tables/small-fix.toml'],
   ci_look: [`${SRC}engine/program/workspace/ci.rs`, `${SRC}scratch.rs`],

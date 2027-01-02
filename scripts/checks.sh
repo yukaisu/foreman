@@ -12,7 +12,7 @@
 #   --browser <哪一種>           只跑瀏覽器檢查，其他步驟都不跑（ci.yml 的 browser 那幾台帶）。fake 是配假資料那種，
 #                                「fake N/M」只跑它的第 N 份（共 M 份）；real 是另外兩種。沒改到就什麼都不跑、結束碼 0。
 #                                最後一行寫「瀏覽器這一種過（…）」，不寫「全過」。
-# bash scripts/checks.sh near    推之前在本機跑：只查排版、測試分類、clippy、行數，測試、網頁測試、瀏覽器由 GitHub 那輪跑。
+# bash scripts/checks.sh near    推之前在本機跑：只查排版、測試分類、clippy、測試名單、行數，測試、網頁測試、瀏覽器由 GitHub 那輪跑。
 #                                GitHub 不會跑（repo 是私人的、變數 PR_TESTS 是 no、查不到），
 #                                或改到檢查本身（跟 origin/main 比，名單見下面 SELF）時，印原因、改跑完整的 small。
 # bash scripts/checks.sh names   只印 GitHub 上小檢查的每一台關名（下面的 GITHUB_RUNS），一行一個，什麼都不跑。
@@ -24,6 +24,8 @@
 # 三種都能帶：
 #   --no-browser                 不跑真瀏覽器檢查。
 #   --list                       只印會跑哪幾步、哪幾個測試檔，不跑。
+# 測試名單（small、near、foreman 叫的那種才有，大檢查沒有「這次改了什麼」可比）：拿掉、改名或改成不跑一支既有測試，
+#   要在 scripts/test-removals.txt 寫一行理由（scripts/test-guard.mjs）。跟分岔點比，用主分支那版的比對程式。
 #
 # bash scripts/checks.sh         沒帶模式，而且有 FOREMAN_REPORT：foreman 在它自己的工作裡叫的，照 README〈檢查腳本怎麼回報〉寫回報。
 #   第一次跟 small 一樣照改動挑後端測試，跟 origin/main 比；改到畫面時三種瀏覽器檢查都跑，只改「送資料給畫面」的後端時
@@ -31,7 +33,7 @@
 #   不自己重跑：foreman 會只點紅的那幾個再叫一次，那次照名單跑、不再挑。說不出是哪個檔的紅（編譯不過、文件範例沒過）
 #   重跑時整步重跑，會比第一次多。
 #   有 FOREMAN_MAY_LEAVE（專案公開、之後有人逐台核對並在沒跑時補跑）而且沒改到檢查本身時，只查排版、測試分類、clippy、
-#   行數，回報的 left 寫 GITHUB_RUNS。點名重跑時當沒給。
+#   測試名單、行數，回報的 left 寫 GITHUB_RUNS。點名重跑時當沒給。
 #   那個環境連不到這台電腦的使用者層 systemd，所以要用到的三步包在 scripts/own-systemd.sh 裡，另起一個只給測試用的。
 #   scripts/checks-leave.txt 那幾支在那裡跑不了，不跑、在回報列成跳過。讀的是工作分支上那份名單。
 #   回報裡的名字：測試檔是 foreman/<檔>，其他是步驟名；總數是測試檔數加步驟數加跳過的支數。
@@ -136,7 +138,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 # 說不出是哪個測試檔的紅（編譯失敗、文件範例沒過……）在回報裡叫這個名字，重跑時整步重跑。
 NONAME='測試（說不出是哪個檔）'
-STEPS=(排版 測試分類 clippy 控制程式行數 網頁測試 瀏覽器配假資料 瀏覽器檢查自己有沒有壞 瀏覽器接真的控制程式)
+STEPS=(排版 測試分類 clippy 測試名單 控制程式行數 網頁測試 瀏覽器配假資料 瀏覽器檢查自己有沒有壞 瀏覽器接真的控制程式)
 leave=scripts/checks-leave.txt
 inside=()     # 要用到使用者層 systemd 的步驟前面包這個
 only=no       # foreman 只點了幾個重跑
@@ -469,6 +471,36 @@ rerun_tests() {
   fi
 }
 web_tests() { "${inside[@]}" node --test web/tests/*.test.mjs; }
+# 測試名單：跟分岔點比，拿掉、改名、改成不跑的測試要在放行檔寫一行（scripts/test-guard.mjs 檔頭）。
+# 比對程式用主分支那版（不是分岔點：分支比主分支舊時分岔點上還沒有它）：這次順手把它改鬆，對這次沒有用。
+# 主分支那版讀不懂（結束碼 2）會卡住每個改動，連修它的也卡；只有這次改到比對程式時才改用自己的再比一次。
+GUARD=(scripts/test-guard.mjs scripts/test-seconds.mjs)
+test_names() {
+  local main=${base:-origin/main} from prog=scripts/test-guard.mjs rc=0 file diff_rc=0
+  from=$(git merge-base "$main" HEAD) || { echo "比不出跟 $main 的分岔點，不能當成過"; return 1; }
+  if git cat-file -e "$main:scripts/test-guard.mjs" 2> /dev/null; then
+    mkdir -p "$tmp/guard/scripts" || return 1
+    for file in "${GUARD[@]}"; do
+      git show "$main:$file" > "$tmp/guard/$file" || { echo "拿不到主分支那版的 $file"; return 1; }
+    done
+    prog=$tmp/guard/scripts/test-guard.mjs
+  elif [ -f scripts/test-guard.mjs ]; then
+    echo "主分支上還沒有比對程式，這次用自己的"
+  else
+    echo "這條分支還沒有比對程式，不比"
+    return 0
+  fi
+  node "$prog" --base "$from" || rc=$?
+  if [ "$rc" -eq 2 ] && [ "$prog" != scripts/test-guard.mjs ]; then
+    git diff --quiet "$from" -- "${GUARD[@]}" || diff_rc=$?
+    if [ "$diff_rc" -eq 1 ]; then
+      echo "主分支那版讀不懂，這次用自己的（比對程式有改，審的人請看）"
+      rc=0
+      node scripts/test-guard.mjs --base "$from" || rc=$?
+    fi
+  fi
+  return "$rc"
+}
 real_browser() {
   cargo build --locked -p foreman || return 1
   # 這支直接叫剛編好的開發版下指令，不經 cargo，跟 test-parallel.sh 一樣補「當成你本人」（見 .cargo/config.toml）。
@@ -523,6 +555,7 @@ elif [ "$docs" = yes ]; then
   left+=("只改文件：其他步驟都沒跑")
 else
   step clippy - cargo clippy --workspace --all-targets --locked -- -D warnings
+  if [ "$mode" != full ]; then step 測試名單 - test_names; fi
   if [ "$light" = yes ]; then :
   elif [ "$tests" = yes ]; then rust_step
   elif [ "$mode" = full ]; then left+=("這一台沒跑：Rust 測試（由 rust 那 4 台跑）")
