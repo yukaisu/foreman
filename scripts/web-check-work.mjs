@@ -1736,12 +1736,26 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
   }
 
   // 底下超過 10 件的小條：窄畫面每段看得到、字跟旁邊一樣大，頁頂那排頁名的樣子不受影響。
+  // 說明欄原地攤開的兩顆（看被擋了什麼、看每一條）：鍵盤按完焦點留在那顆。
   async function panelFix(b, width) {
     const r = { bad: [], consoleErrors: [], n: 0 };
     const at = `小條與攤開鈕 寬 ${width}`;
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
     const box = { edit(s) { const j = s.jobs.find((x) => x.id === 435); if (j) j.children = { done: 96, cancelled: 1, total: 100 }; } };
-    const p = await openWork(b, width, 'normal', { before: serve(box) });
+    const p = await openWork(b, width, 'normal', {
+      before: async (page) => {
+        await serve(box)(page);
+        // 〔看每一條〕只在完成條件全達到時出現：假資料的 416 改成全達到。
+        await page.route('**/api/panel?*', async (q) => {
+          if (new URL(q.request().url()).searchParams.get('job') !== '416') return q.fallback();
+          const res = await refetch(q);
+          if (!res) return;
+          const json = await res.json();
+          for (const item of json.panel.criteria.items) item.verdict = 'met';
+          await q.fulfill({ response: res, json });
+        });
+      },
+    });
     const { page } = p;
     await ready(page);
     const open = async (sel, want) => {
@@ -1778,6 +1792,27 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     }
     await page.locator('#drawer .kids').scrollIntoViewIfNeeded().catch(() => {});
     await snap(page, { path: join(out, `work-panel-fix-kids-${width}.png`) });
+
+    // 原地攤開的兩顆：鍵盤按 Enter 攤開、再按收起，焦點都還在那顆（重畫後找得回來）。
+    const toggles = async (id, sel, name) => {
+      await page.keyboard.press('Escape');
+      if (await page.locator('.drawer').count()) await page.keyboard.press('Escape');
+      await open(`#main [data-id="${id}"]`, sel);
+      const btn = page.locator(sel);
+      ok((await btn.count()) === 1, `#${id} 該有〔${name}〕`);
+      if ((await btn.count()) !== 1) return;
+      await btn.focus();
+      for (const [state, word] of [['true', '攤開'], ['false', '收起']]) {
+        await page.keyboard.press('Enter');
+        // 秒數只防卡死：等重畫完；沒等到由下面兩句報
+        await page.waitForFunction(([s, v]) => document.querySelector(s)?.getAttribute('aria-expanded') === v, [sel, state], { timeout: 5000 }).catch(() => {});
+        ok((await btn.getAttribute('aria-expanded')) === state, `〔${name}〕按 Enter 該${word}`);
+        ok(await btn.evaluate((e) => e === document.activeElement), `〔${name}〕${word}之後焦點該留在那顆`);
+        if (state === 'true') await snap(page, { path: join(out, `work-panel-fix-${id}-${width}.png`) });
+      }
+    };
+    await toggles(418, '#drawer [data-denied="toggle"]', '看被擋了什麼');
+    await toggles(416, '#drawer [data-crit="toggle"]', '看每一條');
     await finish(p, r);
     return r;
   }
