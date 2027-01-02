@@ -18,7 +18,9 @@ use foreman::store::{
 use foreman_core::decide::{Event, Note, Status, Was, Why};
 use foreman_core::place::Place;
 use std::path::PathBuf;
-use store_common::{drop_job, dump, move_to, passed, readable, send, temp_dir, to_children};
+use store_common::{
+    drop_job, dump, move_to, passed, questions_as_before, readable, send, temp_dir, to_children,
+};
 
 const T0: Millis = 1_798_434_000_000;
 const DAY: Millis = 86_400_000;
@@ -334,7 +336,7 @@ fn only_you_may_start_it_after_that() {
     assert!(notes.iter().any(|h| gone(&h.note)));
 }
 
-/// 照 `questions` 的格式問一題，24 小時後到期照預設。
+/// 照 `questions` 的格式問一題，24 小時後到期照預設（交完存成升級前的樣子才會等到期）。
 fn ask(text: &str) -> SaidQuestion {
     let option = |key: &str| SaidOption {
         key: key.to_string(),
@@ -350,7 +352,8 @@ fn ask(text: &str) -> SaidQuestion {
         default: "a".to_string(),
         due_hours: 24,
         undoable: true,
-        needs_you: Some(false),
+        // 標要動手讓它停著，交完改回升級前的樣子（`asking`）：這個檔測的是停著等、到期照預設那條路。
+        needs_you: Some(true),
         why: None,
         redo: None,
     }
@@ -375,6 +378,7 @@ impl T {
             ..Act::new(job, Event::Asked { run, count }, Actor::Program)
         };
         self.w.handle().apply(act).unwrap();
+        questions_as_before(&self.db, job, run);
         job
     }
 

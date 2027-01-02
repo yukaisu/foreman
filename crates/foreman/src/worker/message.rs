@@ -203,7 +203,7 @@ pub struct Order {
     /// 沒問過（舊版控制程式寫的）是空的，那一段不印、派工單一字不差。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<Answered>,
-    /// 這件 AI 先替使用者選的題（到期照建議答掉的、使用者之後改選過的）：題目多一段「AI 先替使用者選的」（`parts.rs`），
+    /// 這件 AI 先替使用者選的題（到期或當場照建議答掉的、沿用使用者之前選的、使用者之後改選過的）：題目多一段「AI 先替使用者選的」（`parts.rs`），
     /// 每個 AI 格子都帶，審的 AI 才不會把改選的當成沒照計畫。這次進格問的在 `answers`，不重複。沒有（舊版控制程式寫的）是空的、不印。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub picks: Vec<Picked>,

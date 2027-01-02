@@ -641,7 +641,7 @@ fn a_bad_day_never_starts_at_once() {
 }
 
 /// 你對等著的那件說的話、自己選過的答案，讀過沒讀過都帶到接手的那件，當成還沒送到（下一次叫 AI 會寫進題目）；
-/// 照說的先後排，到期照預設的題不帶。再往後排一次也都還在、不重複。
+/// 照說的先後排，到期照預設的題、沿用你之前選的題不帶（沿用後又改選的帶）。再往後排一次也都還在、不重複。
 #[test]
 fn what_you_said_goes_along() {
     let mut t = t("later-chat");
@@ -652,12 +652,18 @@ fn what_you_said_goes_along() {
          INSERT INTO chat (job_id, who, text, at, run, seq) VALUES ({job}, 'ai', '好', 2, 1, 1);
          INSERT INTO questions (job_id, run, question, default_answer, undoable, asked_at, options, answer, answered_as, answered_at) VALUES
          ({job}, 1, '店名用哪一個？', 'old', 1, 1, '{ASKED}', 'new', 'chosen', 2),
-         ({job}, 1, '沒回的那題', 'old', 1, 1, '{ASKED}', 'old', 'default', 2);"
+         ({job}, 1, '沒回的那題', 'old', 1, 1, '{ASKED}', 'old', 'default', 2);
+         INSERT INTO questions (job_id, run, question, default_answer, undoable, asked_at, options, answer, answered_as, answered_at, kept_from, was)
+         SELECT {job}, 1, '沿用的那題', 'old', 1, 1, '{ASKED}', 'new', 'chosen', 2, min(id), NULL FROM questions WHERE job_id = {job};
+         INSERT INTO questions (job_id, run, question, default_answer, undoable, asked_at, options, answer, answered_as, answered_at, kept_from, was)
+         SELECT {job}, 1, '沿用後改選的', 'old', 1, 1, '{ASKED}', 'new', 'chosen', 5, min(id), 'old' FROM questions WHERE job_id = {job};"
     ));
+    // 沿用你之前選的不算你又說了一次，不帶；沿用之後你又改選的照帶（拿掉 `answers_of` 排除沿用那句會紅）。
     let want = [
         ("英文的也改", 1, None),
         ("回答過「店名用哪一個？」：選「新店名」", 2, None),
         ("還沒讀到的", 3, None),
+        ("回答過「沿用後改選的」：選「新店名」", 5, None),
     ];
     let carried = |t: &T, job| {
         let rows = t.reader().chat_of(job).unwrap();

@@ -14,6 +14,7 @@
 //! - 連按兩下、兩個分頁同時按：寫入只有一條執行緒，先查再寫之間不會插進別的寫入；查到另開的那件還沒結束、選一樣的就回那件。
 //! - 放棄而沒合併過的不給（`picks::where_to`）：沒有改動進過 main，要做就〔重新開啟〕，不多一條路。
 //! - 帶去向（先不做、暫停）的選項不收：那是對原本那件的處置，合併後沒意義。
+//! - 同一題 AI 問過兩次的，只有最新那筆能另開（`repick_at` 先問 `picks::superseded`）：不然兩筆各開一件，「選一樣的回那件」就失效。
 //!
 //! 測試在 `tests/store_repick_later.rs`；`where_to` 的表在 `tests/store_picks.rs`。
 
@@ -67,7 +68,14 @@ fn open_in(tx: &Transaction, now: Millis, act: &RepickLaterAct) -> Result<Reopen
     let kept = kept(tx, row.id)?;
     let no_copy = copyable(tx, row.id, &kept, &table)?.map(NoCopy::repick_why);
     let fixed = fixed_for(tx, row.id, act.question)?;
-    let (can, _) = repick_at(tx, &row, q.run, (&state, &table), fixed.as_ref(), no_copy)?;
+    let (can, _) = repick_at(
+        tx,
+        &row,
+        (act.question, q.run),
+        (&state, &table),
+        fixed.as_ref(),
+        no_copy,
+    )?;
     let ended = match can {
         Can::Elsewhere(ended) => ended,
         // 連按兩下、另一個分頁按過：回那件，什麼都不寫。

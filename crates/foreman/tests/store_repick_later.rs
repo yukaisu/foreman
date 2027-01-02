@@ -9,6 +9,7 @@
 //!    巡查替它開的補答不算；那件做完後選一樣的不收、選第三個能開。
 //! 3. 不收的：畫面過期、同一個答案、不在選項、別件的題、不是照建議答的、帶去向的、還沒合併、放棄而沒合併過、
 //!    步驟表改版的工作、合併後收尾時併進別件的；什麼都沒寫。〔確定改選〕碰到已合併的也不收。
+//!    同一題 AI 問過兩次、都照建議答的：較舊那筆不開，最新那筆照開。
 //! 4. 做完、沒有 PR 的：說明寫「已經做完」、不寫「已經在 main 上」；停在收尾的寫「已經收尾」；合併前改選過的，說明與紀錄寫合併時的答案。
 //! 5. 新那件的標題：太長截原標題那段；選項帶換行壓成一行、太長截選項那段，總長不超過上限。原本那件沒寫風險理由、
 //!    照表會跳過核准計畫的，補「風險沿用原工作」那句。
@@ -633,6 +634,32 @@ fn refused_repicks_later_write_nothing() {
 
     assert_eq!(jobs(&w), count + 2, "只多了測試自己開的兩件");
     same(&w);
+}
+
+/// 同一題 AI 在實作那格問過兩次、都當場照建議答掉，合併後改選：較舊那筆不開（改最新那筆），最新那筆照開
+/// （拿掉 `repick_at` 擋較舊那筆那道，兩筆會各開一件，「選一樣的回那件」就失效）。
+#[test]
+fn only_the_latest_copy_of_a_question_opens_a_new_job() {
+    let mut w = World::empty("repick_later_latest");
+    w.publish(snapshot_of(TABLE, "做一件事"));
+    let id = w.open("問兩次", TITLE, TABLE, true);
+    to_code(&w, id);
+    let old = ask(&w, id);
+    let new = ask(&w, id);
+    assert_ne!(old, new);
+    finish(&w, id);
+    w.sql
+        .execute("UPDATE prs SET state = 'merged' WHERE job_id = ?1", [id])
+        .unwrap();
+    let count = jobs(&w);
+    assert_eq!(
+        refused(repick_later(&w, id, old, "b", "a")),
+        foreman::store::picks::NEWER
+    );
+    assert_eq!(jobs(&w), count, "較舊那筆沒開");
+    let opened_job = opened(repick_later(&w, id, new, "b", "a"));
+    assert_ne!(opened_job, id);
+    assert_eq!(jobs(&w), count + 1);
 }
 
 /// 做完、沒有 PR 的：說明寫「已經做完」、不寫「已經在 main 上」；太長的標題截原標題那段、加「…」。

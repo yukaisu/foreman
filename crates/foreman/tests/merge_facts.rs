@@ -483,6 +483,7 @@ fn a_review_from_before_the_step_was_skipped_is_not_shown() {
 }
 
 /// 你沒回、照預設做的題列出題目與選的字；你自己選的不列；選項讀不懂時給存的代號。
+/// 同一句題目只看最新那列：AI 重問、都照預設答的只列一次；最新那列是你選的或沿用你的，整題不列。
 #[test]
 fn only_questions_settled_by_the_default_are_listed() {
     let mut f = flow("facts-default", ai(&[]));
@@ -494,6 +495,9 @@ fn only_questions_settled_by_the_default_are_listed() {
         ("舊模型要不要留著？", options, "default"),
         ("欄名用哪個？", options, "chosen"),
         ("排序照什麼？", r#"[{"key":"a"}]"#, "default"),
+        ("舊模型要不要留著？", options, "default"),
+        ("分隔用什麼？", options, "default"),
+        ("分隔用什麼？", options, "chosen"),
     ] {
         sql(
             &f,
@@ -503,7 +507,7 @@ fn only_questions_settled_by_the_default_are_listed() {
             ),
         );
     }
-    let want = json!([{"q": "舊模型要不要留著？", "a": "留著，可以切回"}, {"q": "排序照什麼？", "a": "a"}]);
+    let want = json!([{"q": "排序照什麼？", "a": "a"}, {"q": "舊模型要不要留著？", "a": "留著，可以切回"}]);
     assert_eq!(panel(&f, job)["facts"]["defaulted"], want);
 }
 

@@ -311,7 +311,8 @@ fn question_scenario(
             default: "csv".to_string(),
             due_hours: 12,
             undoable: true,
-            needs_you: Some(false),
+            // 標要動手讓它停著，交完改回升級前的樣子：測的是到期照預設、按〔選項〕那兩條路（不用動手的題交出來就當場答掉）。
+            needs_you: Some(true),
             why: None,
             redo: None,
         }],
@@ -322,6 +323,7 @@ fn question_scenario(
         ..Act::new(job, Event::Asked { run: 1, count: 1 }, Actor::Program)
     })
     .map_err(|e| e.to_string())?;
+    store_common::questions_as_before(&db, job, 1);
     // 照預設那幾種：巡查的時間跳過期限；選項那幾種：期限還早，只等 10 秒。
     let late = if chosen { 0 } else { 13 * 3_600_000 };
     let when = |round: i64| at(round) + late;

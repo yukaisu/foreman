@@ -131,7 +131,7 @@ fn a_put_off_choice_comes_back_with_the_answer() {
         }
         Answer::asking(
             json!({"summary": {"asks": "現在測還是等設備？"}, "questions": [{
-            "text": "現在測還是等設備？", "context": "設備月底到", "due_hours": 24, "undoable": true, "needs_you": false, "default": "now",
+            "text": "現在測還是等設備？", "context": "設備月底到", "due_hours": 24, "undoable": true, "needs_you": true, "default": "now",
             "options": [
                 {"key": "now", "text": "現在測", "outcome": "先用舊的測", "recommended": true},
                 {"key": "later", "text": "延後", "outcome": "到貨再測", "recommended": false,

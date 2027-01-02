@@ -146,7 +146,7 @@ fn a_line_while_a_question_is_open_waits_for_the_answer() {
             Answer::asking(json!({
                 "summary": {"asks": "匯出前要問一件事"},
                 "questions": [{"text": "要匯出成哪種格式？", "options": options, "default": "csv",
-                               "due_hours": 12, "undoable": true, "needs_you": false}],
+                               "due_hours": 12, "undoable": true, "needs_you": true}],
             }))
         } else {
             Answer::passed(json!({}))
