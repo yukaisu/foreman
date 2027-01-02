@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cells, parseMd, pieces } from '../js/md.js';
+import { fileLinks } from '../js/views.js';
 
 test('五種區塊各認得一例', () => {
   const got = parseMd('# 大標\n### 小標 ###\n- 一\n* 二\n1. 甲\n2) 乙\n\n| a | b |\n|---|:-:|\n| 1 | 2 |\n```\nx = 1\n```\n普通一行\n接著一行');
@@ -71,9 +72,10 @@ test('縮排的程式碼框（巢狀清單底下）照樣認得', () => {
 });
 
 // 行內：每一例把結果的字接回去，除了粗體的星號與成對的反引號，一個字都不能少。
+// 反引號裡剛好是產出清單上的檔名標成 file（畫成點得動的）。
 const code = (text) => ({ t: 'code', text });
 const bold = (...parts) => ({ t: 'b', parts });
-const back = (ps) => ps.map((p) => (typeof p === 'string' ? p : p.t === 'code' ? `\`${p.text}\`` : `**${back(p.parts)}**`)).join('');
+const back = (ps) => ps.map((p) => (typeof p === 'string' ? p : p.t === 'code' || p.t === 'file' ? `\`${p.text}\`` : `**${back(p.parts)}**`)).join('');
 test('行內認粗體與反引號，其他星號照原字，字不丟', () => {
   const cases = [
     ['**你要的**：加一個搜尋框', [bold('你要的'), '：加一個搜尋框']],
@@ -99,4 +101,33 @@ test('行內碰到很長的星號、反引號不卡住、不當掉', () => {
   const t0 = performance.now();
   for (const text of ['*'.repeat(20000), `**${'a'.repeat(20000)}`, '**a'.repeat(7000), '** '.repeat(7000), '`'.repeat(20000)]) assert.equal(back(pieces(text)), text);
   assert.ok(performance.now() - t0 < 3000, '超過 3 秒');
+});
+
+const file = (text) => ({ t: 'file', text });
+
+test('反引號裡的字跟產出清單上的檔名一字不差才標成 file，粗體與表格格子裡的也算，字不丟', () => {
+  const names = new Set(['對照表.md', '2026 圖.png']);
+  const cases = [
+    ['長表在 `對照表.md`，再看 `對照表.md`', ['長表在 ', file('對照表.md'), '，再看 ', file('對照表.md')]],
+    ['**見 `2026 圖.png`**', [bold('見 ', file('2026 圖.png'))]],
+    ['`CLAUDE.md` 不在清單', [code('CLAUDE.md'), ' 不在清單']],
+    ['`lines/x/對照表.md` 寫成路徑', [code('lines/x/對照表.md'), ' 寫成路徑']],
+    ['`對照表.MD` 大小寫不同', [code('對照表.MD'), ' 大小寫不同']],
+    ['` 對照表.md` 多一格', [code(' 對照表.md'), ' 多一格']],
+    ['對照表.md 沒包反引號', ['對照表.md 沒包反引號']],
+  ];
+  for (const [text, want] of cases) {
+    assert.deepEqual(pieces(text, names), want, text);
+    assert.equal(back(pieces(text, names)), text, `「${text}」少了字`);
+  }
+  assert.deepEqual(cells('| `對照表.md` | 長表 |').map((c) => pieces(c, names)), [[file('對照表.md')], ['長表']]);
+  assert.deepEqual(pieces('看 `對照表.md`'), ['看 ', code('對照表.md')], '沒給清單');
+});
+
+test('點得動的只收產出清單裡打得開的檔（「其他」不算）；沒有清單、清單空、全是打不開的就沒有可點的', () => {
+  const out = (...files) => ({ dir: '/x', files });
+  const f = (name, kind) => ({ name, kind });
+  const got = fileLinks({ id: 1 }, out(f('a.md', 'text'), f('b.csv', 'table'), f('c.png', 'image'), f('d.zip', 'other')));
+  assert.deepEqual([...got.names], ['a.md', 'b.csv', 'c.png']);
+  for (const none of [null, undefined, out(), out(f('d.zip', 'other'))]) assert.equal(fileLinks({ id: 1 }, none), null);
 });
