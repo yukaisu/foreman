@@ -431,6 +431,16 @@ pub struct ReopenAct {
     pub actor: Actor,
 }
 
+/// 合併後（或收尾、做完後）改選 AI 先照建議選掉的一題，另開一件去改（網頁〔另開一件去改〕，規則在 `repick_later.rs`）。
+/// `now_key` 是畫面看到的答案：跟資料檔不一樣回畫面過期（原本那件的版本不動，不比版本號）。只有網頁按得到，記成網頁。
+#[derive(Debug, Clone)]
+pub struct RepickLaterAct {
+    pub job: JobId,
+    pub question: i64,
+    pub key: String,
+    pub now_key: String,
+}
+
 /// 重新開啟的結果。`Refused` 是不收的原因，給人看；什麼都沒寫。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reopening {

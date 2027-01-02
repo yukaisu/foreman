@@ -23,6 +23,7 @@ pub mod cmd_board;
 pub mod cmd_claude_check;
 pub mod cmd_job;
 pub mod cmd_mainline;
+pub mod cmd_note;
 pub mod cmd_notify;
 pub mod cmd_outputs;
 pub mod cmd_outputs_move;

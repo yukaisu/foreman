@@ -663,6 +663,7 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
                     | Note::StartPressed
                     | Note::Dropped { .. }
                     | Note::Reopened { .. }
+                    | Note::RepickedLater { .. }
                     | Note::Retitled { .. }
                     | Note::StreamChanged { .. }
                     | Note::TypeChanged { .. }

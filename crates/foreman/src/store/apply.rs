@@ -92,6 +92,8 @@ pub(super) mod prevent;
 pub(super) mod rearrange;
 #[path = "reopen.rs"]
 pub(super) mod reopen;
+#[path = "repick_later.rs"]
+pub(super) mod repick_later;
 #[path = "settle_wait.rs"]
 pub(super) mod settle_wait;
 #[path = "settled.rs"]
@@ -2485,12 +2487,14 @@ fn repickable(tx: &Transaction, job: JobId, id: i64) -> Result<Option<Repickable
 }
 
 /// 改選那題時 `picks::where_to` 要的：工作現在的樣子、問那題那次執行在哪一格。只讀。
+/// `fixed`、`no_copy` 只有合併後改選另開（`repick_later.rs`）會查、會給；〔確定改選〕碰到另開那兩種一律不收，給 `None` 就好。
 pub(super) fn repick_at(
     conn: &Connection,
     row: &Loaded,
     q_run: u64,
-    job: &Job,
-    table: &Table,
+    (job, table): (&Job, &Table),
+    fixed: Option<&picks::Fixed>,
+    no_copy: Option<&'static str>,
 ) -> Result<(picks::Can, bool), StoreError> {
     let merged: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM prs WHERE job_id = ?1 AND state = 'merged')",
@@ -2523,6 +2527,8 @@ pub(super) fn repick_at(
         started: row.started,
         merged,
         left_now,
+        fixed,
+        no_copy,
     };
     Ok((picks::where_to(&now, q_step, q_run), merged))
 }
@@ -2564,7 +2570,7 @@ fn repick(
     };
     let was_text = text_of(&q.answer);
     let (table, state) = thaw(tx, &row)?;
-    let (can, _) = repick_at(tx, &row, q.run, &state, &table)?;
+    let (can, _) = repick_at(tx, &row, q.run, (&state, &table), None, None)?;
     let changed = tx.execute(
         "UPDATE questions SET answer = ?2, answered_as = 'chosen', answered_by = 'web', answered_at = ?3, \
          was = coalesce(was, answer) WHERE id = ?1 AND answer = ?4",
@@ -2583,30 +2589,14 @@ fn repick(
     };
     let actor = Actor::Web { seen: row.version };
     let (computed, sent_back) = match &can {
-        picks::Can::Not(_) => return Err(not_now()),
+        // 合併、收尾、做完的改選另開一件，走 `repick_later.rs`，這裡不收。
+        picks::Can::Not(_) | picks::Can::Elsewhere(_) | picks::Can::Fixed(_) => {
+            return Err(not_now());
+        }
         picks::Can::Redo(to) => {
-            let redo = q
-                .redo
-                .as_deref()
-                .map(|r| format!("，照這個重做{r}"))
-                .unwrap_or_default();
-            // 歷史的 `was` 寫這次改之前的答案；給 AI 的這句比的是 AI 原本的建議（改第二次以上時兩者不同）。
-            let said = if key == q.ai {
-                format!(
-                    "使用者把「{}」這題改回你原本建議的「{}」（中間改選過「{was_text}」）{redo}。",
-                    q.text, picked.text
-                )
-            } else {
-                format!(
-                    "使用者把「{}」這題改成「{}」（原本照你的建議是「{}」）{redo}。",
-                    q.text,
-                    picked.text,
-                    text_of(&q.ai)
-                )
-            };
             let event = Event::Redo {
                 to: *to,
-                note: said,
+                note: redo_said(&q, key, &picked.text, &was_text),
             };
             let sent_back = grant::sent_back(tx, &row, &event)?;
             let computed = walk(tx, &row, &event).map(|w| {
@@ -2642,6 +2632,28 @@ fn repick(
             (goes, &picked.text, "web"),
             applied,
         ),
+    }
+}
+
+/// 改選回到問那題那一格時給 AI 的一句（改成 `key`，字是 `picked`）。歷史的 `was` 寫這次改之前的答案（`was_text`）；
+/// 這句比的是 AI 原本的建議（`q.ai`，改第二次以上時兩者不同）。
+fn redo_said(q: &Repickable, key: &str, picked: &str, was_text: &str) -> String {
+    let redo = (q.redo.as_deref())
+        .map(|r| format!("，照這個重做{r}"))
+        .unwrap_or_default();
+    let ai_text = (q.options.iter())
+        .find(|o| o.key == q.ai)
+        .map_or(q.ai.as_str(), |o| o.text.as_str());
+    if key == q.ai {
+        format!(
+            "使用者把「{}」這題改回你原本建議的「{picked}」（中間改選過「{was_text}」）{redo}。",
+            q.text
+        )
+    } else {
+        format!(
+            "使用者把「{}」這題改成「{picked}」（原本照你的建議是「{ai_text}」）{redo}。",
+            q.text
+        )
     }
 }
 
@@ -3964,7 +3976,7 @@ pub(super) fn pick_upgrade(conn: &mut Connection, act: &PickAct) -> Result<Appli
     })
 }
 
-fn is_upgrade(tx: &Transaction, job: JobId) -> Result<bool, StoreError> {
+fn is_upgrade(tx: &Connection, job: JobId) -> Result<bool, StoreError> {
     let sql = "SELECT EXISTS (SELECT 1 FROM upgrades WHERE job_id = ?1)";
     Ok(tx.query_row(sql, [job], |r| r.get(0))?)
 }

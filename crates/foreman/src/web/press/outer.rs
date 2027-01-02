@@ -1,7 +1,7 @@
 //! 沒有所屬工作的按鈕：改版報告的〔判錯了，退回〕（B61）、〔照這樣換〕（B62）、拿不準時的做法（B67），
 //! 系統通知的〔看完了〕（B27 `notice_seen`）、「收尾」裡關掉的剩事的〔拿回來〕（B81）、
 //! 還沒處理的剩事的〔做好了〕〔不用做〕（B98、B99，規則在 `store/leftovers.rs` 的 `settle`）、做完的結果的〔看完了〕（B100 `result_seen`），
-//! 新面板的〔新增工作〕（B92 `job_new`，內容放在 `input`，規則在 `store/lane.rs`），
+//! 新面板的〔新增工作〕（B92 `job_new`，內容放在 `input`，規則在 `store/lane.rs`；從記下的事開的多帶 `note`），
 //! 新面板的兩個開關〔條件到了自己開始〕〔不管每天額度〕（B93、B94，規則在 `store/pace.rs`），
 //! 「避免再犯」那一頁的六顆（B101、B102，設定與內容在 `prevent_press.rs`、規則在 `store/prevent.rs`），
 //! 每日整理的反應、看過、〔變成工作〕（B49、B54；是哪一則放在 `input`），
@@ -120,7 +120,7 @@ pub const OUTER_ROWS: &[Outer] = &[
         action: "job_new",
         check_fields: &[],
         input: &[
-            "title", "purpose", "project", "stream", "type", "parent", "start",
+            "title", "purpose", "project", "stream", "type", "parent", "start", "note",
         ],
     },
     Outer {
@@ -359,11 +359,12 @@ pub fn press(
     if row.action == "job_new" {
         let input = &all["input"];
         let text = |k: &str| input[k].as_str().unwrap_or_default().to_string();
-        let (parent, start) = (&input["parent"], input["start"].as_bool());
-        let (true, Some(start)) = (parent.is_null() || parent.is_i64(), start) else {
+        let (parent, start, note) = (&input["parent"], input["start"].as_bool(), &input["note"]);
+        let numbers = [parent, note].iter().all(|v| v.is_null() || v.is_i64());
+        let (true, Some(start)) = (numbers, start) else {
             return Err(reply::refused(
                 "failed",
-                "送出的內容沒寫要不要馬上開始，或指揮線寫的不是編號",
+                "送出的內容沒寫要不要馬上開始，或指揮線、記下的事寫的不是編號",
             ));
         };
         let act = LaneNew {
@@ -376,7 +377,7 @@ pub fn press(
             start,
         };
         let reader = Reader::open(db).map_err(reply::server)?;
-        let o = h.open_lane_job(act).map_err(|e| reply::of_store(&e))?;
+        let o = (h.open_lane_job_from(act, note.as_i64())).map_err(|e| reply::of_store(&e))?;
         // 回開好的那件，畫面靠它打開說明。
         return super::back(&reader, o.job, o.version, now, gate).map(|(reply, _)| (reply, None));
     }

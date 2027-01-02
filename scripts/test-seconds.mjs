@@ -28,7 +28,7 @@ const quoted = (s) => (s.length < 2 ? blank(s) : `"${blank(s.slice(1, -1))}"`);
 class Unreadable extends Error {}
 
 // 回 { code, notes }：code 跟原文一樣長；notes 是行尾註解 [{ at, text }]。
-function stripRust(text) {
+export function stripRust(text) {
   const notes = [];
   const token = /\/\/[^\n]*|\/\*|(?<!\w)(?:b|c)?r(#*)"|"[^"\\]*(?:\\[^][^"\\]*)*"|"|'(?:\\(?:u\{[^}]*\}|x[0-9a-fA-F]{2}|[^])|[^\\'\n])'/gu;
   let code = '';
@@ -61,7 +61,7 @@ function stripRust(text) {
 // 這些字後面的 / 是正規表示式的開頭，不是除號。
 const BEFORE_REGEX = new Set(['return', 'typeof', 'case', 'in', 'of', 'delete', 'void', 'throw', 'new', 'else', 'do', 'await', 'yield', 'instanceof']);
 
-function stripJs(text) {
+export function stripJs(text) {
   const notes = [];
   const sticky = (re) => (i) => { re.lastIndex = i; return re.exec(text)?.[0]; };
   const word = sticky(/[\p{L}\p{N}_$]+/uy);

@@ -1173,6 +1173,20 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"redone","step":7,"to":3}"#,
         ),
         (
+            Note::RepickedLater {
+                from: 713,
+                question: 9,
+                text: "匯出成哪種格式？".into(),
+                was: "CSV".into(),
+                now: "JSON".into(),
+                now_key: "json".into(),
+            },
+            concat!(
+                r#"{"kind":"repicked_later","from":713,"question":9,"text":"匯出成哪種格式？","#,
+                r#""was":"CSV","now":"JSON","now_key":"json"}"#
+            ),
+        ),
+        (
             Note::WakeStarted {
                 step: 0,
                 run: 2,
@@ -1314,7 +1328,8 @@ fn note_index(note: &Note) -> usize {
         Note::PressedForYou { .. } => 63,
         Note::Stalled { .. } => 64,
         Note::Redone { .. } => 65,
-        Note::DigestJoined { .. } => 66,
+        Note::RepickedLater { .. } => 66,
+        Note::DigestJoined { .. } => 67,
     }
 }
 
@@ -1368,7 +1383,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 67, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 68, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

@@ -51,6 +51,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Rejected { .. } => "rejected",
         Note::Retried { .. } => "retried",
         Note::Redone { .. } => "redone",
+        Note::RepickedLater { .. } => "repicked_later",
         // 重跑與退回去修各寫一句，各要一個樣本。
         Note::Recovered {
             how: RecoverHow::Again,
@@ -618,6 +619,17 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 2 格 extra-check 因為改選，回到第 1 格 look 重做",
         ),
         (
+            Note::RepickedLater {
+                from: 713,
+                question: 3,
+                text: "匯出成哪種格式？".into(),
+                was: "CSV".into(),
+                now: "Excel".into(),
+                now_key: "xlsx".into(),
+            },
+            "從工作 713 改選另開：「匯出成哪種格式？」當時選「CSV」，改成「Excel」",
+        ),
+        (
             Note::TakenToEditor { step: 1 },
             "第 2 格 extra-check 拿到編輯器改",
         ),
@@ -633,7 +645,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 2 格 extra-check 在編輯器說不改了",
         ),
     ];
-    covers(&samples, note_kind, 62);
+    covers(&samples, note_kind, 63);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
