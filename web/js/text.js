@@ -146,6 +146,9 @@ function span(from, now) {
   return `${Math.floor(hr / 24)} 天`;
 }
 
+// 「3 小時」：從 from 到 now 過了多久；不是數字回 null。
+export const lasted = (from, now) => span(from, now);
+
 // 「等了 3 小時」
 export function waited(since, now) {
   const s = span(since, now);
@@ -748,7 +751,7 @@ export function resultText(reply) {
 // ---- 晚點提醒的選項 ----
 
 // 某個時區裡的年月日時分與星期幾（拿 Intl 算，不靠瀏覽器時區）。
-function partsIn(ms, timeZone) {
+export function partsIn(ms, timeZone) {
   const p = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23' }).formatToParts(new Date(ms));
   const get = (t) => p.find((x) => x.type === t)?.value;
   return { y: +get('year'), m: +get('month'), d: +get('day'), h: +get('hour'), min: +get('minute'), wd: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday')) };
@@ -1037,6 +1040,27 @@ export const RETRY_ACTION = {
   wait_ci: ['等自動檢查', '等到結果'],
   merge: ['合併', '合成'],
 };
+// 控制程式自己做的那一格在做哪個動作（`ai.step.action`）→ 卡上那句；重試中的卡用 `retryName`，跟說明那句接得上。
+// 格式說明「`ai`」那節 `step` 的 `action` 的第二份（format-sync 測試比代號）；名單外的寫「控制程式在做：<代號>」。
+export const STEP_SAY = {
+  upgrade_wait: '等改版前在跑的工作停下',
+  upgrade_list: '列出要換版的舊工作',
+  upgrade_check: '檢查換版的判斷',
+  upgrade_apply: '把舊工作換到新版',
+  open_workspace: '準備工作資料夾',
+  open_branch: '開工作分支',
+  check_words: '查用字',
+  run_checks: '這台在跑檢查',
+  probe_project: '第一次檢查專案',
+  collect_changes: '收集改動',
+  push_branch: '推上 GitHub',
+  open_pr: '開 PR',
+  wait_ci: '等 GitHub 跑自動檢查',
+  merge: '合併中',
+  cleanup: '收拾工作資料夾',
+};
+export const stepSay = (action) => own(STEP_SAY, action) ?? `控制程式在做：${typeof action === 'string' && action ? action : '不知道哪一步'}`;
+
 // 這個動作是你按了什麼才跑的（`ai.retry.after_you`）→ [按過／勾過, 按鈕名]。同上那段 `after_you` 的第二份；不認得的當成 null。
 export const RETRY_AFTER_YOU = {
   pr_merge: ['按過', '合併'],

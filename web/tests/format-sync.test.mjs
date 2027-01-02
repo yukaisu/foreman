@@ -234,6 +234,16 @@ test('重試中的動作與「你按過什麼」代號跟格式說明「`retry` 
   assert.deepEqual(Object.keys(RETRY_AFTER_YOU).sort(), codesIn(lead, '`after_you` 是這個動作是不是你按過才做的：').sort());
 });
 
+test('控制程式步驟的名稱表（`STEP_SAY`）跟格式說明「`ai`」那節 `step` 的動作代號一樣', async () => {
+  const { STEP_SAY } = await import('../js/text.js');
+  const lines = doc.split('\n').filter((l) => l.startsWith('`step` 是現在停在哪種步驟'));
+  assert.equal(lines.length, 1, '格式說明要剛好一行以「`step` 是現在停在哪種步驟」開頭');
+  const lead = '`action` 是控制程式做哪個動作：';
+  const codes = [...lines[0].split(lead)[1].split('；')[0].matchAll(/`([a-z_]+)`/g)].map((m) => m[1]);
+  assert.ok(codes.length >= 10, codes.join());
+  assert.deepEqual(Object.keys(STEP_SAY).sort(), codes.sort());
+});
+
 test('做到好停在合併的原因代號跟格式說明「### `through`」那段一樣', async () => {
   const { THROUGH_STOP } = await import('../js/text.js');
   const line = doc.split('\n').find((l) => l.startsWith('`why` 是第一個中的原因：'));

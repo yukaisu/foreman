@@ -13,6 +13,7 @@
 //   搬過來的：最上面的提醒寫全文與〔複製〕、頁尾額度、不重新整理也跟著變、重新整理後記得排法與篩選，寬 390 與 1200；截圖 work-moved-*.png
 //   每日整理：〔新〕、停在最新那天、換一天、按反應鈕後重畫、自動送一次看過、Esc 焦點回那顆，寬 390 與 1200；截圖 work-digest-*.png
 //   系統通知：件數、還沒看與看過的兩頁、〔看完了〕後移到看過的、看過那則看全文再回清單，寬 390 與 1200；截圖 work-notice-*.png
+//   截止日與後面幾件在等它：三種排法的字、剩 3 天以內才紅、收著的標題寫幾件快到期、小卡不寫後面幾件、點開的說明那列，寬 390 與 1200；截圖 work-due-*.png
 //   另一個 AI 在查停下的原因：卡在執行中那區、寫最晚幾點有結果，點開有失敗卡與〔重試〕，寬 390 與 1200；截圖 work-checking-*.png
 //   還沒開成工作的事：入口件數、照專案分組、記一句、劃掉、拿回來後清單跟著變、不分專案不帶專案、展開、焦點回入口、沒配對按不動，寬 390 與 1280；截圖 work-notes-*.png
 //   原本首頁還在用的六樣：每日整理、步驟表換新版、系統通知、收尾、系統提醒全文、帳號額度，在新面板各找得到
@@ -33,10 +34,32 @@ const MIN_PX = 12;
 const ready = (page) => page.waitForSelector('body[data-ready="yes"]', { timeout: 20_000 });
 const loadFx = async (name) => JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${name}.json`), 'utf8'));
 
-// 期望值從假資料原文算，不經過 work-data.js。
-function expected(s) {
+// 看不出在等什麼：本週、沒有自己那句的狀態（在等待、在做、不認得的狀態、停在關卡卻沒有 you），也對不上任何認得的等法
+// （要等的東西、收尾在等你談完、被擋、重試中、AI 或控制程式真的在跑、等底下的工作），
+// 從 changed_at 與 ai.step.since 較晚那刻起停滿 10 分鐘（格式說明「`ai`」的 `step`）。
+const ODD_MS = 10 * 60_000;
+function odd(j, now) {
+  if (!Number.isFinite(now) || j.you || j.card?.wait) return false;
+  // 有自己那句的去處與狀態；其他（含不認得的狀態、停在關卡卻沒有 you）往下照停在哪一步判。
+  if (['done', 'dropped', 'paused', 'undecided', 'later'].includes(j.place) || ['not_started', 'snoozed', 'ai_gone', 'finished', 'checking'].includes(j.state)) return false;
+  const w = j.waits_for;
+  const a = j.ai ?? {};
+  if (j.state === 'waiting') {
+    if (w?.jobs?.length || Number.isFinite(w?.until) || w?.leftovers || a.step?.kind === 'wrap_up') return false;
+  } else {
+    if (j.kind === 'umbrella' && a.running === false && !a.blocked) return false;
+    if (a.blocked) return false;
+    if (j.state === 'working' && (Number.isFinite(a.retry?.attempt) || a.step?.kind === 'children' || (['ai', 'program'].includes(a.step?.kind) && a.running === true))) return false;
+  }
+  const times = [j.changed_at, a.step?.since].filter(Number.isFinite);
+  return !times.length || now - Math.max(...times) >= ODD_MS;
+}
+
+// 期望值從假資料原文算，不經過 work-data.js。now 是那份假資料的 now（畫面照它算停了多久）。
+function expected(s, now) {
   const unreadable = (j) => j.state === 'failed' && j.you?.kind === 'unreadable';
-  const need = (j) => unreadable(j) || (['needs_you', 'failed'].includes(j.state) && !!j.you);
+  const stuck = (j) => !Number.isFinite(s.stalled_since) && odd(j, now);
+  const need = (j) => unreadable(j) || (['needs_you', 'failed'].includes(j.state) && !!j.you) || stuck(j);
   const over = (j) => !unreadable(j) && (['done', 'dropped'].includes(j.place) || j.state === 'finished');
   // 新的：停下等你、還沒看過這一輪的（看過＝這件的 seen_at 與整包的 last_seen_all_at 較晚那個晚於開始等你的時間）；
   // 開好沒人動過（沒搬來、去處沒換過）、也還沒看過的也算。看過還沒回：停下等你、看過了的。
@@ -44,7 +67,8 @@ function expected(s) {
   const unseen = (j, since) => !marks(j).length || (Number.isFinite(since) && Math.max(...marks(j)) < since);
   const untouched = (j) => !j.card?.wait && j.moved_from === null && j.place_since <= j.created_at && unseen(j, j.created_at)
     && (j.place === 'undecided' || (j.place === 'this_week' && j.state === 'not_started' && j.approved_waiting_start !== true));
-  const fresh = (j) => untouched(j) || (need(j) && unseen(j, Number.isFinite(j.you?.since) ? j.you.since : j.changed_at));
+  const since = (j) => (stuck(j) ? Math.max(...[j.changed_at, j.ai?.step?.since].filter(Number.isFinite)) : Number.isFinite(j.you?.since) ? j.you.since : j.changed_at);
+  const fresh = (j) => untouched(j) || (need(j) && unseen(j, since(j)));
   const seen = (j) => need(j) && !fresh(j);
   // 指揮線不出卡，在自己那排；need、fresh、seen 只算卡片，needLeads、freshLeads、seenLeads 是那排裡的。
   const open = s.jobs.filter((j) => !over(j) && j.kind !== 'umbrella');
@@ -59,7 +83,7 @@ function expected(s) {
 function layoutFaults() {
   const bad = [];
   const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
-  for (const el of document.querySelectorAll('.ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b), #find :is(.fh b, .fnm, .fst), .entry, .wg :is(h4, h5, .n, .btn), .nt-add .btn, .nt-g > summary :is(b, .n), .nt-g .it .btn, .alert :is(.at, .go), .quota :is(b, .qn, .qs)')) {
+  for (const el of document.querySelectorAll('.dline, .drawer .due, .behind, .soon-n, .ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b), #find :is(.fh b, .fnm, .fst), .entry, .wg :is(h4, h5, .n, .btn), .nt-add .btn, .nt-g > summary :is(b, .n), .nt-g .it .btn, .alert :is(.at, .go), .quota :is(b, .qn, .qs)')) {
     if (!el.getClientRects().length) continue;
     const r = el.getBoundingClientRect();
     const holder = el.closest('.card, .mini, .lrow, .lead, .leadbar, .tray, .band, .grp, .drawer, .foot, #ended, #small, #find, .scope, #entries, .alert') ?? document.body;
@@ -175,8 +199,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
 
   async function fixture(b, name, width) {
     const r = { bad: [], consoleErrors: [], n: 0 };
-    const { snapshot } = await loadFx(name);
-    const want = expected(snapshot);
+    const { snapshot, now } = await loadFx(name);
+    const want = expected(snapshot, now);
     const p = await openWork(b, width, name);
     const { page } = p;
     await ready(page);
@@ -229,6 +253,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
         for (const j of s.jobs) if (j.card) j.card.name = null;
         const [first] = s.jobs;
         // 〔做到好〕的標示也一起擠：開著、停下來、沒按過輪著來。
+        // 截止日框與「後面 N 件」也一起擠：過了、快到期、還早輪著來。
+        s.jobs.forEach((j, i) => { j.card = { ...j.card, name: null, due: ['2026-12-07', '2026-12-11', '2026-12-17'][i % 3], behind: i % 2 ? 12 : 0 }; });
         s.jobs.forEach((j, i) => { j.through = [null, { at: s.at, stopped: null }, { at: s.at, stopped: { why: 'other', raw: null } }][i % 3]; });
         s.jobs.forEach((j, i) => { j.title = i % 2 ? zh : `feat(${'verylongunbrokenword'.repeat(4)}): ${j.title}`; });
         for (let i = 0; i < 12; i++) s.jobs.push({ ...first, id: 9001 + i, kind: 'umbrella', state: 'working', you: null, title: i ? zh : 'x'.repeat(90) });
@@ -255,13 +281,76 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
+  // 截止日與後面幾件在等它：假資料原本只有 412 有（剩 8 天、1 件），另外塞剩 2 天、過了 1 天，收著的區塊塞快到期與不快到期的各一。
+  // 假資料的 now 是台北 12/9。期望值照塞進去的寫，不經過 work-data.js。
+  async function dues(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`截止日 寬 ${width}：${what}`); };
+    const set = { 412: ['2026-12-17', 1], 414: ['2026-12-11', 2], 416: ['2026-12-08', 0], 420: ['2026-12-11', 2], 443: ['2026-12-17', 0], 418: ['2026-12-17', 0], 461: [null, 3] };
+    // 418、461 拿掉類型與進度：卡片最下面那行只剩截止日、只剩「後面 N 件」時，整行照樣要畫。
+    const bare = { 418: 'make', 461: 'result' };
+    const box = {
+      edit(s) {
+        for (const j of s.jobs) {
+          if (bare[j.id]) { j.progress = null; j.through = null; j.card = { column: bare[j.id] }; }
+          // 416 的說明裡放一段「做到好，停下來了」的長原因（class 叫 due），截止日的樣式不能蓋到它。
+          if (j.id === 416) j.through = { at: s.at, stopped: { why: 'look_first', raw: '很長的停下原因'.repeat(20) } };
+          if (set[j.id]) j.card = { ...j.card, due: set[j.id][0], behind: set[j.id][1] };
+        }
+      },
+    };
+    const p = await openWork(b, width, 'normal', { before: serve(box) });
+    const { page } = p;
+    await ready(page);
+    await changed(page, box);
+    const text = { 412: '剩 8 天（12/17）', 414: '剩 2 天（12/11）', 416: '過了 1 天（12/8）', 418: '剩 8 天（12/17）', 420: '剩 2 天（12/11）', 443: '剩 8 天（12/17）', 461: '' };
+    const soon = [414, 416, 420];
+    await measureAll(page, `截止日 寬 ${width}`, r, {
+      shot: `due-${width}`,
+      narrow: width < 640,
+      each: async (l, at) => {
+        const got = await page.$$eval('#main [data-id]:not(.lead)', (els) => els.flatMap((e) => {
+          const due = e.querySelector('.dline');
+          const behind = e.querySelector('.behind');
+          return due || behind ? [[Number(e.dataset.id), due?.textContent ?? '', due?.classList.contains('soon') ?? false, behind?.textContent ?? '', e.classList.contains('mini')]] : [];
+        }));
+        // 四欄與橫帶收著的是小卡，只寫截止日；分組清單收著的是一列，「後面 N 件」照寫。
+        const want = Object.keys(set).map(Number).map((id) => {
+          const mini = l !== '2' && (id === 420 || id === 443);
+          return [id, text[id], soon.includes(id), !mini && set[id][1] ? `後面 ${set[id][1]} 件在等它` : '', mini];
+        });
+        const sorted = (rows) => JSON.stringify(rows.sort((x, y) => x[0] - y[0]));
+        if (sorted(got) !== sorted(want)) r.bad.push(`${at}：卡上的截止日與後面幾件該是 ${sorted(want)}，現在 ${sorted(got)}`);
+        const reds = await page.$$eval('#main .dline', (els) => els.map((e) => getComputedStyle(e).backgroundColor === 'rgb(122, 43, 40)' ? 1 : 0).reduce((a, b) => a + b, 0));
+        if (reds !== soon.length) r.bad.push(`${at}：紅底的截止日框該有 ${soon.length} 個（剩 3 天以內、過了），現在 ${reds}`);
+        // 收著的標題：只有裡面有快到期的那一個寫幾件（420 在等待中；443 剩 8 天，暫停那組不寫）。
+        const heads = await page.$$eval('#main .fold', (els) => els.map((e) => [e.querySelector('.soon-n')?.textContent ?? '', !!e.querySelector('[data-id="420"]')]));
+        const marked = heads.filter(([t]) => t);
+        if (marked.length !== 1 || marked[0][0] !== '・1 件快到期' || !marked[0][1]) r.bad.push(`${at}：只有裝著 420 的那個收著標題該寫「・1 件快到期」，現在 ${JSON.stringify(heads)}`);
+      },
+    });
+    await page.click('#main [data-id="414"]');
+    // 秒數只防卡死：等點開的內容畫出截止日那列；沒等到由下一句報。
+    await page.waitForFunction(() => document.querySelector('.drawer')?.innerText.includes('截止日'), null, { timeout: 10_000 }).catch(() => {});
+    const row = (await page.locator('.drawer').innerText()).replace(/\s+/g, ' ');
+    ok(row.includes('截止日 剩 2 天（12/11）・後面 2 件在等它'), `點開 414 該有截止日那列，現在「${row.slice(0, 120)}」`);
+    await page.keyboard.press('Escape');
+    await page.click('#main [data-id="416"]');
+    // 秒數只防卡死：等說明畫出停下原因那段；沒等到由下一句報。
+    await page.waitForFunction(() => document.querySelector('.drawer')?.innerText.includes('停下來了'), null, { timeout: 10_000 }).catch(() => {});
+    const held = await page.$$eval('.drawer .due', (els) => els.map((e) => e.scrollWidth - e.clientWidth));
+    ok(held.length > 0 && held.every((over) => over <= 1), `說明裡的停下原因該換行、不超出框，現在各超出 ${JSON.stringify(held)}`);
+    await finish(p, r);
+    return r;
+  }
+
   async function walk(b) {
     const r = { bad: [], consoleErrors: [], n: 0 };
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`操作：${what}`); };
     const card = { type: 'document', column: 'goal', name: '補好的短名', change: '改完會更快', origin: '起因那句', progress: '進度那句', stuck: '卡住那句', todo: '要做那句\n'.repeat(60), after: '之後那句', note: '備註那句', incomplete: true };
-    const { snapshot } = await loadFx('normal');
-    const want = expected(snapshot);
-    const merge = want.need.find((j) => j.you.kind === 'merge');
+    const { snapshot, now } = await loadFx('normal');
+    const want = expected(snapshot, now);
+    const merge = want.need.find((j) => j.you?.kind === 'merge');
     const lead = snapshot.jobs.find((j) => j.kind === 'umbrella' && snapshot.jobs.some((k) => k.parent?.id === j.id));
     const box = { edit: (s) => { for (const j of s.jobs) j.card = null; } };
     const p = await openWork(b, 1200, 'normal', { before: serve(box) });
@@ -807,7 +896,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`按鈕：${what}`); };
     const fx = await loadFx('normal');
     const { snapshot } = fx;
-    const want = expected(snapshot);
+    const want = expected(snapshot, fx.now);
     const raw = (id) => structuredClone(snapshot.jobs.find((j) => j.id === id));
     const can = (...codes) => Object.fromEntries(codes.map((c) => [c, { can: true }]));
     const wait = (o) => ({ kind: 'outside', what: null, until: null, job: null, set_by: 'user', picked: null, since: fx.now, met_at: null, held_by: null, ...o });
@@ -1046,7 +1135,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       hold = null;
       await page.waitForFunction(() => document.querySelector('#drawer [data-button="B14"]')?.disabled === false);
       await page.waitForTimeout(900);
-      box.answer = () => back(bump(raw(412), { version: raw(412).version + 3, state: 'working', you: null, ai: { running: true, doing: null, blocked: null }, buttons: can('B10', 'B87') }));
+      box.answer = () => back(bump(raw(412), { version: raw(412).version + 3, state: 'working', you: null, ai: { running: true, doing: null, blocked: null, step: { kind: 'ai', action: null, since: null } }, buttons: can('B10', 'B87') }));
       await at.btn('B14').click();
       await page.waitForTimeout(800);
       await at.btn('B14').click();
@@ -1077,7 +1166,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       await box1.fill('保留第一件');
       await snap(page, { path: join(out, 'work-act-revise.png') });
       await page.waitForFunction(() => document.querySelector('#drawer .pop [data-button="B70"]')?.disabled === false);
-      box.answer = () => back(bump(raw(412), { state: 'working', you: null, buttons: can('B10', 'B87') }));
+      box.answer = () => back(bump(raw(412), { state: 'working', you: null, ai: { ...raw(412).ai, running: true, step: { kind: 'ai', action: null, since: null } }, buttons: can('B10', 'B87') }));
       await at.btn('B70').click();
       await page.waitForTimeout(800);
       ok(box.sent.length === 1 && (await at.count('.pop')) === 1, '〔退回重寫〕第一下不該送出，框還開著');
@@ -1870,7 +1959,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const r = { bad: [], consoleErrors: [], n: 0 };
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`新舊（寬 ${width}）：${what}`); };
     const { snapshot, now } = await loadFx('normal');
-    const want = expected(snapshot);
+    const want = expected(snapshot, now);
     const DAY = 86_400_000;
     const stall = want.open.find((j) => j.state === 'working' && j.ai?.running === true && !j.ai?.retry && !j.ai?.blocked);
     const marked = new Map();
@@ -2306,6 +2395,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ...[390, 1200].map((w) => ({ name: `新面板系統通知 寬 ${w}`, go: (b) => notices(b, w) })),
     { name: '新面板找得到原本首頁的六樣', go: parity },
     ...[390, 1200].map((w) => ({ name: `新面板另一個 AI 在查 寬 ${w}`, go: (b) => checking(b, w) })),
+    ...[390, 1200].map((w) => ({ name: `新面板截止日 寬 ${w}`, go: (b) => dues(b, w) })),
     ...[390, 845, 1920].map((w) => ({ name: `新面板搜尋清單 寬 ${w}`, go: (b) => finding(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板新的與看過的 寬 ${w}`, go: (b) => turns(b, w) })),
     ...[390, 845, 1200, 1920].map((w) => ({ name: `新面板小事清單 寬 ${w}`, go: (b) => small(b, w) })),
