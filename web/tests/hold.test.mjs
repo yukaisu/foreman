@@ -176,8 +176,14 @@ test('click 剛處理完、還沒補畫就又按下：留到第二下處理完',
   assert.deepEqual(drawn, ['all']);
 });
 
-test('按得下去的都算：按鈕、內文裡當按鈕用的字、連結、摺疊標題、勾選框與它的字', () => {
-  for (const name of ['button', '[role="button"]', 'a[href]', 'summary', 'label', 'input[type="checkbox"]']) {
+test('內文裡當按鈕用的字（role="button" 的產出檔名）按著時也不重畫', () => {
+  down({ target: kind('[role="button"]') });
+  redraw();
+  assert.deepEqual(drawn, []);
+});
+
+test('按得下去的五種都算：按鈕、連結、摺疊標題、勾選框與它的字', () => {
+  for (const name of ['button', 'a[href]', 'summary', 'label', 'input[type="checkbox"]']) {
     drawn = [];
     down({ target: kind(name) });
     redraw();
