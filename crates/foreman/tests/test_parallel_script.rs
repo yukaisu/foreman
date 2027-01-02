@@ -7,6 +7,7 @@
 //! 照名單少跑或只跑（`--skip`、`--only`）：沒跑的說得出幾個，名單不對就停下；紅的檔名寫出來給大檢查重跑用。
 //! 分幾台跑（`--elsewhere`、`--no-doc`）：別處會跑的不跑、另外數，不在名單上的照跑；每一份編的都是全部，用同一道指令。
 //! 照名單拿掉幾支測試（`--leave`）、一個檔跑太久就停掉、跑完寫下跑了幾個檔。
+//! 最慢的十個測試檔：由慢到快最多十行，印在不過的輸出與總結前面；有摘要頁時也寫進去；檔很多時照樣印完總結。
 //! 一次一套：同一把鎖被別套拿著就等；外面已經拿著時不等自己；測試起的常駐程式不會把鎖帶走。
 //! 號碼牌：開頭就替自己拿一張、往下傳；外層已經有牌就不再拿。
 //!
@@ -91,6 +92,8 @@ fn clean(program: &str) -> Command {
         // 外面那次檢查拿著號碼牌時會帶這兩個：不拿掉的話，這裡的腳本會以為已經有牌、或被叫別排。
         .env_remove("FOREMAN_TICKET_HELD_BY")
         .env_remove("FOREMAN_TICKET_SKIP")
+        // 在 GitHub 上跑這支測試時它有值：不拿掉的話，假測試的最慢名單會寫進真的摘要頁。
+        .env_remove("GITHUB_STEP_SUMMARY")
         .env("FOREMAN_TEST_JOBS", JOBS.to_string());
     cmd
 }
@@ -1426,4 +1429,118 @@ fn takes_a_ticket_first_unless_the_outside_has_one() {
         assert!(who.contains(what), "{who}");
         assert_eq!(owner, held.trim(), "往下傳的要是牌的主人：{who}");
     }
+}
+
+const SLOWEST: &str = "最慢的十個測試檔（只列、不擋）：";
+
+/// 「最慢的十個」那段：回（那段在第幾行、每行的秒數與名字）。
+fn slowest(out: &str) -> (usize, Vec<(f64, String)>) {
+    let lines: Vec<&str> = out.lines().collect();
+    let at = lines.iter().position(|l| *l == SLOWEST).expect(out);
+    let rows = lines[at + 1..]
+        .iter()
+        .take_while(|l| l.starts_with("  "))
+        .map(|l| {
+            let (secs, name) = l.trim().split_once(" 秒  ").expect(l);
+            (secs.trim().parse().expect(l), name.to_string())
+        })
+        .collect();
+    (at, rows)
+}
+
+#[test]
+fn the_ten_slowest_come_first_before_failures_and_the_summary() {
+    // 秒數寫死（每個檔各不相同、跟跑的先後無關）：不靠哪個假測試真的比較慢，排錯、沒排都看得出來。
+    let secs = |i: usize| (i * 7 % 12) as f64 + 0.5;
+    let names: Vec<String> = (0..12).map(|i| format!("t{i:02}")).collect();
+    let bodies: Vec<String> = (0..12)
+        .map(|i| {
+            let then = if i == 5 {
+                "echo 這是不過的輸出; exit 1"
+            } else {
+                "exit 0"
+            };
+            format!("echo {} > \"$M/$N.secs\"; {then}", secs(i))
+        })
+        .collect();
+    let fakes: Vec<Fake> = names.iter().zip(&bodies).map(|(n, b)| fake(n, b)).collect();
+    let marks = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tp-slowest/marks");
+    let ran = run_fakes_edited("tp-slowest", &fakes, &[], |script| {
+        let timed =
+            "  secs=$(awk -v s=\"$s\" -v e=\"$(date +%s.%N)\" 'BEGIN { printf \"%.1f\", e - s }')";
+        assert!(script.contains(timed), "算秒數那行改了，這支測試要跟著改");
+        script.replace(
+            timed,
+            &format!(
+                "  secs=$(cat '{}'/\"${{show#fake/}}\".secs)",
+                marks.display()
+            ),
+        )
+    });
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    let (at, rows) = slowest(&ran.stdout);
+    let mut want: Vec<(f64, String)> = (0..12)
+        .map(|i| (secs(i), format!("fake/{}", names[i])))
+        .collect();
+    want.sort_by(|a, b| b.0.total_cmp(&a.0));
+    want.truncate(10);
+    assert_eq!(rows, want, "{}", ran.stdout);
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    let failed = lines
+        .iter()
+        .position(|l| *l == "==== 不過：fake/t05")
+        .expect(&ran.stdout);
+    let summary = lines
+        .iter()
+        .position(|l| l.starts_with("12 個測試檔："))
+        .expect(&ran.stdout);
+    assert!(at < failed && failed < summary, "{}", ran.stdout);
+}
+
+#[test]
+fn fewer_than_ten_lists_them_all_and_goes_to_the_summary_page() {
+    let dir = scratch("tp-slowest-few");
+    let list = write_fakes(
+        &dir,
+        &[
+            fake("a", "exit 0"),
+            fake("b", "exit 0"),
+            fake("c", "exit 0"),
+        ],
+    );
+    let page = dir.join("summary.md");
+    let mut cmd = clean("bash");
+    cmd.arg(dir.join("scripts/test-parallel.sh"))
+        .args(["--list", list.to_str().unwrap()])
+        .env("GITHUB_STEP_SUMMARY", &page);
+    let ran = finish(&dir, cmd);
+    assert_eq!(ran.code, Some(0), "{}", ran.all);
+    let (_, rows) = slowest(&ran.stdout);
+    let mut got: Vec<&str> = rows.iter().map(|(_, n)| n.as_str()).collect();
+    got.sort_unstable();
+    assert_eq!(got, ["fake/a", "fake/b", "fake/c"]);
+    let page = std::fs::read_to_string(&page).unwrap();
+    assert!(page.starts_with("最慢的十個測試檔：\n```\n"), "{page}");
+    assert_eq!(
+        page.lines().filter(|l| l.contains(" 秒  fake/")).count(),
+        3,
+        "{page}"
+    );
+}
+
+/// 檔很多時取前十不能讓整支停在中途（取前十的那道先結束、前面那道寫不出去）：照樣印完總結、寫下跑了幾個。
+#[test]
+fn many_test_files_still_reach_the_summary() {
+    let names: Vec<String> = (0..400).map(|i| format!("m{i:03}")).collect();
+    let fakes: Vec<Fake> = names.iter().map(|n| fake(n, "exit 0")).collect();
+    let ran = run_fakes("tp-slowest-many", &fakes, &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.all);
+    assert_eq!(slowest(&ran.stdout).1.len(), 10);
+    assert!(
+        ran.last_line().starts_with("400 個測試檔：400 過、0 不過"),
+        "{}",
+        ran.all
+    );
+    let count = std::fs::read_to_string(ran.dir.join("target/checks/ran.txt")).unwrap();
+    assert_eq!(count.trim(), "400");
 }
