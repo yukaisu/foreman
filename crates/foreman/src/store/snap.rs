@@ -422,7 +422,7 @@ pub struct Side {
     pub held: Vec<HeldRow>,
     /// 計畫標成要使用者本人看：誰標的、拿掉會怎樣（`store/look.rs`）；沒標、步驟表讀不出來是 `None`。
     pub look: Option<Look>,
-    /// 停在方向確認、按〔確認方向〕會照標籤一起勾上〔計畫審查通過後直接執行〕的：標籤（`skip`、`gist`，`look.rs` 的 `label_pass`）。
+    /// 停在方向確認、按〔確認方向〕會照標籤一起勾上〔計畫審查通過後直接執行〕的（放行現在關著，一律 `None`）：標籤（`look.rs` 的 `label_pass`）。
     /// 卡上照它畫那行字、按下去多送記號。其他是 `None`。
     pub label_pass: Option<&'static str>,
     /// 合併之前要你看過的話，照編號：還沒有 AI 照做的（`store/chat.rs` 的 `UNSENT`），與 AI 讀過、沒有人分過的

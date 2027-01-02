@@ -9013,7 +9013,7 @@ async function walkStageFour(browser, exe, out) {
 
     // Y3：新工作那排按〔排入本週〕，放進本週後在總表按〔開始〕。
     if (!(await page.$('#board [data-line="new"] .exp'))) await page.click('#board [data-line="new"] button[data-button="B30"]').catch(() => {});
-    // 希望了解程度選「要能自己改」：預設的「抓重點」按〔確認方向〕會一起勾上〔計畫審查通過後直接執行〕、不停在核准計畫，這段要走核准計畫那頁。
+    // 希望了解程度選「要能自己改」：照標籤放行打開時（現在關著），預設的「抓重點」按〔確認方向〕會一起勾上、不停在核准計畫，這段要走核准計畫那頁。
     await page.selectOption(`select[data-draft="depth:${a}"]`, 'edit').catch(() => bad.push('整關驗收：新工作那排選不到「希望了解程度」'));
     const thisWeek = await press(`#board [data-job="${a}"][data-slot="new"] button[data-button="B31"]:has-text("排入本週")`, '新工作那排的〔排入本週〕');
     const inWeek = thisWeek && (await until(a, '放進本週', (j) => j.place === 'this_week'));

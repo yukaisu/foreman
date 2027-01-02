@@ -423,10 +423,10 @@ fn raising_risk_at_the_direction_gate_makes_the_plan_stop() {
     );
 }
 
-/// 標「抓重點」的：卡上拿到 `label_pass`，〔確認方向〕帶 `plan_pass` 就照標籤勾上、計畫審過不停；沒帶照停。
-/// 標「懂透」的硬送 `plan_pass`：整次不收，方向還停在那裡。
+/// 照標籤放行關著時，網頁也一樣：標「抓重點」的卡上 `label_pass` 是 null，帶 `plan_pass` 硬送整次不收，
+/// 照常按〔確認方向〕、看完示意圖之後停在核准計畫。
 #[test]
-fn a_light_label_passes_the_plan_only_when_the_card_sends_the_mark() {
+fn a_light_label_keeps_stopping_on_the_page_while_switched_off() {
     let s = Site::up("web-press-http-label");
     // 標籤只在審計畫的題目問過「要不要先給使用者看」時算數：這個站的題目改成問、假 AI 答「不用」。
     let review = s.table.join("prompts/review.md");
@@ -439,48 +439,23 @@ fn a_light_label_passes_the_plan_only_when_the_card_sends_the_mark() {
             1,
         );
     std::fs::write(&review, text).unwrap();
-    let gist = ["--know", "full", "--depth", "gist"];
-    let sent = s.open_with("購物車改排法（帶了）", "high", &gist);
-    let unsent = s.open_with("購物車改排法（沒帶）", "high", &gist);
-    let deep = s.open_with(
-        "購物車改排法（懂透）",
+    let id = s.open_with(
+        "購物車改排法",
         "high",
-        &["--know", "full", "--depth", "deep"],
+        &["--know", "full", "--depth", "gist"],
     );
-    for id in [sent, unsent, deep] {
-        s.wait_kind(id, "confirm_direction");
-    }
-    assert_eq!(s.job(sent)["label_pass"], "gist");
-    assert_eq!(s.job(deep)["label_pass"], Value::Null);
-    let forced = s.press(deep, "B57", "direction_ok", json!({"plan_pass": true}));
-    assert_eq!(forced["ok"], false, "懂透硬送要退回：{forced}");
-    assert_eq!(
-        s.job(deep)["you"]["kind"],
-        "confirm_direction",
-        "硬送不能核准方向"
+    s.wait_kind(id, "confirm_direction");
+    assert_eq!(s.job(id)["label_pass"], Value::Null);
+    let forced = s.press(id, "B57", "direction_ok", json!({"plan_pass": true}));
+    assert_eq!(forced["ok"], false, "硬送要退回：{forced}");
+    assert_eq!(s.job(id)["you"]["kind"], "confirm_direction", "{forced}");
+    ok(&s.press(id, "B57", "direction_ok", Value::Null), "方向對");
+    s.wait_kind(id, "mockup");
+    ok(
+        &s.press(id, "B17", "mockup_accept", Value::Null),
+        "示意圖可以",
     );
-    let pass = |id: i64, input: Value| {
-        ok(&s.press(id, "B57", "direction_ok", input), "方向對");
-        s.wait_kind(id, "mockup");
-        ok(
-            &s.press(id, "B17", "mockup_accept", Value::Null),
-            "示意圖可以",
-        );
-        s.wait(id, "停下或往下", |j| {
-            j["you"]["kind"] == "approve_plan" || j["approved_waiting_start"] == true
-        })
-    };
-    let went = pass(sent, json!({"plan_pass": true}));
-    assert_eq!(
-        went["approved_waiting_start"], true,
-        "帶了記號計畫審過不停：{went}"
-    );
-    assert_eq!(went["grants"]["plan"], true, "{went}");
-    let stopped = pass(unsent, Value::Null);
-    assert_eq!(
-        stopped["you"]["kind"], "approve_plan",
-        "沒帶照停：{stopped}"
-    );
+    s.wait_kind(id, "approve_plan");
 }
 
 /// 先勾〔計畫完成後由我檢視〕再開〔做到好〕：計畫審過照樣停在核准計畫，卡上那顆還在；拿掉就當場往下走，停到合併才停。
