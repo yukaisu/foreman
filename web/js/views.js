@@ -376,7 +376,7 @@ function criteriaFold(job, c, stale, stopped, ctx) {
   const k = `critall:${job.id}`;
   const fold = allMet(c, stale);
   const all = ctx.isOpen(k);
-  const toggle = fold ? h('button', { class: 'btn ghost sm', type: 'button', 'data-crit': 'toggle', 'aria-expanded': String(all), on: { click: () => ctx.toggle(k) } }, all ? '收起' : '看每一條') : null;
+  const toggle = fold ? h('button', { class: 'btn ghost sm', type: 'button', 'data-crit': 'toggle', 'data-k': k, 'aria-expanded': String(all), on: { click: () => ctx.toggle(k) } }, all ? '收起' : '看每一條') : null;
   if (fold && !all) return h('div', { class: 'r' }, h('span', {}, `${items.length} 條，它判都達到`), toggle, criteriaEdit(job, c, ctx));
   const merge = job.you?.kind === 'merge';
   return h('div', {}, stale ? h('div', { class: 'crit-stale' }, '判完之後程式又改過') : null, criteriaBlock(job, c, ctx, merge), toggle ? h('div', { class: 'r crit-act' }, toggle) : null);
@@ -494,7 +494,8 @@ function deniedBlock(job, d, ctx) {
   const k = `denied:${job.id}`;
   const open = ctx.isOpen(k);
   const line = kv('被擋', h('div', { class: 'r' }, h('b', {}, `${d.total} 次`),
-    h('button', { class: 'btn ghost sm', type: 'button', 'data-denied': 'toggle', 'aria-expanded': String(open), on: { click: () => ctx.toggle(k) } }, open ? '收起' : '看被擋了什麼')));
+    // data-k：新面板重畫後靠它把焦點還給這顆（work.js 的 remember）；data-denied 給原本首頁與檢查用。
+    h('button', { class: 'btn ghost sm', type: 'button', 'data-denied': 'toggle', 'data-k': k, 'aria-expanded': String(open), on: { click: () => ctx.toggle(k) } }, open ? '收起' : '看被擋了什麼')));
   if (!open) return [line];
   const list = objects(d.recent);
   const order = d.total > list.length ? `下面是最近 ${list.length} 次，新的在上。` : list.length > 1 ? '新的在上。' : '';
