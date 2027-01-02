@@ -636,7 +636,6 @@ fn refused_repicks_later_write_nothing() {
     same(&w);
 }
 
-/// 做完、沒有 PR 的：說明寫「已經做完」、不寫「已經在 main 上」；太長的標題截原標題那段、加「…」。
 /// 同一題 AI 在實作那格問過兩次、都當場照建議答掉，合併後改選：較舊那筆不開（改最新那筆），最新那筆照開
 /// （拿掉 `repick_at` 擋較舊那筆那道，兩筆會各開一件，「選一樣的回那件」就失效）。
 #[test]
@@ -663,6 +662,7 @@ fn only_the_latest_copy_of_a_question_opens_a_new_job() {
     assert_eq!(jobs(&w), count + 1);
 }
 
+/// 做完、沒有 PR 的：說明寫「已經做完」、不寫「已經在 main 上」；太長的標題截原標題那段、加「…」。
 #[test]
 fn a_done_job_without_a_pr_says_done_and_long_titles_are_cut() {
     let mut w = World::empty("repick_later_report");
