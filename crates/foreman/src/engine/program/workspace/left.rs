@@ -608,8 +608,10 @@ pub fn bundle_head(control: &Path, bundle: &Path) -> Option<String> {
 /// （`git bundle verify` 也只看檔頭），整個檔的雜湊才認得出來。讀不到回 `None`。
 pub fn bundle_seal(control: &Path, bundle: &Path) -> Option<String> {
     let head = bundle_head(control, bundle)?;
-    let bytes = std::fs::read(bundle).ok()?;
-    Some(format!("{head} {}", hash(&bytes)))
+    // 邊讀邊算：AI 提交過大檔時打包檔可能有幾百 MB，不整份放進記憶體。
+    let mut file = std::fs::File::open(bundle).ok()?;
+    let sha = crate::backup::pump(&mut file, &mut std::io::sink()).ok()?;
+    Some(format!("{head} {sha}"))
 }
 
 /// 這次放棄存好的檔（`<keep>-<放棄的時間>.bundle`）：同一件再放棄一次是另一個檔，不會蓋掉上一次的。
