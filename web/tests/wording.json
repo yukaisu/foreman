@@ -1567,5 +1567,12 @@
   {"file":"web/js/work-data.js","old":"`${}・一直回錯`","new":"`${}・持續發生錯誤`"},
   {"file":"web/js/work-data.js","old":"沒往下走。不是在等你、等額度、等電腦、等 GitHub，也不是在等別件工作，照理說幾秒內就會接著走，可能是控制程式漏接了這件。","new":"未繼續執行。並非等待核准、額度、電腦、GitHub 或其他工作，應在數秒內繼續，可能是系統遺漏了此工作。"},
   {"file":"web/js/work-data.js","old":"'不知道多久'","new":"'有一段時間'"},
-  {"file":"web/js/work-data.js","old":"開始，已經 ${}`","new":"開始，已進行 ${}`"}
+  {"file":"web/js/work-data.js","old":"開始，已經 ${}`","new":"開始，已進行 ${}`"},
+  {"file":"web/js/work-data.js","old":"`剩 ${} 天（${}）`","new":"`剩餘 ${} 天（${}）`"},
+  {"file":"web/js/work-data.js","old":"`今天到期（${}）`","new":"`今日到期（${}）`"},
+  {"file":"web/js/work-data.js","old":"`過了 ${} 天（${}）`","new":"`已逾期 ${} 天（${}）`"},
+  {"file":"web/js/work-data.js","old":"'沒填'}","new":"'未設定'}"},
+  {"file":"web/js/work-data.js","old":"`・後面 ${} 件在等它`","new":"`・${} 件工作依賴此工作`"},
+  {"file":"web/js/work-view.js","old":"`後面 ${} 件在等它`","new":"`${} 件工作依賴此工作`"},
+  {"file":"web/js/work-view.js","old":"`・${} 件快到期`","new":"`・${} 件即將到期`"}
 ]

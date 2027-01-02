@@ -14,7 +14,7 @@
 //   搬過來的：最上面的提醒寫全文與〔複製〕、頁尾額度、不重新整理也跟著變、重新整理後記得排法與篩選，寬 390 與 1200；截圖 work-moved-*.png
 //   每日整理：〔新〕、停在最新那天、換一天、按反應鈕後重畫、自動送一次看過、Esc 焦點回那顆，寬 390 與 1200；截圖 work-digest-*.png
 //   系統通知：件數、未讀與已讀兩頁、〔標示已讀〕後移到已讀、已讀那則檢視全文再返回清單，寬 390 與 1200；截圖 work-notice-*.png
-//   截止日與後面幾件在等它：三種排法的字、剩 3 天以內才紅、收著的標題寫幾件快到期、小卡不寫後面幾件、點開的說明那列，寬 390 與 1200；截圖 work-due-*.png
+//   截止日與依賴此工作的件數：三種排法的字、剩 3 天以內才紅、收著的標題寫幾件即將到期、小卡不寫後面幾件、點開的說明那列，寬 390 與 1200；截圖 work-due-*.png
 //   AI 調查停止原因：卡在執行中那區、寫預計最晚幾點產生結果，點開有失敗卡與〔重試〕，寬 390 與 1200；截圖 work-checking-*.png
 //   尚未建立工作的事項：入口件數、照專案分組、記一句、沒寫字不送、移除、取回後清單跟著變、一條都沒有、不分專案不帶專案、展開、焦點回入口、沒配對按不動，寬 390 與 1280；截圖 work-notes-*.png
 //   原本首頁還在用的六樣：每日整理、步驟表更新、系統通知、收尾、系統提醒全文、帳號額度，在新面板各找得到
@@ -304,7 +304,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const { page } = p;
     await ready(page);
     await changed(page, box);
-    const text = { 412: '剩 8 天（12/17）', 414: '剩 2 天（12/11）', 416: '過了 1 天（12/8）', 418: '剩 8 天（12/17）', 420: '剩 2 天（12/11）', 443: '剩 8 天（12/17）', 461: '' };
+    const text = { 412: '剩餘 8 天（12/17）', 414: '剩餘 2 天（12/11）', 416: '已逾期 1 天（12/8）', 418: '剩餘 8 天（12/17）', 420: '剩餘 2 天（12/11）', 443: '剩餘 8 天（12/17）', 461: '' };
     const soon = [414, 416, 420];
     await measureAll(page, `截止日 寬 ${width}`, r, {
       shot: `due-${width}`,
@@ -318,7 +318,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
         // 四欄與橫帶收著的是小卡，只寫截止日；分組清單收著的是一列，「後面 N 件」照寫。
         const want = Object.keys(set).map(Number).map((id) => {
           const mini = l !== '2' && (id === 420 || id === 443);
-          return [id, text[id], soon.includes(id), !mini && set[id][1] ? `後面 ${set[id][1]} 件在等它` : '', mini];
+          return [id, text[id], soon.includes(id), !mini && set[id][1] ? `${set[id][1]} 件工作依賴此工作` : '', mini];
         });
         const sorted = (rows) => JSON.stringify(rows.sort((x, y) => x[0] - y[0]));
         if (sorted(got) !== sorted(want)) r.bad.push(`${at}：卡上的截止日與後面幾件該是 ${sorted(want)}，現在 ${sorted(got)}`);
@@ -327,14 +327,14 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
         // 收著的標題：只有裡面有快到期的那一個寫幾件（420 在等待中；443 剩 8 天，暫停那組不寫）。
         const heads = await page.$$eval('#main .fold', (els) => els.map((e) => [e.querySelector('.soon-n')?.textContent ?? '', !!e.querySelector('[data-id="420"]')]));
         const marked = heads.filter(([t]) => t);
-        if (marked.length !== 1 || marked[0][0] !== '・1 件快到期' || !marked[0][1]) r.bad.push(`${at}：只有裝著 420 的那個收著標題該寫「・1 件快到期」，現在 ${JSON.stringify(heads)}`);
+        if (marked.length !== 1 || marked[0][0] !== '・1 件即將到期' || !marked[0][1]) r.bad.push(`${at}：只有裝著 420 的那個收著標題該寫「・1 件即將到期」，現在 ${JSON.stringify(heads)}`);
       },
     });
     await page.click('#main [data-id="414"]');
     // 秒數只防卡死：等點開的內容畫出截止日那列；沒等到由下一句報。
     await page.waitForFunction(() => document.querySelector('.drawer')?.innerText.includes('截止日'), null, { timeout: 10_000 }).catch(() => {});
     const row = (await page.locator('.drawer').innerText()).replace(/\s+/g, ' ');
-    ok(row.includes('截止日 剩 2 天（12/11）・後面 2 件在等它'), `點開 414 該有截止日那列，現在「${row.slice(0, 120)}」`);
+    ok(row.includes('截止日 剩餘 2 天（12/11）・2 件工作依賴此工作'), `點開 414 該有截止日那列，現在「${row.slice(0, 120)}」`);
     await page.keyboard.press('Escape');
     await page.click('#main [data-id="416"]');
     // 秒數只防卡死：等說明畫出停下原因那段；沒等到由下一句報。

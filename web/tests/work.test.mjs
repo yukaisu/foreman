@@ -667,7 +667,7 @@ test('右側說明：無法判定等待原因寫為什麼算異常、你要做�
 test('截止日照台北日期算：剩 3 天以內、今天、過了才算快到期；不存在的日期與格式不對的不畫', () => {
   const of = (due) => dueOf(due, now, tz); // now 是台北 2026-12-09 10:00
   assert.deepEqual(['2026-12-13', '2026-12-12', '2026-12-10', '2026-12-09', '2026-12-07'].map((d) => [of(d).days, of(d).soon, of(d).text]), [
-    [4, false, '剩 4 天（12/13）'], [3, true, '剩 3 天（12/12）'], [1, true, '剩 1 天（12/10）'], [0, true, '今天到期（12/9）'], [-2, true, '過了 2 天（12/7）'],
+    [4, false, '剩餘 4 天（12/13）'], [3, true, '剩餘 3 天（12/12）'], [1, true, '剩餘 1 天（12/10）'], [0, true, '今日到期（12/9）'], [-2, true, '已逾期 2 天（12/7）'],
   ]);
   // 台北晚上 11:59 與過了午夜 00:01（UTC 還是同一天）差一天。
   const at = (h, m) => dueOf('2026-12-12', Date.UTC(2026, 11, 9, h, m), tz).days;
@@ -694,9 +694,9 @@ test('同一組裡截止日近的在前、過了的最前、沒寫的在後；�
 test('後面幾件在等它：不是正整數的當 0；說明的截止日列三種寫法，兩樣都沒有、結束的工作不寫', () => {
   assert.deepEqual([2, 0, -1, 1.5, '2', null, undefined].map((behind) => model(job({ card: { behind } })).cards[0].behind), [2, 0, 0, 0, 0, 0, 0]);
   const row = (card, o = {}) => rowsOf(detail({ card, ...o })).due;
-  assert.equal(row({ due: '2026-12-17', behind: 2 }), '剩 8 天（12/17）・後面 2 件在等它');
-  assert.equal(row({ due: '2026-12-17', behind: 0 }), '剩 8 天（12/17）');
-  assert.equal(row({ due: null, behind: 1 }), '沒填・後面 1 件在等它');
+  assert.equal(row({ due: '2026-12-17', behind: 2 }), '剩餘 8 天（12/17）・2 件工作依賴此工作');
+  assert.equal(row({ due: '2026-12-17', behind: 0 }), '剩餘 8 天（12/17）');
+  assert.equal(row({ due: null, behind: 1 }), '未設定・1 件工作依賴此工作');
   assert.equal(row({ due: null, behind: 0 }), undefined);
   assert.equal(row({ due: '2026-12-17', behind: 2 }, { place: 'done', state: null }), undefined);
 });
