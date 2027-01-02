@@ -138,6 +138,13 @@ pub const USAGE: &str = "用法：
                                       併錯的拆開：那一次自己變成一筆；編號看 show 印的
   foreman prevent again <工作編號> | waive <工作編號> [--said <使用者的原話>]
                                       沒補答到的那件：再補答一次，或不用補
+  foreman note discuss [--project <專案> | --no-project]
+                                      給 AI 看的：怎麼帶你把那一組還沒開成工作的事一次看完，接著印每條的全文與出處；
+                                      都不給印全部。面板每組的〔帶我討論〕複製的就是這一句
+  foreman note drop <號> --why <理由>  劃掉一條（網頁三天內拿得回來）
+  foreman note open <號> --job <工作編號>
+                                      記成開成哪件工作（剛開的或早就在做的）；只收還在清單上的
+                                      工作裡的 AI 下的 drop、open 一律不收
   foreman upgrade show <改版工作編號> 看改版工作：AI 對每件舊工作的判斷與理由、換了沒、手動處理的現成指令
   foreman upgrade list                每件改版工作一行：表、換到第幾版、停在哪、各種結果幾件
   foreman upgrade pick <改版工作編號> <工作編號> <代號> --seen <改版工作的版本號>
@@ -289,7 +296,7 @@ pub const USAGE: &str = "用法：
   foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|view|merge> …
                                       測試用的假 GitHub：照 gh 的參數演一次，狀態記在 --state 那個檔
   foreman --version
-job、prevent、upgrade、project、mainline、subproject、board、outputs、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、small、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job、prevent、note、upgrade、project、mainline、subproject、board、outputs、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、small、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 /// 總覽：每個第一層指令一句。`USAGE` 多一個第一層指令時這裡也要加，漏了 `tests/cli_help.rs` 會紅。
@@ -312,6 +319,7 @@ const OVERVIEW: &[(&str, &str)] = &[
     ("subproject", "登記一個專案底下有哪些子專案、怎麼分"),
     ("small", "看 AI 順便發現、還沒清掉的小事，拿掉不用做的"),
     ("prevent", "審「避免再犯」：做成檢查、寫成規則或不要"),
+    ("note", "記下的事：帶你一次看完、劃掉、記成開成哪件"),
     ("selfcheck", "換新版之前，拿資料檔的副本試一遍"),
     ("backup", "備份資料檔、把備份裡的改動放回去"),
     ("claude-check", "查這一版 Claude Code 在這台機器能不能用"),
@@ -473,6 +481,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         }
         ["job", ..] => crate::cmd_job::run(&raw[1..], &usage),
         ["prevent", ..] => crate::cmd_prevent::main(&raw[1..], &usage),
+        ["note", ..] => crate::cmd_note::main(&raw[1..], &usage),
         ["upgrade", ..] => crate::cmd_upgrade::main(&raw[1..], &usage),
         ["run", ..] => crate::cmd_run::main(&raw[1..], &usage),
         ["service", ..] => crate::cmd_service::main(&raw[1..], &usage),

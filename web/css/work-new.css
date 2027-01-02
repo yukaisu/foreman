@@ -29,6 +29,10 @@ select.nw-in{cursor:pointer;text-overflow:ellipsis}
 .nw-type :focus-visible+span{outline:2px solid var(--gold);outline-offset:2px}
 .nw-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .nw-whys{display:grid;gap:6px;margin:-10px 0 0;padding:0;list-style:none;font-size:13px;line-height:1.6;color:var(--ink-3);overflow-wrap:anywhere}
+.nw-note{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 18px;border-bottom:1px solid rgba(200,220,240,.12);background:rgba(226,183,100,.08);font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+.nw-note[hidden]{display:none}
+.nw-note p{flex:1 1 16em;min-width:0;margin:0}
+.nw-note-acts{display:flex;flex-wrap:wrap;gap:8px}
 .nw-foot{display:grid;flex:none;gap:10px;padding:14px 16px;border-top:1px solid rgba(200,220,240,.12);background:rgba(8,12,17,.45)}
 .nw-said{display:flex;flex-wrap:wrap;align-items:center;gap:10px;font-size:14px;line-height:1.6;overflow-wrap:anywhere}
 .nw-said .bad{color:#FFB0A8}

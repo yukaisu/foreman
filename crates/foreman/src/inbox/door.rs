@@ -16,8 +16,10 @@
 
 use super::serve::sock_path;
 use super::wire::{
-    self, Ask, AskWaiting, LIMIT, LoanAsk, LoanReply, NewAsk, PressAsk, Reply, Request, Waiting,
+    self, Ask, AskWaiting, LIMIT, LoanAsk, LoanReply, NewAsk, NoteAsk, PressAsk, Reply, Request,
+    Waiting,
 };
+use crate::store::notes::NoteDone;
 use crate::store::sorted::{SortDone, SortLine, SortWrite};
 use crate::store::talks::TalkWrite;
 use crate::store::writer::{Clock, Writer};
@@ -567,6 +569,16 @@ impl Door {
         match self {
             Door::Own(w) => w.handle().prevent(PreventAct { editor, ..act }),
             Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 對記下的事做一件事（劃掉、記成開成哪件）。走通道時一律記成指令（`By::Cli`）。
+    pub fn note(&self, ask: NoteAsk) -> Result<NoteDone, StoreError> {
+        let wire = Ask::Note(ask.clone());
+        self.gate(&wire, None)?;
+        match self {
+            Door::Own(own) => own.handle().note(ask.write(By::Cli)),
+            Door::Daemon { .. } => self.ask(None, wire),
         }
     }
 
