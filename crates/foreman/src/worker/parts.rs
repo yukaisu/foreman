@@ -24,14 +24,16 @@ use crate::engine::program::github::ci_log::{LogLine, OrderCi};
 use crate::engine::program::github::ci_now::{Told, told};
 use crate::engine::program::github::title;
 use crate::guard::helpers::AT_ONCE;
+use crate::store::opinion::OpinionQuestion;
 use crate::store::sorted::{GIST_MAX, SHORT_MAX, short_quote};
 use crate::store::talks::writes_from_talk;
 use crate::store::{Elsewhere, GoalChanged, HOW_AUTO, HOW_KEPT, OrderSettle, said_before};
 use crate::taipei::{day_clock, month_day};
 use foreman_core::card::{self, Card};
 use foreman_core::said::{
-    DEEP, HANDOFF, KNOWN, LEFTOVERS, MOCKUP, PLAN, PR, REVIEW, SHOTS, SORTS, TAKE, TALKING, label,
-    plain, reviews, sort_name,
+    DEEP, HANDOFF, KNOWN, LEFTOVERS, MOCKUP, OPINION_LINE_MAX, OPINION_OPTIONS_MAX,
+    OPINION_OPTIONS_MIN, OPINION_QUESTIONS_MAX, PLAN, PR, REVIEW, SHOTS, SORTS, TAKE, TALKING,
+    label, plain, reviews, sort_name,
 };
 
 /// 「什麼時候該問、怎麼問」：手冊兩段的記號（控制程式派工時換成全文，放進派工單的 `asking`）＋交題目的格式。
@@ -111,6 +113,60 @@ pub const EXPLAIN_ASK: &str = "\n\n## 結果是「過」時，多交一份講解
      ## 為什麼這樣做，不那樣做\n\
      例子用這次改動裡真的有的東西，從使用者做了什麼開始，一步一步走到他看到什麼。\
      講的是現在這一版程式，不講審查過程，不出考題。\n";
+
+/// 討論交看法那一格多的那段的標題（「這一格要交的」那行指到它）。
+pub const OPINION_TITLE: &str = "## 一句結論與要他決定的題";
+
+/// 討論交看法那一格多的一段：另交一句結論與要使用者決定的題（派工單的 `opinion`）。數字跟 `gave.rs` 查的同一份常數。
+pub fn opinion_ask() -> String {
+    let (low, high) = (OPINION_OPTIONS_MIN, OPINION_OPTIONS_MAX);
+    format!(
+        "\n\n{OPINION_TITLE}\n\
+         看法全文照寫，另外交一份 opinion（不放進 texts）。使用者在面板上先看到的是這一份，再往下才是全文。\n\
+         - conclusion：一句結論，一行、{OPINION_LINE_MAX} 字內，是全文第一句或它的濃縮。\n\
+         - questions：要他決定的事，最多 {OPINION_QUESTIONS_MAX} 題。只放真的要他拍板的；不值得做的、你自己查得到的事實，在全文直接說，不要列成題。\
+         這次沒有要他決定的就給空陣列，不要為了湊格式硬生題目。\n\
+         - 每題 text 一句；options {low}～{high} 個，每個寫 key（小寫英文）、text（選項的字）、outcome（選了會怎樣）；\
+         剛好一個 recommended 填 true，是你建議的那個，理由寫在全文。\n\
+         - 不寫「不回就照建議」，也不寫期限：他沒回不算同意，畫面上也不會先替他點好建議的那個。\n\
+         - 要他決定的只放進 questions，全文不要再列一次。\n\
+         - 上一版問過、他還沒回、而且還要決定的題，這一版照列，題目原文一字不改（寫結論那一格靠原文認出是同一題）；\
+         他回了的照他的答改看法，不再問。\n\
+         - 說明裡有好幾則（每日整理攢在一起的幾則、一串連結）時，全文照主題分組回他；再多則也最多問 {OPINION_QUESTIONS_MAX} 題，還要決定的下一版再問。\n"
+    )
+}
+
+/// 寫結論那一格多的那段的標題（不含 `## `）：這次討論每一版問過的題。`conclude.md` 引用這幾個字，`prompt_parts.rs` 對。
+pub const ASKED_HEAD: &str = "這次討論你問過的題";
+
+/// 寫結論那一格：這次討論每一版問過的題、選項與建議，與回了沒有怎麼判。程式不知道他回了哪幾題（答案走〔回一句〕），交給 AI 照對話判。
+fn push_asked(text: &mut String, asked: &[OpinionQuestion]) {
+    if asked.is_empty() {
+        return;
+    }
+    text.push_str(&format!(
+        "\n\n## {ASKED_HEAD}\n你在這次討論的每一版看法裡問過他這幾題（同一題問了好幾版只列一次），照第一次問的先後：\n"
+    ));
+    for (i, q) in asked.iter().enumerate() {
+        text.push_str(&format!("{}. {}\n", i + 1, plain(&q.text)));
+        for o in &q.options {
+            let mark = if o.recommended {
+                "（你建議的）"
+            } else {
+                ""
+            };
+            text.push_str(&format!(
+                "   - {}{mark}：{}\n",
+                plain(&o.text),
+                plain(&o.outcome)
+            ));
+        }
+    }
+    text.push_str(
+        "他在這段對話、〈使用者中途說過的話〉裡回了的，照他的答寫。編輯器筆記裡寫成他談定的也算回了，結論裡寫明是照編輯器的筆記。\n\
+         他沒回的不算同意：不要寫成照你的建議定了，結論寫成還沒定，每題各列一件要他決定的剩下的事。\n",
+    );
+}
 
 pub fn push(text: &mut String, order: &Order) {
     // 使用者說過的排最前面：後面的計畫、退回原因跟它不同時，AI 先看到的是這份。
@@ -195,6 +251,10 @@ pub fn push(text: &mut String, order: &Order) {
     if order.explain {
         text.push_str(EXPLAIN_ASK);
     }
+    if order.opinion {
+        text.push_str(&opinion_ask());
+    }
+    push_asked(text, &order.asked);
     if let Some(up) = order.brief.as_ref().and_then(|b| b.uploads.as_deref()) {
         push_uploads(text, up);
     }
@@ -1266,6 +1326,12 @@ fn push_gives(text: &mut String, order: &Order) {
         } else {
             format!("- {}全文：放進 texts，kind 寫 {kind}\n", label(kind))
         });
+    }
+    if order.opinion {
+        text.push_str(&format!(
+            "- 一句結論與要他決定的題：放進 opinion（不是 texts），照〈{}〉那段\n",
+            OPINION_TITLE.trim_start_matches("## ")
+        ));
     }
     if !order.lines.is_empty() {
         let lines: Vec<String> = (order.lines.iter())
