@@ -57,6 +57,8 @@ pub fn run(ctx: &Ctx, job: JobId) -> u8 {
                 Read::Ok(r) => {
                     panel.settled = settled_guide(&reader, &r)?;
                     panel.loan = loan_now(&reader, job)?;
+                    panel.close_pending =
+                        (reader.settle_at_close(job)?).is_some_and(|c| !c.write.is_empty());
                     readable(ctx, &reader, &r, &side.questions, &panel).map(Ok)
                 }
             }
@@ -620,6 +622,10 @@ fn guide(
                     let seen = panel.conclusion.as_ref().is_some_and(|c| c.seen.is_some());
                     parts.extend(seen.then_some("conclusion-seen"));
                     parts.push("conclusion");
+                    // 結論那段交了去處：按〔收掉〕才寫，教怎麼改其中一條（進度與每條標記已在「談定的去了哪裡」印過）。
+                    if panel.close_pending {
+                        parts.push("conclusion-settled");
+                    }
                 }
                 Why::Gate => {
                     parts.push("gate");

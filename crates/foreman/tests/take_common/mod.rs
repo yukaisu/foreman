@@ -483,6 +483,56 @@ pub fn a_chat_line_is_sorted_at_the_end(table: &str, first: &str) {
     assert_eq!(grants_and_prs(&rig, job), before, "分成還在談動到了授權");
 }
 
+/// 討論、量測中途在〔對話〕說的一句，寫結論那格分成「定了」、假 AI 代填只管這件：結論全文最後列出去處、
+/// 標「按〔收掉〕才算數」；收掉之前照舊算還沒交代，網頁收掉那一下交代好，沒有剩下的事就同一下結束。
+pub fn a_settled_line_is_told_at_close(table: &str, first: &str) {
+    let mut rig = Rig::new(&format!("{table}-settle-close"));
+    rig.script(first, 1, &[&take("先不要換")]);
+    let form = json!({"texts": [{"kind": "handoff", "body": "結論全文"}],
+        "summary": {"delivered": "決定不換"}, "leftovers": [],
+        "said_sorted": [{"words": [1], "kind": "settled", "gist": "排序先不換"}]});
+    rig.script("conclude", 1, &[SAVES, &format!("fake: form {form}")]);
+    let job = rig.open(table, "demo");
+    rig.until_look(job);
+    let (text, now) = ("排序就先不換了".to_string(), cmd_job::now());
+    rig.h
+        .mark(foreman::store::MarkAct::Say { job, text, now })
+        .unwrap();
+    let done = rig.press(job, "B19", "take_accept", Value::Null);
+    assert_eq!(done["ok"], true, "{done}");
+    rig.until_conclusion(job);
+    let asked = rig.asked("conclude", 1);
+    let title = foreman::worker::parts::SETTLE_TITLE;
+    assert!(asked.contains(title), "寫結論那格沒請它交代：{asked}");
+    let reader = rig.reader();
+    assert_eq!(
+        reader.settled_left(job).unwrap().len(),
+        1,
+        "還沒收掉就算交代了"
+    );
+    let shown = reader.texts_shown(&[job]).unwrap();
+    let body = &shown[&job]
+        .iter()
+        .find(|t| t.kind == "handoff")
+        .unwrap()
+        .body;
+    assert!(
+        body.ends_with(
+            "## 談定的事去了哪裡（你按〔收掉〕才算數）\n只管這件：\n  - 假 AI 代填（S1）\n"
+        ),
+        "{body}"
+    );
+    rig.close(job, 1);
+    let reader = rig.reader();
+    assert_eq!(
+        reader.settled_left(job).unwrap().len(),
+        0,
+        "收掉了還沒寫進去"
+    );
+    assert_eq!(reader.settled_of(job).unwrap().here.len(), 1);
+    passed(&rig.status(job));
+}
+
 /// 劇本：交結論與這幾件剩下的事（`kind` 都是 AI 做得了）。
 pub fn wraps(left: &[&str]) -> String {
     let left: Vec<Value> = (left.iter())

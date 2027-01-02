@@ -73,7 +73,7 @@ pub use apply::prevent::{
     Added, AddedHow, CHECK_MUST, CHECK_TABLE, PreventAct, PreventDone, PreventWrite, RuleAt,
     rule_must,
 };
-pub use apply::settle_wait::SettleDoneAtEnd;
+pub use apply::settle_wait::{AtClose, SettleDoneAtEnd};
 /// 談定的事寫回主線、只管這件。
 pub use apply::settled::{
     Cover, Gone, Lapse, Lapsed, MainFact, MainSettled, OrderSettle, SettleFile, SettleLeft,

@@ -115,7 +115,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "461": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":"慢的是排序那段，先不換引擎。\n\n- 量了三次，排序佔 7 成時間；換引擎只會快 1 成。\n- 換引擎要重建整份索引，要停機半天。\n\n**接著要做的**\n\n- 把排序改成先取前 200 本再排（AI 自己開工）。\n- 索引要不要搬到新機器（等你決定）。","report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":"慢的是排序那段，先不換引擎。\n\n- 量了三次，排序佔 7 成時間；換引擎只會快 1 成。\n- 換引擎要重建整份索引，要停機半天。\n\n**接著要做的**\n\n- 把排序改成先取前 200 本再排（AI 自己開工）。\n- 索引要不要搬到新機器（等你決定）。\n\n## 談定的事去了哪裡（你按〔收掉〕才算數）\n寫回主線「店內找書」：\n  - 搜尋排序：先取前 200 本再排（S1）\n只管這件：\n  - 這次量的是上個月的資料（S2）\n","report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": "決定下一季做不做。舊的討論在 /home/me/notes/搜尋/。",
       "direction": null,
       "plan": null,

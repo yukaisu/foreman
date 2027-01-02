@@ -1958,3 +1958,42 @@ fn takeover_says_where_settled_went() {
     let want = format!("這件已經換成 {job}，去處看那件：{EXE} job --db {db} settled {job}\n");
     assert_eq!(went, want);
 }
+
+/// 停在看結論、結論交了去處：「談定的去了哪裡」那幾條標「按〔收掉〕就寫進去」，多教怎麼改其中一條；
+/// 不另印整句進度。沒有還沒交代的不印那段。
+#[test]
+fn settle_at_close_the_guide_says_closing_writes_it() {
+    let mut w = World::empty("takeover-settle-close");
+    let job = w.open("a", "搜尋要不要換引擎", web_store::TOPIC_SEEN, true);
+    settled_said(&w, job);
+    w.give(job, "take", "先不要換", Vec::new());
+    w.approve(job);
+    let here = foreman::store::said::GaveSettled {
+        said: vec![(1, 1)],
+        rows: Vec::new(),
+        to: SettledGo::Here {
+            why: "只有這次示範用".to_string(),
+        },
+    };
+    w.conclude(job, "先不換引擎。", vec![here], 1);
+    let bare = w.open("b", "首頁要不要放暢銷榜", web_store::TOPIC_SEEN, true);
+    w.give(bare, "take", "先不要放", Vec::new());
+    w.approve(bare);
+    w.conclude(bare, "先不放。", Vec::new(), 1);
+    let (code, all) = takeover(&w.db, &job.to_string());
+    assert_eq!(code, Some(0), "{all}");
+    let went = part(&all, "談定的去了哪裡");
+    assert!(
+        went.contains("S1 庫存只顯示有或沒有（")
+            && went.contains("：結論那段有寫，按〔收掉〕就寫進去"),
+        "{went}"
+    );
+    let guide = "上面清單標「按〔收掉〕就寫進去」的不用補";
+    assert_eq!(all.matches(guide).count(), 1, "{all}");
+    assert!(
+        !all.contains("結論最後那段寫了其中"),
+        "不該另印整句進度：{all}"
+    );
+    let (_, all) = takeover(&w.db, &bare.to_string());
+    assert!(!all.contains(guide), "{all}");
+}

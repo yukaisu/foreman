@@ -307,3 +307,9 @@ fn a_bad_opinion_twice_stops_and_says_what_is_missing() {
         "不合格的看法被存起來給面板畫"
     );
 }
+
+/// 討論寫結論的 AI 交代談定的事：結論最後列出來，網頁按〔收掉〕才寫進去。
+#[test]
+fn settle_at_close_a_discussion_tells_where_and_closing_writes_it() {
+    take_common::a_settled_line_is_told_at_close("topic", "talk");
+}

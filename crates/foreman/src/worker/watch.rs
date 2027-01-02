@@ -159,8 +159,7 @@ use foreman_core::said::{
 };
 use foreman_core::switch::passed_one_way;
 use foreman_core::table::{
-    Body, CARD_ASK, CI_FILES, CONCLUSION, RUN_CHECKS, Step, Table, Value, WakeSpec, ci_answers,
-    talk_name,
+    Body, CARD_ASK, CI_FILES, RUN_CHECKS, Step, Table, Value, WakeSpec, ci_answers, talk_name,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -352,7 +351,8 @@ pub struct Config {
     /// `foreman run --ai claude` 開（`cmd_run::watcher`）。
     pub checkups: Option<Checkups>,
     /// AI 還在跑、但看起來卡住時派另一個 AI 去看（`stall_round.rs`）。`Config::new` 給空的（舊測試把時間往後跳也不多起工人）；
-    /// `foreman run --ai claude` 開（`cmd_run::watcher`）。
+    /// `foreman run --ai claude` 開（`cmd_run::watcher`）。空的時候有人看的 AI 格子沒寫時限就沒有任何東西停它
+    /// （`engine::ai_limit`），只給假 AI 與不靠時限的測試用。
     pub stalls: Option<Stalls>,
     /// Claude Code 的登記資料夾（`editor.rs`）：有值時起 AI 前先查「你在編輯器開著要接回的那段對話沒」。
     /// `Config::new` 給空的（假 AI 不登記、測試不讀這台機器真的登記）；Claude Code 模式由 `cmd_run::claude_config` 給。
@@ -1561,13 +1561,13 @@ impl<V: Services> Watcher<V> {
             reads,
             keeps_changes,
             helpers,
-            timeout_min,
             ..
         } = &s.body
         else {
             return Err("這一格不是 AI 格子".to_string().into());
         };
-        let limit = timeout_min.unwrap_or(engine::DEFAULT_AI_MIN);
+        // 跟巡查判逾時同一個算法：有人看的 AI 格子沒寫時限是 `None`，題目不提、說明卡照問。
+        let limit = engine::ai_limit(table, step);
         // 歷史讀不回來就停下，不默默接回前一個 AI：再來一次還是一樣。資料檔其他的錯下一輪再試。
         let (talk, took_over) = self.talk_now(r, s).map_err(|e| match e {
             StoreError::BadState { .. } => NoOrder::Stop(e.to_string()),
@@ -1823,7 +1823,7 @@ impl<V: Services> Watcher<V> {
             Vec::new()
         };
         if wraps {
-            brief.settle = self.settle_for(job, table, !to_sort.is_empty(), &work)?;
+            brief.settle = self.settle_for(job, !to_sort.is_empty(), &work)?;
         }
         Ok(Order {
             format: FORMAT,
@@ -1931,8 +1931,8 @@ impl<V: Services> Watcher<V> {
                 None => None,
             },
             // 從派工這一刻算：等額度、排隊的時間不算在時限裡（`engine/mod.rs`）。
-            deadline: Some(t.now + Millis::from(limit) * 60_000),
-            limit_min: Some(limit),
+            deadline: limit.map(|m| t.now + Millis::from(m) * 60_000),
+            limit_min: limit,
             card_wait_ms: None,
             prevent: self
                 .prevent_for(r, table, s, gives)
@@ -2113,7 +2113,8 @@ impl<V: Services> Watcher<V> {
             lead: Some(lead),
             card: None,
             deadline: None,
-            limit_min: Some(w.timeout_min.unwrap_or(engine::DEFAULT_AI_MIN)),
+            // 統籌工作起來看沒人看，`ai_limit` 一定回一個數（沒寫用 `DEFAULT_UNWATCHED_MIN`）。
+            limit_min: (r.table.as_ref()).and_then(|tb| engine::ai_limit(tb, t.step)),
             card_wait_ms: None,
             prevent: None,
             must_criteria: Vec::new(),
@@ -2193,17 +2194,13 @@ impl<V: Services> Watcher<V> {
 
     /// 最後一格要交代的談定的事（`OrderBrief::settle`）：有還沒交代的、或有要分的話才帶，主線現有主題的全文放進
     /// `foreman-from-user/定過的事.md`（要在 `lessons_for` 之後，它會先刪整個資料夾）。放不進去照帶，題目不提那個檔。
-    /// 有看結論那一關的表（討論、量測）先不帶：AI 交的要等按〔收掉〕才算數，還沒做；照舊停在收尾等人在編輯器補。
+    /// 有看結論那一關的表（討論、量測）照帶：AI 交的先記著，等按〔收掉〕才寫進主線（`store/settle_wait.rs`）。
     fn settle_for(
         &mut self,
         job: JobId,
-        table: &Table,
         sorting: bool,
         work: &Path,
     ) -> Result<Option<OrderSettle>, NoOrder> {
-        if (0..table.steps.len()).any(|i| ask_at(table, i) == Some(CONCLUSION)) {
-            return Ok(None);
-        }
         let later = |e: StoreError| NoOrder::Later(e.to_string());
         let Some((mut settle, text)) = self.reader.settle_brief(job, sorting).map_err(later)?
         else {
