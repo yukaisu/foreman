@@ -1615,5 +1615,12 @@
   {"file":"crates/foreman/src/store/repick_later.rs","old":"\"已經照「{}」做完了\"","new":"\"已依「{}」完成\""},
   {"file":"crates/foreman/src/web/press/outer.rs","old":"\"送出的內容沒寫要不要馬上開始，或指揮線、記下的事寫的不是編號\"","new":"\"送出內容缺少是否立即開始，或指揮線、記下的事項編號格式錯誤\""},
   {"file":"crates/foreman/src/store/reopen.rs","old":"\"重新開啟 #{}，風險照原本那件\"","new":"\"重新開啟 #{}，風險沿用原工作\""},
-  {"file":"crates/foreman/src/store/repick_later.rs","old":"\"合併後改選另開 #{}，風險照原本那件\"","new":"\"合併後變更選項另建 #{}，風險沿用原工作\""}
+  {"file":"crates/foreman/src/store/repick_later.rs","old":"\"合併後改選另開 #{}，風險照原本那件\"","new":"\"合併後變更選項另建 #{}，風險沿用原工作\""},
+  {"file":"web/js/lists.js","old":"`已加進那天的那件（#${reply.job?.id ?? '?'}），跟那天其他幾則一起談`","new":"`已併入當日的工作（#${reply.job?.id ?? '?'}），與當日其他項目一併討論`"},
+  {"file":"web/js/work-opinion.js","old":"`這一版的 ${n} 題還沒從這裡送出：按〔談完了〕不會送出你點的，結論只照你說過的寫，沒說的會列成要你決定的事；要算數先按〔送出選的〕。`","new":"`此版本尚有 ${n} 題未送出：按〔結束討論〕不會送出已選的選項，結論只依已回覆的內容撰寫，未回覆的會列為待決定事項；如需採用，請先按〔送出選擇〕。`"},
+  {"file":"web/js/work-opinion.js","old":"`有 ${list.length} 題要你回。沒回不算同意，會一直等你。`","new":"`有 ${list.length} 題待回覆。未回覆不視為同意，將持續等待。`"},
+  {"file":"web/js/work-opinion.js","old":"'這次沒有要你決定的。'","new":"'此次沒有需要決定的事項。'"},
+  {"file":"web/js/work-opinion.js","old":"'送出選的'","new":"'送出選擇'"},
+  {"file":"web/js/work-opinion.js","old":"'全部照建議'","new":"'全部採用建議'"},
+  {"file":"web/js/work-opinion.js","old":"`選了 ${done} 題，共 ${list.length} 題`","new":"`已選 ${done} 題，共 ${list.length} 題`"}
 ]
