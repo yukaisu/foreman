@@ -92,6 +92,8 @@ pub(super) mod prevent;
 pub(super) mod rearrange;
 #[path = "reopen.rs"]
 pub(super) mod reopen;
+#[path = "repick_later.rs"]
+pub(super) mod repick_later;
 #[path = "settle_wait.rs"]
 pub(super) mod settle_wait;
 #[path = "settled.rs"]
@@ -199,6 +201,13 @@ pub(super) struct Close {
     result: &'static str,
     reason: Option<String>,
     returned: Option<String>,
+}
+
+impl Close {
+    /// 收尾哪一次執行、收成哪一種。
+    pub(super) fn ended(&self) -> (u64, &'static str) {
+        (self.run, self.result)
+    }
 }
 
 /// 這次寫入要記的歷史、要做的事、要收尾的執行。`apply`、`move_job`、開工作三處都經 `record` 寫。
@@ -1835,6 +1844,9 @@ fn write(
         close: &c.close,
     };
     record(tx, job, version, now, actor.by(), &trail)?;
+    // 你親手停掉有人看的 AI 格子、做了 15 分鐘以上、沒被判過卡住：同一筆記一筆可能漏抓（條件全在 `note_miss`）。
+    // 跟停掉同一筆：寫入被拒（版本號對不上）就一起不算。
+    super::stall::note_miss(tx, now, job, actor, &trail)?;
     // 工作結束了：記它答過以後怎麼防沒有、結掉從「避免再犯」開成的那一筆。每條會結束的路都經過這裡。
     // 拿掉 tests/prevent_owed.rs 會紅。
     if let Some(state) =
@@ -2559,12 +2571,14 @@ fn repickable(tx: &Transaction, job: JobId, id: i64) -> Result<Option<Repickable
 /// 改選那題時 `picks::where_to` 要的：工作現在的樣子、問那題那次執行在哪一格。只讀。
 /// 同一句題目 AI 後來又問了一次、也答了的，較舊那列先擋掉（`picks::superseded`）：改了也沒人讀。
 /// 後來又問、現在這次執行還在等你答的，也擋掉（`picks::asked_again_now`）：答了新那筆之後舊那筆照樣不能改，原因一樣寫改最新那筆。
+/// `fixed`、`no_copy` 只有合併後改選另開（`repick_later.rs`）會查、會給；〔確定改選〕碰到另開那兩種一律不收，給 `None` 就好。
 pub(super) fn repick_at(
     conn: &Connection,
     row: &Loaded,
     (q_id, q_run): (i64, u64),
-    job: &Job,
-    table: &Table,
+    (job, table): (&Job, &Table),
+    fixed: Option<&picks::Fixed>,
+    no_copy: Option<&'static str>,
 ) -> Result<(picks::Can, bool), StoreError> {
     let merged: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM prs WHERE job_id = ?1 AND state = 'merged')",
@@ -2603,6 +2617,8 @@ pub(super) fn repick_at(
         started: row.started,
         merged,
         left_now,
+        fixed,
+        no_copy,
     };
     Ok((picks::where_to(&now, q_step, q_run), merged))
 }
@@ -2675,7 +2691,7 @@ fn repick(
     }
     let was_text = q.text_of(&q.answer);
     let (table, state) = thaw(tx, &row)?;
-    let (can, _) = repick_at(tx, &row, (id, q.run), &state, &table)?;
+    let (can, _) = repick_at(tx, &row, (id, q.run), (&state, &table), None, None)?;
     let changed = tx.execute(
         "UPDATE questions SET answer = ?2, answered_as = 'chosen', answered_by = 'web', answered_at = ?3, \
          was = coalesce(was, answer) WHERE id = ?1 AND answer = ?4",
@@ -2694,12 +2710,14 @@ fn repick(
     };
     let actor = Actor::Web { seen: row.version };
     let (computed, sent_back) = match &can {
-        picks::Can::Not(_) => return Err(not_now()),
+        // 合併、收尾、做完的改選另開一件，走 `repick_later.rs`，這裡不收。
+        picks::Can::Not(_) | picks::Can::Elsewhere(_) | picks::Can::Fixed(_) => {
+            return Err(not_now());
+        }
         picks::Can::Redo(to) => {
-            let said = redo_note(&q, key, &picked.text, &was_text);
             let event = Event::Redo {
                 to: *to,
-                note: said,
+                note: redo_note(&q, key, &picked.text, &was_text),
             };
             let sent_back = grant::sent_back(tx, &row, &event)?;
             let computed = walk(tx, &row, &event).map(|w| {
@@ -4057,7 +4075,7 @@ pub(super) fn pick_upgrade(conn: &mut Connection, act: &PickAct) -> Result<Appli
     })
 }
 
-fn is_upgrade(tx: &Transaction, job: JobId) -> Result<bool, StoreError> {
+fn is_upgrade(tx: &Connection, job: JobId) -> Result<bool, StoreError> {
     let sql = "SELECT EXISTS (SELECT 1 FROM upgrades WHERE job_id = ?1)";
     Ok(tx.query_row(sql, [job], |r| r.get(0))?)
 }

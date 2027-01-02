@@ -491,8 +491,7 @@ fn the_asking_prompt_covers_every_question_field() {
 #[test]
 fn where_to_covers_every_status_and_why() {
     use foreman::store::picks::{
-        CHILDREN, Can, ENDED, GONE, Keep, MERGED, MERGING, Now, OTHER, RESUME, STUCK, WRAPPED,
-        where_to,
+        CHILDREN, Can, DROPPED, Ended, GONE, Keep, MERGING, Now, OTHER, RESUME, STUCK, where_to,
     };
     use foreman_core::decide::{Status as S, Why, new_job};
     use foreman_core::place::Place;
@@ -522,18 +521,41 @@ fn where_to_covers_every_status_and_why() {
             true,
             0,
             1,
-            Can::Not(MERGED),
+            Can::Elsewhere(Ended::Merged),
         ),
+        // 沒走過合併那格的做完（量測、報告這類）。
         (
             "做完",
             S::Done,
-            true,
+            false,
             Place::Done,
             true,
             false,
             0,
             1,
-            Can::Not(ENDED),
+            Can::Elsewhere(Ended::Done),
+        ),
+        (
+            "做完、合併過",
+            S::Done,
+            true,
+            Place::Done,
+            true,
+            true,
+            0,
+            1,
+            Can::Elsewhere(Ended::Merged),
+        ),
+        (
+            "放棄、合併過",
+            S::Cancelled,
+            true,
+            Place::Dropped,
+            true,
+            true,
+            0,
+            1,
+            Can::Elsewhere(Ended::Merged),
         ),
         (
             "取消",
@@ -544,7 +566,7 @@ fn where_to_covers_every_status_and_why() {
             false,
             0,
             1,
-            Can::Not(ENDED),
+            Can::Not(DROPPED),
         ),
         (
             "放棄",
@@ -555,7 +577,7 @@ fn where_to_covers_every_status_and_why() {
             false,
             0,
             1,
-            Can::Not(ENDED),
+            Can::Not(DROPPED),
         ),
         (
             "正在合併",
@@ -564,6 +586,18 @@ fn where_to_covers_every_status_and_why() {
             Place::ThisWeek,
             true,
             false,
+            0,
+            1,
+            Can::Not(MERGING),
+        ),
+        // 合併那格跑到一半 PR 已經合併：照樣是正在合併，不當成已合併另開一件。
+        (
+            "正在合併、PR 已合併",
+            S::Running { step: 2, run: 6 },
+            true,
+            Place::ThisWeek,
+            true,
+            true,
             0,
             1,
             Can::Not(MERGING),
@@ -577,7 +611,7 @@ fn where_to_covers_every_status_and_why() {
             false,
             0,
             1,
-            Can::Not(MERGED),
+            Can::Elsewhere(Ended::Merged),
         ),
         (
             "收尾",
@@ -592,7 +626,7 @@ fn where_to_covers_every_status_and_why() {
             false,
             0,
             1,
-            Can::Not(WRAPPED),
+            Can::Elsewhere(Ended::Wrapped),
         ),
         (
             "還沒開始",
@@ -876,6 +910,8 @@ fn where_to_covers_every_status_and_why() {
             started,
             merged,
             left_now,
+            fixed: None,
+            no_copy: None,
         };
         assert_eq!(where_to(&now, q_step, 5), want, "{what}");
     }
@@ -1320,4 +1356,115 @@ fn only_the_latest_copy_of_a_question_can_be_repicked() {
     assert_eq!(picks.len(), 1, "{picks:?}");
     assert_eq!(picks[0].picked, "選 b");
     assert_eq!(picks[0].was.as_deref(), Some("選 a"));
+}
+
+/// 另開過、照這件另開會被擋（`picks::where_to` 的 `fixed`、`no_copy`）：只在已經合併、收尾、做完時才看。
+#[test]
+fn where_to_fixed_and_no_copy() {
+    use foreman::store::picks::{Can, DROPPED, Ended, Fixed, MERGING, Now, where_to};
+    use foreman_core::decide::{Status as S, new_job};
+    use foreman_core::place::Place;
+    let t = table(
+        None,
+        vec![
+            ai("plan", &[]),
+            ai("code", &[]),
+            program("merge", MERGE),
+            ai("after", &[]),
+        ],
+    );
+    let going = Fixed {
+        job: 752,
+        code: Some("C752".to_string()),
+        now_key: "week".to_string(),
+        now: "全通路週榜".to_string(),
+        done: false,
+    };
+    let finished = Fixed {
+        done: true,
+        ..going.clone()
+    };
+    let no = "統籌工作改選不會另開，要再做就另開一件";
+    // 說明、狀態、去處、PR 已合併、另開過的那件、另開會被擋、該得到的。
+    type Row<'a> = (
+        &'a str,
+        S,
+        Place,
+        bool,
+        Option<&'a Fixed>,
+        Option<&'static str>,
+        Can,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "已合併、另開那件還在做",
+            S::Done,
+            Place::Done,
+            true,
+            Some(&going),
+            None,
+            Can::Fixed(going.clone()),
+        ),
+        (
+            "已合併、另開那件做完",
+            S::Done,
+            Place::Done,
+            true,
+            Some(&finished),
+            None,
+            Can::Elsewhere(Ended::Merged),
+        ),
+        (
+            "已合併、統籌工作",
+            S::Done,
+            Place::Done,
+            true,
+            None,
+            Some(no),
+            Can::Not(no),
+        ),
+        (
+            "放棄沒合併、查得到另開",
+            S::Cancelled,
+            Place::Dropped,
+            false,
+            Some(&going),
+            None,
+            Can::Not(DROPPED),
+        ),
+        (
+            "正在合併、查得到另開",
+            S::Running { step: 2, run: 6 },
+            Place::ThisWeek,
+            true,
+            Some(&going),
+            Some(no),
+            Can::Not(MERGING),
+        ),
+        (
+            "還在做、會被擋",
+            S::Running { step: 1, run: 6 },
+            Place::ThisWeek,
+            false,
+            None,
+            Some(no),
+            Can::Redo(1),
+        ),
+    ];
+    for (what, status, place, merged, fixed, no_copy, want) in rows {
+        let mut job = new_job(&t, BTreeMap::new()).unwrap();
+        job.entries = BTreeMap::from([(0, 1), (1, 1), (2, 1)]);
+        job.status = status;
+        let now = Now {
+            table: &t,
+            job: &job,
+            place,
+            started: true,
+            merged,
+            left_now: 0,
+            fixed,
+            no_copy,
+        };
+        assert_eq!(where_to(&now, 1, 5), want, "{what}");
+    }
 }

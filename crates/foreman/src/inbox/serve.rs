@@ -26,6 +26,7 @@
 use super::peer::{self, Peer};
 use super::wire::{self, Ask, AskWaiting, Column, LIMIT, Reply, Waiting};
 use crate::cmd_table::say;
+use crate::store::notes::NoteDone;
 use crate::store::sorted::{SortDone, SortWrite};
 use crate::store::talks::TalkWrite;
 use crate::store::writer::{Handle, Writer, beside};
@@ -335,6 +336,13 @@ fn serve_one(
             };
             (said, wire::line(&Reply::Ok(d)))
         }
+        Ok(Answer::Noted(d)) => {
+            let said = match d {
+                NoteDone::Done(id) => format!("照做了（第 {id} 條）"),
+                NoteDone::Refused(why) => format!("沒有照做（{why}）"),
+            };
+            (said, wire::line(&Reply::Ok(d)))
+        }
         Ok(Answer::Talk(job, n)) => (
             format!("照做了（工作 {job} 第 {n} 份）"),
             wire::line(&Reply::Ok(n)),
@@ -539,6 +547,7 @@ enum Answer {
     TookBack(TookBack),
     Block(BlockDone),
     Prevented(PreventDone),
+    Noted(NoteDone),
     /// 哪一件、第幾份。
     Talk(JobId, i64),
     /// 哪一件、第幾版結論。
@@ -666,6 +675,7 @@ fn to_store(
             };
             return h.prevent(act).map(Answer::Prevented);
         }
+        Ask::Note(n) => return h.note(n.write(By::Cli)).map(Answer::Noted),
         Ask::JobTalk { job, note, seen } => {
             let n = h.job_talk(TalkWrite { job, note, seen });
             return n.map(|n| Answer::Talk(job, n));

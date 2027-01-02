@@ -88,6 +88,8 @@ mod cli_job_fix;
 mod cli_job_inbox;
 #[path = "../cli_job_lead.rs"]
 mod cli_job_lead;
+#[path = "../cli_note.rs"]
+mod cli_note;
 #[path = "../cli_notify.rs"]
 mod cli_notify;
 #[path = "../cli_prevent.rs"]
@@ -420,6 +422,8 @@ mod stall;
 mod stall_act_flow;
 #[path = "../stall_flow.rs"]
 mod stall_flow;
+#[path = "../stall_talk.rs"]
+mod stall_talk;
 #[path = "../stats.rs"]
 mod stats;
 #[path = "../store_agreed.rs"]
@@ -492,6 +496,8 @@ mod store_rearrange;
 mod store_reopen;
 #[path = "../store_repick.rs"]
 mod store_repick;
+#[path = "../store_repick_later.rs"]
+mod store_repick_later;
 #[path = "../store_reserved.rs"]
 mod store_reserved;
 #[path = "../store_runs.rs"]

@@ -50,7 +50,7 @@ cargo test --workspace --locked
 
 測試用的暫存資料夾放在 `/dev/shm`（在記憶體裡，不在磁碟上），名字是 `foreman-<種類>-<程序編號>-<測試裡另取的短名>`（不一定等於測試函式名）：過了就刪；沒過留著，路徑印在失敗訊息的「留著給查：…」那行，一小時後下一次跑測試時自動清掉。放記憶體是因為測試裡的程式每寫一筆都要等磁碟確認，好幾支一起放磁碟時要排隊，機器忙時整套會被拖慢到紅。要放別處就設 `TMPDIR`（例如 `TMPDIR=/tmp cargo test …`）。
 
-推上去之前跑 `bash scripts/checks.sh near`（要先裝 `jq` 與 `node`，只在 Linux 上跑過）：只查排版、測試分類、程式寫法檢查（clippy）、行數這四樣。repo 是公開的時候這樣就夠，測試、網頁測試、瀏覽器由 GitHub 跑，最後一行是「排版與語法都過（測試在 GitHub 跑）」。repo 是私人的、變數 `PR_TESTS` 設成 `no`、查不到、或跟 `origin/main` 比改到檢查本身時，它自己改跑完整的小檢查（就是 `bash scripts/checks.sh small`）並印原因，最後一行是「全過」或「紅：…」。會跑哪些加 `--list` 看。
+推上去之前跑 `bash scripts/checks.sh near`（要先裝 `jq` 與 `node`，只在 Linux 上跑過）：只查排版、測試分類、程式寫法檢查（clippy）、測試名單、行數這五樣。repo 是公開的時候這樣就夠，測試、網頁測試、瀏覽器由 GitHub 跑，最後一行是「排版與語法都過（測試在 GitHub 跑）」。repo 是私人的、變數 `PR_TESTS` 設成 `no`、查不到、或跟 `origin/main` 比改到檢查本身時，它自己改跑完整的小檢查（就是 `bash scripts/checks.sh small`）並印原因，最後一行是「全過」或「紅：…」。會跑哪些加 `--list` 看。
 
 「檢查本身」是 `.github/`、`scripts/checks.sh`、`queue.sh`、`test-parallel.sh`、`own-systemd.sh`、`checks-leave.txt`、`control-lines.sh`，加上 `long-tests.mjs` 改到做法的時候（只在登記名單加一列不算）：這些改鬆了，GitHub 會照改鬆的那份跑，所以要在這台跑完。
 
@@ -92,6 +92,19 @@ cargo test --locked -p foreman --test all store_open::
 - 在 GitHub 的小檢查上一檔要跑 10 秒以上的，把秒數寫進 `SECONDS`（分台跑時照它分）：看 rust 那 4 台「後端測試」那步印的「過 N 秒」，取最近幾輪的中位數，不拿自己電腦量的填。
 
 自己查有沒有寫對：`node scripts/long-tests.mjs --problems`，應該印 `283 個測試檔都分類了，每次都跑 12 個（上限 12）` 這樣一行（數字會變）；有錯就一行一個印出來。
+
+**拿掉測試要寫一行理由。** 刪掉、改名、或改成不跑（`#[ignore]`、`test.skip`、`{ skip: true }`、`describe.skip`）一支既有的測試，合併前的「測試名單」那步會紅，印出是哪一支：
+
+```
+少了 1 支（主分支有、這次沒有）：
+  crates/foreman/tests/checks_script.rs::only_the_small_one_on_github_may_leave_tests_out
+```
+
+真的要拿掉，在 `scripts/test-removals.txt` 加一行：照紅的訊息抄那一串、一個 tab、為什麼（至少 6 個字元），例如 `crates/foreman/tests/checks_script.rs::only_the_small_one_on_github_may_leave_tests_out	改名成 only_github_may_leave_tests_out，內容沒變`。新加一支一開始就不跑的（要真的登入帳號那種）也要寫。只有這次新加的行算數，以前的舊行沒有作用、可以刪。
+
+- 後端測試照名字比：改名也算少一支。同名測試搬到別的檔不算。
+- 網頁測試照每個檔淨少幾支比：同一個檔改一支的名字不紅，少了才紅，要寫的行數等於少的支數，寫紅的訊息列的其中幾支都行。
+- 自己查：`node scripts/test-guard.mjs --base "$(git merge-base origin/main HEAD)"`（跟分岔點比；直接給 `origin/main` 的話，分支落後主分支時會把主分支後來加的算成少了），應該印 `這次沒改到測試檔` 或 `比了 N 個改到的測試檔：…；少了 0、新跳過 0、…`。比對程式用的是主分支那份，這次順手改它不影響這次的結果；怎麼讀、保護不到什麼寫在它的開頭。
 
 **新測試不能拿秒數判斷過不過。** 電腦一忙什麼都變慢，「3 秒內要做完」「睡 0.3 秒再看」這種測試就會紅，但程式沒壞。「網頁測試」那步會掃 `crates/*/tests` 的 `.rs`，與 `web/tests`、`scripts` 的 `.mjs`、`.js`、`.sh`，新寫的會紅，印出哪個檔第幾行。只想跑這一項：
 
@@ -172,7 +185,7 @@ node scripts/ticket.mjs set 4
 
 ### foreman 做自己的工作時跑的檢查
 
-`scripts/checks.sh` 還有第三種跑法，給 foreman 在自己的工作裡叫：不帶模式、有環境變數 `FOREMAN_REPORT` 時，照〈檢查腳本怎麼回報〉寫回報。專案是公開的、步驟表有等自動檢查與合併兩步時，foreman 多給一個 `FOREMAN_MAY_LEAVE`：沒改到檢查本身就只查排版、測試分類、clippy、行數，其餘留給 GitHub 那 9 台。給不給、為什麼，寫在那次執行資料夾的 `may-leave.txt`；腳本自己判「改到檢查本身」的，看它印的字。沒給時（私人、問不到、沒有合併那步、點名重跑、合併前的補跑）照下面跑：第一次跟 `origin/main` 比，照上面那張表只跑有關的；瀏覽器檢查改到畫面時三種都開，只改「送資料給畫面」的後端（`crates/foreman/src/web/`、`card_view.rs`、`upgrade_view.rs`、`wrap_view.rs`、`prevent_view.rs`）時只開接真的控制程式那種。比不出改了什麼就全跑。紅了只重跑紅的那幾個，不再挑一次。登記一次就能在 foreman 裡開「改 foreman 自己」的工作（`--only-you` 列的是把關的核心：決定檢查過不過的、擋 AI 指令的、認是誰下指令的、合併與換正式版前那幾道）：
+`scripts/checks.sh` 還有第三種跑法，給 foreman 在自己的工作裡叫：不帶模式、有環境變數 `FOREMAN_REPORT` 時，照〈檢查腳本怎麼回報〉寫回報。專案是公開的、步驟表有等自動檢查與合併兩步時，foreman 多給一個 `FOREMAN_MAY_LEAVE`：沒改到檢查本身就只查排版、測試分類、clippy、測試名單、行數，其餘留給 GitHub 那 9 台。給不給、為什麼，寫在那次執行資料夾的 `may-leave.txt`；腳本自己判「改到檢查本身」的，看它印的字。沒給時（私人、問不到、沒有合併那步、點名重跑、合併前的補跑）照下面跑：第一次跟 `origin/main` 比，照上面那張表只跑有關的；瀏覽器檢查改到畫面時三種都開，只改「送資料給畫面」的後端（`crates/foreman/src/web/`、`card_view.rs`、`upgrade_view.rs`、`wrap_view.rs`、`prevent_view.rs`）時只開接真的控制程式那種。比不出改了什麼就全跑。紅了只重跑紅的那幾個，不再挑一次。登記一次就能在 foreman 裡開「改 foreman 自己」的工作（`--only-you` 列的是把關的核心：決定檢查過不過的、擋 AI 指令的、認是誰下指令的、合併與換正式版前那幾道）：
 
 ```
 foreman project set foreman --path ~/workspace/foreman --branch main --checks scripts/checks.sh --pr-title conventional --ui-paths web/css/,web/js/,web/assets/,web/index.html,web/work.html,web/prevent.html --only-you 'scripts/checks.sh,scripts/queue.sh,scripts/test-parallel.sh,scripts/own-systemd.sh,scripts/checks-leave.txt,scripts/control-lines.sh,scripts/stage.sh,CLAUDE.md,crates/foreman/src/guard/,crates/foreman/src/who.rs,crates/foreman/src/only_you.rs,crates/foreman/src/access.rs,crates/foreman/src/inbox/peer.rs,crates/foreman/src/web/pair.rs,crates/foreman/src/engine/program/github/merge.rs,crates/foreman/src/engine/program/github/since_agreed.rs,crates/foreman/src/engine/program/github/others.rs,crates/foreman/src/engine/program/github/local_pass.rs,crates/foreman/src/outbound/,crates/foreman/src/engine/program/pen.rs,crates/foreman-core/src/check_run.rs,crates/foreman/src/worker/decoy.rs'
@@ -1097,7 +1110,7 @@ foreman job take-code C1038
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`subproject set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import`、`outputs move`、`outputs back`、`prevent add`、`prevent decide`、`prevent back`、`prevent merge`、`prevent split`、`prevent again`、`prevent waive` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`subproject set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import`、`outputs move`、`outputs back`、`prevent add`、`prevent decide`、`prevent back`、`prevent merge`、`prevent split`、`prevent again`、`prevent waive`、`note drop`、`note open` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
 | `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
@@ -1120,7 +1133,7 @@ foreman job take-code C1038
 
 收了就走網頁按鈕同一段程式，面板會擋的照擋。歷史在核准、退回前面多一行 `由編輯器裡的 AI 代按，你 12/31 14:02 說「可以」`。合併、放棄、小修的〔開始〕、〔做到好〕這類還不能代按，照舊到面板按。程式看不懂意思，AI 會錯意（例如把「可以，第三點改成每天跑」當成核准）它擋不住。
 
-只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`prevent list`、`prevent show`、`prevent discuss`、`job takeover`、`job said`、`job settled`（都不帶 `--file`）、`mainline list`、`mainline settled`、`small list`、`upgrade show`、`table list`、`board show`、`stats` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
+只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`prevent list`、`prevent show`、`prevent discuss`、`note discuss`、`job takeover`、`job said`、`job settled`（都不帶 `--file`）、`mainline list`、`mainline settled`、`small list`、`upgrade show`、`table list`、`board show`、`stats` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
 
 `prevent decide`、`prevent back`、`prevent waive` 是你在做決定：編輯器裡的 AI 只能代你記，一定要用 `--said` 附你的原話，沒附就不收、什麼都沒寫。`prevent merge` 併進已經決定過的那筆時也一樣（見〈避免再犯〉）。
 
@@ -1984,7 +1997,7 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 | `grants`、`snoozes`、`seen` | 授權、晚點提醒、上次看過 | 還沒：網頁按鈕 |
 | `held`、`press_days` | 按了先等 10 秒的、每天按了幾次與幾次畫面過期 | 還沒：網頁按鈕 |
 | `chat` | 你在網頁說的與 AI 說的 | 還沒：網頁送話時、工人印出 AI 的話時 |
-| `alerts` | 系統提醒 | 控制程式看 Claude Code 版本時（`claude_check`：新版沒過、驗不成、退回上一個這類，換到驗過的版本收掉）；換新版前試跑的結果經指令通道交給開著的控制程式寫（`upgrade`，試跑過了收掉）；撞額度停帳號時（`account`）；等 10 秒的選擇送不出去時（`held_refused`，那件動過或滿 7 天收掉）；某一格跑的時候盯著的檔變了（`guard_changed`，跟那件「沒做完」同一筆寫，按〔重試〕或〔放行重跑〕、送回去修、放棄收掉）；步驟表同一個寫法實際用的模型換了一版時（`model`，每種換法一則，你按〔全部看過〕收掉）；檢查之後還原時另存了提交（`put_back`，跟那一格的結果同一筆寫，你按〔全部看過〕收掉）；每天的備份沒做成、卡住、沒設定放哪、或做成了但有還沒推的改動沒留到時（`backup`，做成而且都留到了就收掉）；合併後你電腦上那份專案沒跟著更新時（`local_repo`，一個專案一則，更新好了收掉）；通知送不到 Google Chat 時（`notify`，送到了、或拿掉收訊網址就收掉）；這一版程式附的步驟表跟登記的現行版不同時（`tables`，還沒發布與現行的可能比較新各一則，發布了收掉）；大檢查沒過、沒有新結果、或看它的定時停了這些（`batch`，見〈改在自己的電腦跑〉的「定時那支每次做這幾件」）；電腦上其他定時工作停了或沒做成時（`timer`，見〈盯你電腦的定時工作〉，好了收掉）；這台電腦多了你沒認過的登入鑰匙、開機自動執行，或看不出來時（`access`，見〈盯登入鑰匙與開機自動執行〉，刪掉或認了收掉） |
+| `alerts` | 系統提醒 | 控制程式看 Claude Code 版本時（`claude_check`：新版沒過、驗不成、退回上一個這類，換到驗過的版本收掉）；換新版前試跑的結果經指令通道交給開著的控制程式寫（`upgrade`，試跑過了收掉）；撞額度停帳號時（`account`）；等 10 秒的選擇送不出去時（`held_refused`，那件動過或滿 7 天收掉）；某一格跑的時候盯著的檔變了（`guard_changed`，跟那件「沒做完」同一筆寫，按〔重試〕或〔放行重跑〕、送回去修、放棄收掉）；步驟表同一個寫法實際用的模型換了一版時（`model`，每種換法一則，你按〔全部看過〕收掉）；檢查之後還原時另存了提交（`put_back`，跟那一格的結果同一筆寫，你按〔全部看過〕收掉）；每天的備份沒做成、卡住、沒設定放哪、或做成了但有還沒推的改動沒留到時（`backup`，做成而且都留到了就收掉）；合併後你電腦上那份專案沒跟著更新時（`local_repo`，一個專案一則，更新好了收掉）；通知送不到 Google Chat 時（`notify`，送到了、或拿掉收訊網址就收掉）；這一版程式附的步驟表跟登記的現行版不同時（`tables`，還沒發布與現行的可能比較新各一則，發布了收掉）；大檢查沒過、沒有新結果、或看它的定時停了這些（`batch`，見〈改在自己的電腦跑〉的「定時那支每次做這幾件」）；電腦上其他定時工作停了或沒做成時（`timer`，見〈盯你電腦的定時工作〉，好了收掉）；這台電腦多了你沒認過的登入鑰匙、開機自動執行，或看不出來時（`access`，見〈盯登入鑰匙與開機自動執行〉，刪掉或認了收掉）；同一種看 AI 有沒有卡住的訊號滿 3 件不同的執行看完都說沒卡住時（`stall_fine`，跟寫成看完的那一列同一筆寫，一種訊號一則，你按〔全部看過〕收掉，之後從 0 重新數，見〈看 AI 有沒有卡住的 AI〉） |
 | `reports` | 看回報 | 還沒：改版工作 |
 | `web_state`、`pair_keys` | 按鈕開了沒、配對過的瀏覽器（只存鑰匙的指紋） | 網頁後端（配對、`foreman web pair`／`off`）；`seen_all_at` 還沒：網頁按鈕 |
 
@@ -2089,7 +2102,9 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 
 第 79 版替 `questions` 加三欄：`why`（AI 寫的為什麼建議這個選項，一句）、`redo`（AI 寫的改選另一個時要重做哪一段，20 字內）、`was`（改選前的答案；第一次改選時寫照預設答的那個，之後再改不蓋掉，有值就是改選過）。升級前存的題三欄都空，照預設答掉的照樣能改選，只是沒有「為什麼」那句。升上來之後舊版程式開不了這個檔，要退就用升級前的備份。
 
-第 80 版替 `questions` 加兩欄：`auto_at`（交題目當下由程式答掉的時間，照建議答或沿用你之前選的都算；空的是到期答、人答或還沒答）與 `kept_from`（沿用的是哪一題的答案）。見〈AI 問你一題〉。升級前存的題兩欄都空，照原本的規則走（還沒答的到期照預設答，不追溯）。只加兩個可空的欄，不重寫表。升上來之後舊版程式開不了這個檔，要退就用升級前的備份，升級後開的工作與進度會不見；第 75、79、80 三版一起換上正式版，要退也一起退。
+第 80 版加 `stall_misses`：看 AI 有沒有卡住「可能漏抓」的那幾次，一次執行最多一列：哪件的哪次執行、什麼時候、怎麼停的（`halted` 移出本週、`cancelled` 放棄）、交給 AI 多久、最後一次有動作到停掉多久（見〈看 AI 有沒有卡住的 AI〉的「標準準不準」）。寫它的只有 `store/stall.rs`，跟你停掉那一筆同一筆寫。升上來時是空的。要退的做法同第 50 版，升級後記的漏抓會不見。
+
+第 81 版替 `questions` 加兩欄：`auto_at`（交題目當下由程式答掉的時間，照建議答或沿用你之前選的都算；空的是到期答、人答或還沒答）與 `kept_from`（沿用的是哪一題的答案）。見〈AI 問你一題〉。升級前存的題兩欄都空，照原本的規則走（還沒答的到期照預設答，不追溯）。只加兩個可空的欄，不重寫表。升上來之後舊版程式開不了這個檔，要退就用升級前的備份，升級後開的工作與進度會不見；第 75、79、80 三版一起換上正式版，要退也一起退。
 
 **工作的編號**：`C` 改程式、`T` 討論、`M` 量測（含程式自己開的查專案、步驟表改版）、`P` 寫文件與統籌工作。給了就不變，改種類也不變；只有一種情況會換：從舊看板搬來、又整批退回去的，同一條再搬一次時，原號給新搬的那件。
 
@@ -3034,6 +3049,7 @@ AI 做到一半拿不準、選錯要整段重做時，交 `asking` 帶題目（�
 - **選了之後去哪裡**：選項可以多寫 `goes`，六種：等外部（`outside`，`what` 寫等誰）、等你通知（`notice`，`what` 寫等到什麼時候）、等到某日（`date`）、等另一件工作（`job`）、暫停（`pause`）、不做（`end`）。沒寫就是交回 AI 接著做。`what` 空白、超過 60 字、換行，日期讀不懂，或 AI 標退得掉的題（程式可能馬上照預設答）預設那個選項寫了 `goes`，整份請 AI 重交。
 - **〔再討論〕**：這題到期不自己答，選項照樣能按；同一次問的其他題也跟著等，全部答完 AI 才接著做。
 - **全部答完才叫 AI**：同一格換新的執行編號、接回同一段對話；派工單多一段「你問過的題，使用者的答案」，每題寫你選了什麼、是你選的、照預設、當場照建議，還是沿用你之前選的。每答一題版本號加一、歷史記一筆；資料檔 `answered_as` 記 `chosen`（你選的、沿用你的）或 `default`（照預設，到期或當場），給之後算「被問幾次、改選預設以外的比例」。
+- **合併後改選**：已經合併、停在收尾、或做完的工作，照建議答掉的題改選不會倒回原本那件（合併過的程式已經在 main 上），而是照原本那件另開一件、馬上開始（後端 `Handle::repick_later`，面板的〔另開一件去改〕還沒畫）。新那件的專案、主線、類型、要懂到多深、風險理由、開工作時填的資料照抄，標題寫「原標題｜改成「新選項」」，說明寫原本那件、那題、當時照什麼做、改成什麼、AI 出題時寫的要重做哪一段；核准計畫與合併照它那張表的規則走。原本那件一個字都不改，新那件的歷史記一筆「從工作 N 改選另開」，原本那件靠它認得「已另開」：同一題選一樣的回那件、不多開；那件還在做時選別的不收；那件放棄了（而且沒重新開啟）又能另開；那件做完了，選一樣的不收、換第三個可以。新那件不記成從原本那件重新開啟的，剩下的事、每日整理、分好的話都不跟過來。不收的：放棄而沒合併過（要做請按〔重新開啟〕）、正在合併、選項帶去向、併進別件或步驟表改版開的、統籌工作。
 - **移出本週或放棄**：沒答的題作廢。回本週按開始，AI 接回同一段對話，已答的照樣帶給它，沒答的它要再問一次。
 - **什麼時候該問、怎麼問**：每個 AI 格子的派工單都印「問清楚」手冊的兩段原文（派工時從手冊讀，記號寫在 `tables/prompts/asking.md`），後面接這裡的交件格式。
 - **升版檢查第 12 項**只驗交題目這條路通不通（題目明說要它問）；會不會自己看出該問，由 `claude_real` 第 4 支在本機驗。
@@ -3482,6 +3498,8 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_l
 - 一直有動作、但同一個動作得到同樣的結果已經出現 6 次（同一次執行裡總共，不必連續；一串數字當成一樣、工具呼叫附的說明不算）也排一列，`ring` 是 `repeat`，`detail` 寫出現幾次、最近一次幾點、是什麼動作、回來的開頭，派的時候原樣帶給查的 AI（這是它唯一看得到工具回來內容的地方）。工人每 10 秒在回報檔帶次數最多的前 5 種。同一種只排一次，沒看成也不補排；換另一種滿 6 次才再排。這種排了之後 AI 繼續動照樣派，只在那次執行結束時記 `skipped`。小幫手的動作不數，改說明卡那一輪也不數。
 
 看的結果看兩個地方：`foreman job show <編號>` 的歷史照「決定派它去看」的時刻插一筆「看卡住」，每看一次一筆，換了執行、做完之後照樣留著；網頁點開一件正在做的工作，摘要「現在在做」下面的「另一個 AI」那列，只寫這次執行最近一次的結果與看完幾次（按了重試、判卡住停掉重做這類換了執行，或停下、做完，就不畫；看過的結果留在 `job show` 的歷史）。兩邊都寫判斷、查到的、建議，都是它的看法；還沒派出去、正在看的寫最晚什麼時候有結果（終端機寫還有多久，網頁寫幾點幾分），「不用看了」的不印。看的結果寫進資料檔不讓工作的版本號加一，網頁面板開著時不會自己換，關掉再點開才是新的。截圖檢查（`scripts/web-check.mjs` 的「另一個 AI 看卡住」那段）拍正在看、看完、沒看成三種，檔名是 `stall-<種類>-<寬度>.png`。
+
+**標準準不準**：同一種訊號（`ring`）在 3 件不同的執行響了、看完都說沒卡住（同一次執行看了幾次都說沒卡住只算一件），頁頂系統提醒跳一則找你談要不要放寬那個標準，例如 `「15 分鐘沒有新動作」響了 3 件都說沒卡住，要不要放寬這個標準？工作 #75、#81、#88；同一段時間可能漏抓 1 件：#80（做了 47 分鐘，被移出本週）。…`。程式不自己改標準，要改到編輯器跟 AI 說；每件查到什麼在 `stall_checks`。三種訊號各數各的、各開一則；開著時又多一件就當場多列，開始時間不變；按〔全部看過〕收掉，之後從 0 重新數。「可能漏抓」記在 `stall_misses`：你親手（網頁、指令、編輯器裡替你按的 AI）把正在跑、有人看的 AI 格子移出本週或放棄，那次交給 AI 已滿 15 分鐘（固定 15 分鐘，不跟著「15 分鐘沒動作」那個標準改），看的 AI 沒判過它卡住；併進別件、換回舊版、拿到編輯器改、標成在等外面的事、程式自己停的不算。漏抓自己不跳提醒，只在那則裡一起列。
 
 改了 `stall.md`，或改了整理那包的方式（`stall.rs` 的 `gather_live`、`checkup.rs` 的 `ai_parts`），要重考一次（`claude_real` 第 30 支）。說明的 sha256 指紋釘在 `crates/foreman/tests/stall.rs`，改了說明那支就紅，考過才把新的值寫回去。資料檔一樣先備份到 `/tmp`（指令同上一節），考題用的執行資料夾整個複製一份出來（卡住的題目要在副本上接紀錄）：
 
@@ -4997,7 +5015,7 @@ bash scripts/control-lines.sh --detail
 
 ## 新首頁
 
-控制程式開著時（`foreman run`，或裝成常駐服務），瀏覽器打開 `http://127.0.0.1:7341/` 就是新面板（標題寫「工作面板」），有變動自己更新；`/?job=<編號>` 直接打開那一件。上方搜尋框打字就跳出清單，比編號、名稱、標題、指揮線名稱，已結束的也找得到，點一列（或上下鍵選、按 Enter）就打開；只搜這裡的工作，舊看板的不在裡面。這份文件其他地方寫的「新首頁」是原本的首頁，網址 `http://127.0.0.1:7341/index.html` 還打得開，新面板不再連過去：上面還在用的都搬進新面板了。系統出問題的提醒（備份沒做成、網頁按鈕沒開、連不上這類）寫在新面板最上面，一則一塊、寫全文，問題解決了那塊才不見；系統提醒旁的〔複製〕複製整則。兩個帳號的額度（5 小時、7 天各用了幾成）寫在頁尾。排法那排右邊的〔每日整理〕〔系統通知〕從右邊滑出：〔每日整理〕停在最新那天、能切前幾天、按反應與〔變成工作〕，最新那天還沒看過時帶〔新〕；〔系統通知〕列步驟表換新版與還沒看的系統通知，〔看過的〕那頁列看過的回報。〔還沒開成工作的事〕照專案分組列記下來、還沒開成工作的事，最上面能當場記一句、選放在哪個專案；不要的按〔劃掉〕，三天內在最下面「最近劃掉的」按〔拿回來〕。合併後剩下的事在〔收尾〕；剩下的事要你決定、原本那件還停在收尾的，那件會列在「需要你處理」，點開按〔看剩下的事〕。執行中的統籌工作點開那件就能勾「子線計畫審過就直接做」、跟它對話。新面板記得上次選的排法、專案與篩選（存在這個瀏覽器，手機與桌機各記各的），重新整理後照舊；搜尋字不記。停下來等你的分兩種：還沒點開看過的是新的（亮金框、名稱前寫〔新〕，〔需要你處理〕只數這種），點開看過、還沒回的是「看過還沒回」，旁邊另有一顆按鈕只看這種；點開的那件關掉才從新的變成看過，連按〔下一件〕不會跳過其他新的。剛開好、沒人動過的工作（還沒決定要不要做、本週還沒按開始）也算新的，點開看過就收回等待中。AI 在跑的卡寫多久前還有動靜，滿 24 小時沒動靜改寫停了幾天。舊的看板網頁在 7331，兩個可以同時開，分頁別認錯。看東西不用配對；總表與點開的面板是資料檔裡真的工作。點開一件工作，摘要最下面看得到裡面的 AI 被擋下幾次，按〔看被擋了什麼〕列最近 5 次（沒被擋過就沒有這行）。
+控制程式開著時（`foreman run`，或裝成常駐服務），瀏覽器打開 `http://127.0.0.1:7341/` 就是新面板（標題寫「工作面板」），有變動自己更新；`/?job=<編號>` 直接打開那一件。上方搜尋框打字就跳出清單，比編號、名稱、標題、指揮線名稱，已結束的也找得到，點一列（或上下鍵選、按 Enter）就打開；只搜這裡的工作，舊看板的不在裡面。這份文件其他地方寫的「新首頁」是原本的首頁，網址 `http://127.0.0.1:7341/index.html` 還打得開，新面板不再連過去：上面還在用的都搬進新面板了。系統出問題的提醒（備份沒做成、網頁按鈕沒開、連不上這類）寫在新面板最上面，一則一塊、寫全文，問題解決了那塊才不見；系統提醒旁的〔複製〕複製整則。兩個帳號的額度（5 小時、7 天各用了幾成）寫在頁尾。排法那排右邊的〔每日整理〕〔系統通知〕從右邊滑出：〔每日整理〕停在最新那天、能切前幾天、按反應與〔變成工作〕，最新那天還沒看過時帶〔新〕；〔系統通知〕列步驟表換新版與還沒看的系統通知，〔看過的〕那頁列看過的回報。〔還沒開成工作的事〕照專案分組列記下來、還沒開成工作的事，最上面能當場記一句、選放在哪個專案；不要的按〔劃掉〕，三天內在最下面「最近劃掉的」按〔拿回來〕。每條的〔開成工作〕打開填好那條內容的〔新增工作〕表，類型、指揮線照平常自己選，送出後那條記成開成那件、從清單拿掉（那條已經被劃掉或開過時不收、不會多開一件）。每組組頭的〔帶我討論〕複製一句，貼到編輯器的新對話，AI 照 `foreman note discuss --project <專案>`（不分專案那組是 `--no-project`）印的做法，把那組每條查過現況、一次列完建議，你回了才照做：`foreman note drop <號> --why <理由>` 劃掉，`foreman note open <號> --job <工作編號>` 記成開成哪件；工作裡的 AI 下的不收。選〔全部〕時每組都收著，選了某個專案才攤開那組。合併後剩下的事在〔收尾〕；剩下的事要你決定、原本那件還停在收尾的，那件會列在「需要你處理」，點開按〔看剩下的事〕。執行中的統籌工作點開那件就能勾「子線計畫審過就直接做」、跟它對話。新面板記得上次選的排法、專案與篩選（存在這個瀏覽器，手機與桌機各記各的），重新整理後照舊；搜尋字不記。停下來等你的分兩種：還沒點開看過的是新的（亮金框、名稱前寫〔新〕，〔需要你處理〕只數這種），點開看過、還沒回的是「看過還沒回」，旁邊另有一顆按鈕只看這種；點開的那件關掉才從新的變成看過，連按〔下一件〕不會跳過其他新的。剛開好、沒人動過的工作（還沒決定要不要做、本週還沒按開始）也算新的，點開看過就收回等待中。AI 在跑的卡寫多久前還有動靜，滿 24 小時沒動靜改寫停了幾天。舊的看板網頁在 7331，兩個可以同時開，分頁別認錯。看東西不用配對；總表與點開的面板是資料檔裡真的工作。點開一件工作，摘要最下面看得到裡面的 AI 被擋下幾次，按〔看被擋了什麼〕列最近 5 次（沒被擋過就沒有這行）。
 
 點卡片打開右側說明，看完直接在那裡按。除了每種停下該按的那顆，還有：
 

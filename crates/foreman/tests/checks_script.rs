@@ -15,9 +15,11 @@
 //!   判過不過用正式的 `check_run`，不自己另寫一套。跳過名單上的每一支都還找得到。
 //!   第一次照改動挑，重跑照名單不再挑；瀏覽器檢查只在改到畫面、或送資料給畫面的後端時開。
 //! - 清單沒寫錯：每個程式檔都有測試認領，測試直接讀的檔都有寫到，每次都跑的有理由、不超過上限。
+//! - 測試名單：拿掉一支測試那步紅、印得出名字，寫了理由才過；跑的是主分支那份比對程式，同一次改鬆沒用；
+//!   主分支那份壞了只有改到它的那次能改用自己的；主分支還沒有時用自己的或不比，都說一聲。
 //!
 //! 邊界：兩支腳本複製到暫存 git repo 跑，那裡的 `long-tests.mjs` 換成三個測試的小清單；`cargo`、`node`、
-//! 測試腳本、行數腳本是假的，只記一行自己怎麼被叫的（`long-tests.mjs` 用真的 node 跑）。
+//! 測試腳本、行數腳本是假的，只記一行自己怎麼被叫的（`long-tests.mjs` 與測試名單的比對程式用真的 node 跑）。
 //! 真的那份清單另外在真的 repo 裡查；「只改網頁」那幾支把真的測試檔與腳本整份複製出去挑。`gh` 是假的。需要機器上有 bash、git、node。
 //! 保護不到：真的指令跑起來對不對、在 GitHub 的機器上跑不跑得動（看那一輪）；認領寫得夠不夠寬（靠大檢查補）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -81,10 +83,10 @@ case "$*" in ${BAD:-none}) [ "$n" -gt "${TIMES:-99}" ] || exit 1 ;; esac
 exit 0
 "#;
 
-/// 假的 node：挑測試那支用真的；拿號碼牌（`scripts/ticket.mjs take`）不記進 `$LOG`（帶程序編號，每次不同），
+/// 假的 node：挑測試那支、測試名單的比對程式（`checks.sh` 從主分支拿到暫存資料夾的那份）用真的；拿號碼牌（`scripts/ticket.mjs take`）不記進 `$LOG`（帶程序編號，每次不同），
 /// 記進 `$LOG.ticket`，連同那時本機檢查那把鎖有沒有人握著；結束碼是 `TICKET_RC`（沒給是 0，拿到）。其他照 `DID`。
 const NODE: &str = r#"#!/bin/sh
-case "$1" in scripts/long-tests.mjs) exec "$REAL_NODE" "$@" ;; esac
+case "$1" in scripts/long-tests.mjs | scripts/test-guard.mjs | */scripts/test-guard.mjs) exec "$REAL_NODE" "$@" ;; esac
 if [ "$1 $2" = "scripts/ticket.mjs take" ]; then
   flock -n "$FOREMAN_CHECKS_LOCK" true 2> /dev/null && l=free || l=held
   echo "$3 $4 checks-lock=$l pid=$PPID" >> "$LOG.ticket"
@@ -200,7 +202,12 @@ impl Site {
         for (path, text) in FILES {
             s.write(path, text);
         }
-        for script in ["scripts/checks.sh", "scripts/queue.sh"] {
+        for script in [
+            "scripts/checks.sh",
+            "scripts/queue.sh",
+            "scripts/test-guard.mjs",
+            "scripts/test-seconds.mjs",
+        ] {
             s.write(script, &std::fs::read_to_string(repo_file(script)).unwrap());
         }
         s.tables(TESTS, EVERY, BUILD);
@@ -934,7 +941,12 @@ fn without_tests_everything_else_still_counts() {
     let ran = s.run(&["small", "--no-tests", "--list"], &[ON_GITHUB]);
     assert!(ran.log.is_empty(), "{:?}", ran.log);
     assert!(ran.all.lines().any(|l| l == NO_TESTS), "{}", ran.all);
-    assert!(!ran.all.contains("clippy、測試"), "{}", ran.all);
+    let will = ran
+        .all
+        .lines()
+        .find_map(|l| l.strip_prefix("會跑："))
+        .expect(&ran.all);
+    assert!(!will.split('、').any(|n| n == "測試"), "{}", ran.all);
     // 兩件都沒跑，兩行都要在。
     s.write("web/js/app.js", "改了\n");
     let ran = s.run(&["small", "--no-tests", "--no-browser"], &[ON_GITHUB]);
@@ -1877,7 +1889,7 @@ fn small_keeps_the_core_tests_and_near_leaves_them_to_github() {
     s.write(core, &format!("{old}// 改了\n"));
     let ran = s.run(&["near", "--list"], PUBLIC);
     assert!(
-        ran.says("會跑：排版、測試分類、clippy、控制程式行數"),
+        ran.says("會跑：排版、測試分類、clippy、測試名單、控制程式行數"),
         "{}",
         ran.all
     );
@@ -2350,8 +2362,8 @@ fn a_job_runs_every_step_and_reports_what_it_left_out() {
     assert_eq!(job.ran.code, Some(0), "{}", job.ran.all);
     let report = job.attempt.report.as_ref().unwrap();
     assert_eq!(report.skipped, LEFT);
-    // 7 個測試檔、9 步、跳過 2 支。
-    assert_eq!((report.total, report.red.len()), (18, 0));
+    // 7 個測試檔、10 步、跳過 2 支。
+    assert_eq!((report.total, report.red.len()), (19, 0));
     let inside = std::fs::read_to_string(s.dir.join("calls.log.inside")).unwrap();
     assert_eq!(
         inside.lines().collect::<Vec<_>>(),
@@ -2392,24 +2404,24 @@ fn a_job_runs_only_what_the_change_touches() {
         (
             "crates/foreman/src/store/mod.rs",
             steps(skip(&[SLOW_WEB]), none),
-            15,
+            16,
         ),
         (
             "crates/foreman/src/web/mod.rs",
             steps(skip(&[SLOW_STORE]), real),
-            16,
+            17,
         ),
         (
             "web/js/app.js",
             steps(skip(&[SLOW_STORE, SLOW_WEB]), every),
-            18,
+            19,
         ),
-        ("scripts/checks.sh", steps(leave.into(), every), 18),
-        ("scripts/test-parallel.sh", steps(leave.into(), every), 18),
-        ("scripts/own-systemd.sh", steps(leave.into(), every), 18),
-        ("scripts/checks-leave.txt", steps(leave.into(), every), 18),
-        ("Cargo.toml", steps(leave.into(), every), 18),
-        ("tables/new.toml", steps(leave.into(), every), 18),
+        ("scripts/checks.sh", steps(leave.into(), every), 19),
+        ("scripts/test-parallel.sh", steps(leave.into(), every), 19),
+        ("scripts/own-systemd.sh", steps(leave.into(), every), 19),
+        ("scripts/checks-leave.txt", steps(leave.into(), every), 19),
+        ("Cargo.toml", steps(leave.into(), every), 19),
+        ("tables/new.toml", steps(leave.into(), every), 19),
     ] {
         let old = std::fs::read_to_string(s.repo().join(file)).unwrap_or_default();
         s.write(file, &format!("{old}# 改了\n"));
@@ -2464,7 +2476,7 @@ fn a_job_runs_only_what_the_change_touches() {
     );
     let job = s.job(None, OK, &[]);
     assert_eq!(job.ran.log, steps(leave.into(), every), "{}", job.ran.all);
-    assert_eq!((job.ran.code, job.total()), (Some(0), 18));
+    assert_eq!((job.ran.code, job.total()), (Some(0), 19));
 }
 
 /// foreman 給了開關：沒改到檢查本身才只查排版和語法，回報寫出留給 GitHub 的每一台；沒給、改到檢查本身、
@@ -2496,7 +2508,7 @@ fn a_job_leaves_tests_to_github_only_when_allowed() {
     // 最後一行不能寫「全過」：看輸出的人會以為測試跑過了。
     assert_eq!(job.ran.last(), NEAR_PASSED);
     // 4 步加跳過名單上的 2 支。
-    assert_eq!((job.ran.code, job.total()), (Some(0), 6), "{}", job.ran.all);
+    assert_eq!((job.ran.code, job.total()), (Some(0), 7), "{}", job.ran.all);
     let red = s.job(None, OK, &[may, &[("BAD", SMALL[1])]].concat());
     assert_eq!((red.red(), left(&red)), (vec!["clippy"], names.clone()));
     let job = s.job(None, OK, &[]);
@@ -2651,7 +2663,7 @@ fn red_test_files_are_rerun_by_name_and_the_unnamed_rerun_the_whole_step() {
     assert_eq!(again.ran.log, [whole], "{}", again.ran.all);
     // 編譯失敗：不知道有幾個測試檔，總數照樣放得下列出來的。
     let job = s.job(None, "101 - -", &[]);
-    assert_eq!((job.red(), job.total()), (vec![NONAME], 11));
+    assert_eq!((job.red(), job.total()), (vec![NONAME], 12));
     // 重跑時才編譯失敗：點名的都還紅。
     let again = s.job(Some(&["foreman/a", "foreman/b"]), "101 - -", &[]);
     assert_eq!(again.red(), [NONAME, "foreman/a", "foreman/b"]);
@@ -2688,7 +2700,7 @@ fn a_job_that_cannot_tell_writes_no_report() {
 
     s.write("scripts/checks-leave.txt", "# 只剩原因\n");
     let job = s.job(None, OK, &[]);
-    assert_eq!((job.ran.code, job.total()), (Some(0), 16), "空的就是都要跑");
+    assert_eq!((job.ran.code, job.total()), (Some(0), 17), "空的就是都要跑");
     std::fs::remove_file(s.repo().join("scripts/checks-leave.txt")).unwrap();
     refused(s.job(None, OK, &[]), "找不到不跑的名單", false);
 }
@@ -2753,14 +2765,14 @@ fn the_main_copy_placed_beside_it_works() {
         (
             "crates/foreman/src/store/mod.rs",
             "後端測試跑 2 個、留給大檢查 1 個",
-            15,
+            16,
         ),
-        ("scripts/checks.sh", "全跑，因為改到 scripts/checks.sh", 18),
+        ("scripts/checks.sh", "全跑，因為改到 scripts/checks.sh", 19),
         // 名字像、不是那一份的照樣算改到。
         (
             "scripts/.foreman-main-checks2",
             "全跑，因為改到 scripts/.foreman-main-checks2",
-            18,
+            19,
         ),
     ] {
         s.write(file, "exit 1\n");
@@ -3153,4 +3165,135 @@ fn takes_a_ticket_after_the_checks_lock() {
     let _ = std::fs::remove_file(&ticket);
     assert_eq!(s.run(&["small", "--list"], &[]).code, Some(0));
     assert!(!ticket.exists(), "只列不跑的不拿");
+}
+
+/// 主分支那份 `quick.rs` 放兩支測試，`origin/main` 指到這一顆。
+fn with_two_tests(s: &Site) {
+    let old = std::fs::read_to_string(s.repo().join("crates/foreman/tests/quick.rs")).unwrap();
+    s.write(
+        "crates/foreman/tests/quick.rs",
+        &format!("{old}#[test]\nfn keep() {{}}\n#[test]\nfn gone() {{}}\n"),
+    );
+    s.commit("兩支測試");
+    s.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+}
+
+/// 刪掉 `gone` 那支。
+fn drop_one(s: &Site) {
+    let old = std::fs::read_to_string(s.repo().join("crates/foreman/tests/quick.rs")).unwrap();
+    s.write(
+        "crates/foreman/tests/quick.rs",
+        &old.replace("#[test]\nfn gone() {}\n", ""),
+    );
+}
+
+const GONE: &str = "  crates/foreman/tests/quick.rs::gone";
+
+/// 結果檔裡「測試名單」那一步過了沒。
+fn names_step(ran: &Ran) -> Option<bool> {
+    let line = ran.result.lines().find(|l| l.starts_with("測試名單："))?;
+    Some(line.starts_with("測試名單：過"))
+}
+
+/// 拿掉一支測試：測試名單那步紅、印得出是哪一支；在放行檔寫一行理由後過。near 與 small 都有這一步，大檢查沒有。
+#[test]
+fn a_removed_test_is_red_until_a_reason_is_written() {
+    let s = Site::new("names-drop");
+    with_two_tests(&s);
+    let near = s.run(&["near", "--list"], PUBLIC);
+    assert!(
+        near.says("會跑：排版、測試分類、clippy、測試名單、控制程式行數"),
+        "{}",
+        near.all
+    );
+    let full = s.run(&["full", "--list"], &[]);
+    assert!(!full.all.contains("測試名單"), "{}", full.all);
+
+    drop_one(&s);
+    let ran = s.run(&["small", "--no-browser"], &[]);
+    assert_eq!(names_step(&ran), Some(false), "{}", ran.all);
+    assert!(ran.all.lines().any(|l| l == GONE), "{}", ran.all);
+    assert_eq!(
+        (ran.code, ran.last()),
+        (Some(1), "紅：測試名單"),
+        "{}",
+        ran.all
+    );
+
+    s.write(
+        "scripts/test-removals.txt",
+        "crates/foreman/tests/quick.rs::gone\t這支測的行為拿掉了\n",
+    );
+    let ran = s.run(&["small", "--no-browser"], &[]);
+    assert_eq!(names_step(&ran), Some(true), "{}", ran.all);
+    assert_eq!((ran.code, ran.last()), (Some(0), "全過"), "{}", ran.all);
+}
+
+/// 這次把比對程式改成永遠過、又刪一支測試：跑的是主分支那份，照樣紅、印得出名字
+/// （只看紅不夠：拿主分支那份的做法壞掉也會紅）。
+#[test]
+fn loosening_the_guard_in_the_same_change_does_not_help() {
+    let s = Site::new("names-loose");
+    with_two_tests(&s);
+    s.write("scripts/test-guard.mjs", "process.exit(0);\n");
+    drop_one(&s);
+    let ran = s.run(&["small", "--no-browser"], &[]);
+    assert_eq!(names_step(&ran), Some(false), "{}", ran.all);
+    assert!(ran.all.lines().any(|l| l == GONE), "{}", ran.all);
+}
+
+/// 主分支上還沒有比對程式：有自己的就用自己的並說一聲；兩邊都沒有（很舊的分支）不比、算過，也說一聲。
+#[test]
+fn without_a_guard_on_main_it_uses_its_own_or_skips() {
+    let s = Site::new("names-none");
+    with_two_tests(&s);
+    let own = std::fs::read_to_string(s.repo().join("scripts/test-guard.mjs")).unwrap();
+    s.git(&["rm", "-q", "scripts/test-guard.mjs"]);
+    s.commit("還沒有比對程式");
+    s.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    drop_one(&s);
+    let ran = s.run(&["small", "--no-browser"], &[]);
+    assert_eq!(names_step(&ran), Some(true), "{}", ran.all);
+    assert!(ran.says("這條分支還沒有比對程式，不比"), "{}", ran.all);
+
+    s.write("scripts/test-guard.mjs", &own);
+    let ran = s.run(&["small", "--no-browser"], &[]);
+    assert_eq!(names_step(&ran), Some(false), "{}", ran.all);
+    assert!(
+        ran.says("主分支上還沒有比對程式，這次用自己的"),
+        "{}",
+        ran.all
+    );
+    assert!(ran.all.lines().any(|l| l == GONE), "{}", ran.all);
+}
+
+/// 主分支那份一讀檔就出錯：沒改比對程式的照樣紅（不當成過）；這次有改比對程式的改用自己的，才修得好它。
+#[test]
+fn a_broken_guard_on_main_can_only_be_fixed_by_changing_it() {
+    let s = Site::new("names-broken");
+    with_two_tests(&s);
+    let real = std::fs::read_to_string(s.repo().join("scripts/test-seconds.mjs")).unwrap();
+    s.write(
+        "scripts/test-seconds.mjs",
+        "export function stripRust() { throw new TypeError('讀法壞了'); }\nexport function stripJs() { throw new TypeError('讀法壞了'); }\n",
+    );
+    s.commit("主分支的讀法壞了");
+    s.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    drop_one(&s);
+    let ran = s.run(&["small", "--no-browser"], &[]);
+    assert_eq!(names_step(&ran), Some(false), "{}", ran.all);
+    assert!(ran.all.contains("比對程式出錯"), "{}", ran.all);
+    assert!(!ran.all.contains("這次用自己的"), "{}", ran.all);
+
+    s.write("scripts/test-seconds.mjs", &real);
+    let ran = s.run(&["small", "--no-browser"], &[]);
+    assert!(
+        ran.says("主分支那版讀不懂，這次用自己的（比對程式有改，審的人請看）"),
+        "{}",
+        ran.all
+    );
+    assert_eq!(names_step(&ran), Some(false), "{}", ran.all);
+    assert!(ran.all.lines().any(|l| l == GONE), "{}", ran.all);
 }

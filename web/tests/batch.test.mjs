@@ -707,6 +707,17 @@ test('小檢查花多久：從紀錄讀出這次算哪一種、慢在編譯還�
   assert.deepEqual([[3], [1, 9, 2], [2, 3], [2.6, 2.7, 9, 1]].map(median), [3, 2, 2.5, 2.7]);
 });
 
+test('小檢查花多久：測試跑完另列的「最慢的十個測試檔」不會把同一個檔多算一次', () => {
+  const files = [['61.7', 'checks_script'], ['48.0', 'stage_script_readme'], ['7.0', 'b']];
+  // test-parallel.sh 印的樣子：每行空白開頭，排在總結那行前面。
+  const slowest = ['最慢的十個測試檔（只列、不擋）：', '     61.7 秒  foreman/checks_script', '     48.0 秒  foreman/stage_script_readme', '      7.0 秒  foreman/b'];
+  const log = ciLog('只改網頁', [
+    '==== 測試', ...files.map(([n, name]) => `過    ${n} 秒  foreman/${name}`), ...slowest,
+    '43 個測試檔：43 過、0 不過；跑了 62 秒（最多同時 6 個）', '---- 測試：過，157 秒', '第 2 份過（共 4 份）',
+  ]);
+  assert.deepEqual(readLog(log, 187).files, [['checks_script', 62], ['stage_script_readme', 48], ['b', 7]]);
+});
+
 // 假的 gh：照 ci.json 回。每一輪有 test 那台與 4 台 rust；最後結束的是第 4 台，只有它的紀錄拿得到。
 // browser 是瀏覽器那幾台 [第幾秒結束, 紀錄]，比 rust 晚結束。沒帶 --allow-escape-sequences 就不給看紀錄，跟真的 gh 一樣。
 const GH_CI = `#!${process.execPath}
