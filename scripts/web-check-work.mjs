@@ -2492,14 +2492,22 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
   //   〔更多〕裡的〔放棄〕：視窗 845×900、845×480（浮框要自己捲）、390×640；底部先留著別顆「沒成功」那行字時再走一次。
   //   〔做到好〕：第一下前後每顆位置一樣、確認句四角點得到；做到好開著時〔停〕不蓋在〔開始〕〔做到好〕原本的位置上。
   //   〔更多〕裡的勾選框：勾上、取消勾第一下之後勾選框不動，理由很長時那塊捲得動；〔複製原文〕按了當下就寫「已複製原文」。
-  const GAP = 1100; // 按兩下之間：太快第二下不算（防誤按），多等一點
+  const GAP = 1100; // 按兩下之間：太快第二下不算（防誤按）；用假時鐘往前撥，不真的等
+  // 頁面時鐘停住，p.pass(ms) 往前撥：按兩下之間的間隔靠撥時鐘，不靠睡。
   const openAt = async (b, f, width, height, before = async () => {}) => {
-    const p = await openWork(b, width, f, { before });
+    const p = await openWork(b, width, f, { before, clock: true });
     await p.page.setViewportSize({ width, height });
     await ready(p.page);
+    let ms = await p.page.evaluate(() => Date.now());
+    await setClock(p.page, ms);
+    p.pass = (n = GAP) => setClock(p.page, (ms += n));
     while (await p.page.locator('.fold-h[aria-expanded="false"]').count()) await p.page.locator('.fold-h[aria-expanded="false"]').first().click();
     return p;
   };
+  // 等畫面畫完兩格：按下去的重畫在這之前就做完了。
+  const painted = (page) => page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
+  // 秒數只防卡死：等 fn() 成立（確認框出現或收掉、按鈕字換掉、假後端收到）；沒等到照樣往下，由後面的檢查報。
+  const until = async (page, fn, ms = 5000) => { for (const end = Date.now() + ms; !(await fn()) && Date.now() < end; ) await page.waitForTimeout(50); };
   const seeJob = async (page, id) => {
     await page.locator(`#main [data-id="${id}"]`).click();
     await page.waitForSelector('#drawer .drawer');
@@ -2525,11 +2533,12 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
         }
         const sent0 = p.presses.n;
         await page.click('[data-k="pop:more"]');
+        await painted(page);
         await page.locator(drop).scrollIntoViewIfNeeded();
         const was = await spot(page.locator(drop));
         const mid = [was[0] + was[2] / 2, was[1] + was[3] / 2];
         const tops = [was[1]];
-        const tap = async (go) => { await page.waitForTimeout(GAP); await go(); await page.waitForSelector(drop); await page.waitForTimeout(150); tops.push((await spot(page.locator(drop)))[1]); };
+        const tap = async (go) => { await p.pass(); await go(); await page.waitForSelector(drop); await painted(page); tops.push((await spot(page.locator(drop)))[1]); };
         await tap(() => page.mouse.click(...mid));
         ok((await page.locator('#drawer .reason').count()) > 0, '按第一下沒跳出原因框');
         await tap(() => page.mouse.click(...mid));
@@ -2563,8 +2572,10 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
         const before = await all(page);
         const sent0 = p.presses.n;
         const q = await spot(b83);
+        await p.pass();
         await page.mouse.click(q[0] + q[2] / 2, q[1] + q[3] / 2);
-        await page.waitForTimeout(150);
+        await until(page, async () => (await b83.textContent()) === '確定做到好？');
+        await painted(page);
         ok((await b83.textContent()) === '確定做到好？', `${id} 按第一下沒變成〔確定做到好？〕`);
         const after = await all(page);
         ok(JSON.stringify(after) === JSON.stringify(before), `${id} 按第一下前後位置不一樣：${JSON.stringify(before)} → ${JSON.stringify(after)}`);
@@ -2580,7 +2591,6 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
         if (id === 421) {
           await snap(page, { path: join(out, `work-still-through-sure-${width}.png`) });
           // 做到好開著、子工作一起開始（〔開始〕不見）：〔停〕不能落在剛才〔開始〕〔做到好〕的位置。
-          await page.waitForTimeout(GAP);
           await page.keyboard.press('Escape');
           await seeJob(page, 421);
           const was = [await spot(page.locator('#drawer [data-button="B33"]')), await spot(b83)];
@@ -2624,9 +2634,11 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
         const was = await spot(box);
         const mid = [was[0] + was[2] / 2, was[1] + was[3] / 2];
         const sent0 = p.presses.n;
-        await page.mouse.click(...mid);
-        await page.waitForTimeout(150);
         const sure = '#drawer .r.over > .pop';
+        await p.pass();
+        await page.mouse.click(...mid);
+        await until(page, async () => (await page.locator(sure).count()) === 1);
+        await painted(page);
         ok((await page.locator(sure).count()) === 1, '按第一下沒跳出確認框');
         ok(JSON.stringify(await spot(box)) === JSON.stringify(was), `按第一下勾選框從 ${was} 移到 ${await spot(box)}`);
         // 確認框整個在浮框看得到的範圍裡、紅色那顆點得到。
@@ -2642,9 +2654,10 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
         ok(seen.hit, '確認框裡紅色那顆點不到');
         if (code === 'B76') ok(await page.$eval(`${sure} .sure`, (e) => e.scrollHeight > e.clientHeight + 1 && getComputedStyle(e).overflowY === 'auto'), '理由很長，那塊字卻不能捲');
         await snap(page, { path: join(out, `work-still-${code}-845.png`) });
-        await page.waitForTimeout(GAP);
+        await p.pass();
         await page.mouse.click(...mid);
-        await page.waitForTimeout(400);
+        // 送出或收起之後確認框都會收掉；送出的那次再等假後端收到。
+        await until(page, async () => (await page.locator(sure).count()) === 0 && p.presses.n - sent0 >= twice);
         ok(p.presses.n - sent0 === twice, `原地再點一下，假後端收到 ${p.presses.n - sent0} 次，該是 ${twice} 次`);
       } catch (e) {
         ok(false, `走到一半停下：${String(e?.message ?? e).split('\n').slice(0, 3).join(' ')}`);
