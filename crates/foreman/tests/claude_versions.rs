@@ -797,11 +797,52 @@ fn key_names() {
         "GH_TOKEN",
         "my_secret",
         "OPENAI_API_KEY",
+        // 只免 foreman 自己帶的那幾個名字，不是「ANTHROPIC_DEFAULT_ 開頭」都放。
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_MODEL",
     ] {
         assert!(looks_like_key(k), "{k}");
     }
-    for k in ["PATH", "HOME", "DISABLE_AUTOUPDATER", "FOREMAN_JOB"] {
+    for k in [
+        "PATH",
+        "HOME",
+        "DISABLE_AUTOUPDATER",
+        "FOREMAN_JOB",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "anthropic_default_opus_model",
+    ] {
         assert!(!looks_like_key(k), "{k}");
+    }
+}
+
+/// 模型對照清單只放指定模型的變數，金鑰不准進來：它的名字會免掉「ANTHROPIC_ 開頭」那條金鑰檢查。
+#[test]
+fn model_env_holds_only_model_names() {
+    use foreman::worker::claude::MODEL_ENV;
+    for (name, value) in MODEL_ENV {
+        let middle = name
+            .strip_prefix("ANTHROPIC_DEFAULT_")
+            .and_then(|rest| rest.strip_suffix("_MODEL"));
+        assert!(middle.is_some_and(|m| !m.is_empty()), "{name}");
+        assert!(
+            middle.is_some_and(|m| m.bytes().all(|b| b.is_ascii_uppercase())),
+            "{name}"
+        );
+        for word in ["API_KEY", "TOKEN", "SECRET"] {
+            assert!(!name.contains(word), "{name}");
+        }
+        assert!(value.starts_with("claude-"), "{name}={value}");
+    }
+}
+
+/// 模型對照算進指紋：換了模型等於換了行為，舊的驗過紀錄作廢。
+#[test]
+fn model_env_is_in_the_print() {
+    use foreman::worker::claude::MODEL_ENV;
+    let parts = foreman::cmd_claude_check::check_parts();
+    for (name, value) in MODEL_ENV {
+        let at = parts.iter().position(|p| *p == name).expect(name);
+        assert_eq!(parts[at + 1], value, "{name}");
     }
 }
 

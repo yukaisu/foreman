@@ -481,6 +481,11 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     let path = &from_run.env["PATH"];
     assert_eq!(path, &format!("{}:{}", s.guard.display(), s.path()));
     assert_eq!(from_run.env["DISABLE_AUTOUPDATER"], "1");
+    // 步驟表寫 opus 的格子跑哪一版。
+    assert_eq!(
+        from_run.env["ANTHROPIC_DEFAULT_OPUS_MODEL"],
+        "claude-opus-5-5"
+    );
     // 模型有一次沒回判決時，不把做完的整次標成出錯。
     assert_eq!(
         from_run.env["CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR"],
