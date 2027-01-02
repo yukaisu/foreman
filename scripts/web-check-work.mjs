@@ -1793,8 +1793,13 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
       const [size, wrap, height] = bar.name;
       ok(size === '18px' && wrap === 'nowrap' && height >= 36, `頁頂頁名該照舊 18px、不換行、至少 36px 高，現在 ${bar.name}`);
     }
-    await page.locator('#drawer .kids').scrollIntoViewIfNeeded().catch(() => {});
-    await snap(page, { path: join(out, `work-panel-fix-kids-${width}.png`) });
+    // 截圖前把要看的那塊捲到中間（按鈕貼著底邊時，攤開的清單在畫面外），滑鼠移開、不截到滑過去的樣子。
+    const shot = async (loc, name) => {
+      await page.mouse.move(0, 0);
+      await loc.evaluate((e) => e.scrollIntoView({ block: 'center' })).catch(() => {});
+      await snap(page, { path: join(out, `work-panel-fix-${name}-${width}.png`) });
+    };
+    await shot(page.locator('#drawer .kids'), 'kids');
 
     // 原地攤開的兩顆：鍵盤按 Enter 攤開、再按收起，焦點都還在那顆（重畫後找得回來）。
     const toggles = async (id, sel, name) => {
@@ -1811,7 +1816,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
         await page.waitForFunction(([s, v]) => document.querySelector(s)?.getAttribute('aria-expanded') === v, [sel, state], { timeout: 5000 }).catch(() => {});
         ok((await btn.getAttribute('aria-expanded')) === state, `〔${name}〕按 Enter 該${word}`);
         ok(await btn.evaluate((e) => e === document.activeElement), `〔${name}〕${word}之後焦點該留在那顆`);
-        if (state === 'true') await snap(page, { path: join(out, `work-panel-fix-${id}-${width}.png`) });
+        if (state === 'true') await shot(btn, `${id}`);
       }
     };
     await toggles(418, '#drawer [data-denied="toggle"]', '看被擋了什麼');
