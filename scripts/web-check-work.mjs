@@ -3395,8 +3395,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     const overlap = (a, c) => c.x < a.x + a.width && c.x + c.width > a.x && c.y < a.y + a.height && c.y + c.height > a.y;
     // 做到好開著之後的〔停〕在哪：送出後整個說明重畫，等它換成〔停〕、畫出寬度再量；秒數只防卡死，沒等到回 null 由呼叫的報。
     const stopBox = async (page) => {
-      await page.waitForFunction(() => { const e = document.querySelector('#drawer [data-button="B83"]'); return e?.textContent === '停' && e.getBoundingClientRect().width > 0; }, null, { timeout: 5000 }).catch(() => {});
-      return page.locator(b83).boundingBox();
+      const drawn = await page.waitForFunction(() => { const e = document.querySelector('#drawer [data-button="B83"]'); return e?.textContent === '停' && e.getBoundingClientRect().width > 0; }, null, { timeout: 5000 }).then(() => true, () => false);
+      return drawn ? page.locator(b83).boundingBox() : null;
     };
     try {
       const { snapshot: normal } = await loadFx('normal');
