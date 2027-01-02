@@ -1069,6 +1069,7 @@ export const RETRY_AFTER_YOU = {
   pr_merge: ['按過', '合併'],
   pr_merge_agree: ['勾過', '檢查過了就自己合'],
   job_through: ['按過', '做到好'],
+  job_own: ['開著', '工具自己合'],
 };
 export const retryName = (action) => own(RETRY_ACTION, action)?.[0] ?? String(action ?? '這一步');
 export const retryBy = (r) => own(RETRY_AFTER_YOU, r?.after_you);
@@ -1170,6 +1171,8 @@ export function throughLine(job, timeZone) {
 // 摘要最上面「自己合」那格：沒開〔做到好〕、勾了〔檢查過了就自己合〕，卻停在合併卡：還有事沒談定、有話沒照做、或改到你指定的檔（你按過〔合併〕、還算數的不是因為它）
 // （`facts` 是面板的，還沒抓好時不知道）。其他是 null。
 export function agreedLine(job, facts) {
+  // 〔工具自己合〕管到、停在合併：寫停下的原因（後端照〔做到好〕那套查的，`job.own.stopped`）。
+  if (job.own?.stopped) return `停下來了：${throughStopText(job.own.stopped)}`;
   if (job.grants?.merge !== true || job.through || !atMerge(job)) return null;
   const talks = listOf(job.talking).map((t) => t.gist);
   if (talks.length) return `停下來了：${throughStopText({ why: 'still_talking', raw: talks.join('\n') })}`;

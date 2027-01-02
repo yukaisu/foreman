@@ -553,7 +553,7 @@ input[type="checkbox"]{width:16px;height:16px;flex:none;margin:0;accent-color:va
 .entry.hot{border-color:var(--gold-line);color:var(--gold-hi)}
 .entry.hot .n{background:#D49F4B;color:var(--gold-ink);font-weight:700}
 #entries:not(:empty)+#auto{margin-left:10px}
-#auto{position:relative;margin-left:auto}
+#auto{position:relative;margin-left:auto;display:flex;gap:10px}
 #auto>.go{height:34px}
 .autop{position:absolute;right:0;top:calc(100% + 8px);z-index:6;display:grid;gap:4px;width:min(380px,calc(100vw - 32px));padding:10px}
 .autop p{padding:8px;font-size:14px;line-height:1.6}

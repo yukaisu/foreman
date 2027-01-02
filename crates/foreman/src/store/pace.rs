@@ -22,6 +22,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 pub const START_WHEN_MET: &str = "start_when_met";
 /// 不管每天額度；預設關。
 pub const IGNORE_PACE: &str = "ignore_pace";
+/// 面板的〔工具自己合〕：標成自己的工具的專案，審過、檢查過就自己合；預設關。規則在 `grant.rs` 的 `own_covers`、`own_switch`。
+pub const OWN_MERGE: &str = "own_merge";
 /// 上次放出去一件時用的是哪一份讀數（時間在 `at`）。不是開關，借同一張表放。
 const TURN: &str = "pace_turn";
 
@@ -149,7 +151,12 @@ pub(super) fn took(tx: &Transaction) -> Result<(), StoreError> {
     put_switch(tx, TURN, true, p.read_at)
 }
 
-fn put_switch(conn: &Connection, name: &str, on: bool, at: Millis) -> Result<(), StoreError> {
+pub(in crate::store) fn put_switch(
+    conn: &Connection,
+    name: &str,
+    on: bool,
+    at: Millis,
+) -> Result<(), StoreError> {
     conn.execute(
         "INSERT INTO switches (name, is_on, at) VALUES (?1, ?2, ?3) \
          ON CONFLICT (name) DO UPDATE SET is_on = ?2, at = ?3",

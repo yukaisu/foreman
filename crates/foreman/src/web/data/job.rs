@@ -146,7 +146,7 @@ pub fn one(
         let head = heads.get(&id)?;
         Some(json!({"id": id, "code": head.code, "title": head.title, "at": s.place_since}))
     });
-    json!({
+    let mut one = json!({
         "id": s.id,
         "code": s.code,
         "version": s.version,
@@ -210,7 +210,10 @@ pub fn one(
         "goal": null,
         "review_pick": null,
         "buttons": live.buttons,
-    })
+    });
+    // 〔工具自己合〕管到、還沒合（同 `through` 的格式）；其他是 null。另外放：上面那個 `json!` 到了巨集展開上限。
+    one["own"] = own(&seen(read, side, now), stop);
+    one
 }
 
 /// 〔做到好〕那一欄（格式說明「`through`」）。結束了、PR 已經合掉的是 null：剩下的只是收尾。
@@ -220,10 +223,27 @@ fn through(s: &Seen, stop: Option<&ThroughStop>) -> Value {
     let Some(on) = s.through().filter(|_| !s.finished() && !merged) else {
         return Value::Null;
     };
+    json!({"at": on.at, "stopped": stop_why(s, stop)})
+}
+
+/// 〔工具自己合〕那一欄（格式說明「`own`」）：管得到（`Side::own`）、沒開做到好、還沒結束、PR 還沒合掉的是 `{stopped}`，其他是 null。
+fn own(s: &Seen, stop: Option<&ThroughStop>) -> Value {
+    let merged = s.side.pr.as_ref().is_some_and(|p| p.state == MERGED);
+    let on = s.side.own && s.through().is_none() && !s.finished() && !merged;
+    if on {
+        json!({"stopped": stop_why(s, stop)})
+    } else {
+        Value::Null
+    }
+}
+
+/// 停在合併時的原因 `{why, raw}`（沒查出來的寫 `other`）；沒停在合併是 null。
+fn stop_why(s: &Seen, stop: Option<&ThroughStop>) -> Value {
     let (why, raw) = stop.map_or(("other", None), ThroughStop::code);
     let raw = raw.filter(|r| !r.is_empty());
-    let stopped = (s.stopped_at_merge()).then(|| json!({"why": why, "raw": raw}));
-    json!({"at": on.at, "stopped": stopped})
+    (s.stopped_at_merge())
+        .then(|| json!({"why": why, "raw": raw}))
+        .into()
 }
 
 pub fn named(id: JobId, heads: &BTreeMap<JobId, Head>) -> Option<Value> {

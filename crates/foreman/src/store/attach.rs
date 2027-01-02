@@ -122,7 +122,12 @@ pub(super) fn pass_now(
     under: JobId,
     applied: Applied,
 ) -> Result<(Applied, Option<(JobId, i64)>), StoreError> {
-    let passed = grant::pass_one(tx, now, job, Some(GrantWhat::ChildrenPlan))?;
+    let passed = grant::pass_one(
+        tx,
+        now,
+        job,
+        Some(grant::Passed::Grant(GrantWhat::ChildrenPlan)),
+    )?;
     let applied = passed.map_or(applied, |(applied, _)| applied);
     Ok((applied, Some((under, load(tx, under)?.version))))
 }

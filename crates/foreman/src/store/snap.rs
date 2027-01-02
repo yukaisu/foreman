@@ -167,6 +167,8 @@ pub struct PrRow {
     pub others: String,
     /// GitHub 上沒有那一版完整的檢查結果、是靠這台電腦的結果判過的（`prs.local_only`）。
     pub local_only: bool,
+    /// 面板的〔工具自己合〕讓這件過合併那關時 PR 那一版（`prs.own_head`）；沒過、收回了是 `None`。
+    pub own_head: Option<String>,
 }
 
 /// 一格授權（`grants` 表）；`head` 是勾 merge、做到好自己過合併那關時 PR 那一版。
@@ -384,6 +386,8 @@ pub struct Side {
     pub grants: Vec<GrantRow>,
     /// 統籌工作的〔子線計畫審過就直接做〕管得到這件的計畫（`grant.rs` 的 `lead_plan`）：審過就由程式過，除非標了要使用者本人看。
     pub lead_plan: bool,
+    /// 面板的〔工具自己合〕管得到這件（同 `grant.rs` 的 `own_covers`：開著、專案標成自己的工具、沒記不要自己合）。
+    pub own: bool,
     pub snooze: Option<SnoozeRow>,
     /// 標優先的時間；沒標是 `None`。
     pub priority: Option<Millis>,
@@ -750,6 +754,14 @@ impl<'a> Snap<'a> {
         self.reader.switch_on(name)
     }
 
+    /// 算自己的工具的專案（`projects.own_tool`），照名字排：面板〔工具自己合〕那段照它列，不寫死名字。
+    pub fn own_tools(&self) -> Result<Vec<String>, StoreError> {
+        let sql = "SELECT name FROM projects WHERE own_tool = 1 ORDER BY name";
+        let mut stmt = self.reader.conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn pace(&self) -> Result<Option<super::PaceRow>, StoreError> {
         self.reader.pace()
     }
@@ -933,6 +945,7 @@ impl<'a> Snap<'a> {
         for (id, shown) in super::read::shown_shas(&self.reader.conn, ids)? {
             all.entry(id).or_default().shown = shown;
         }
+        let own_on = self.reader.switch_on(super::OWN_MERGE)?;
         // 每句的第一欄都是工作編號。
         let mut put = |sql: &str, f: &dyn Fn(&mut Side, &Row) -> rusqlite::Result<()>| {
             self.each(sql, ids, |r| f(all.entry(r.get(0)?).or_default(), r))
@@ -942,7 +955,9 @@ impl<'a> Snap<'a> {
             &format!(
                 "SELECT j.id, j.risk_why, s.at, o.dir, p.number, p.url, p.state, \
                  z.pressed_at, z.until, z.on_news, p.head, p.approved_head, p.others, \
-                 p.local_only, {}, y.at FROM jobs j \
+                 p.local_only, {}, y.at, p.own_head, \
+                 coalesce((SELECT own_tool FROM projects WHERE name = j.project), 0) \
+                   AND NOT EXISTS (SELECT 1 FROM own_off WHERE job_id = j.id) FROM jobs j \
                  LEFT JOIN seen s ON s.job_id = j.id LEFT JOIN outputs o ON o.job_id = j.id \
                  LEFT JOIN prs p ON p.job_id = j.id LEFT JOIN snoozes z ON z.job_id = j.id \
                  LEFT JOIN priority y ON y.job_id = j.id \
@@ -953,6 +968,7 @@ impl<'a> Snap<'a> {
                 s.risk_why = r.get(1)?;
                 s.listed = r.get(14)?;
                 s.priority = r.get(15)?;
+                s.own = own_on && r.get::<_, bool>(17)?;
                 s.seen_at = r.get(2)?;
                 s.output_dir = r.get(3)?;
                 if let Some(number) = r.get(4)? {
@@ -965,6 +981,7 @@ impl<'a> Snap<'a> {
                         agreed: None,
                         others: r.get(12)?,
                         local_only: r.get(13)?,
+                        own_head: r.get(16)?,
                     });
                 }
                 if let Some(pressed_at) = r.get(7)? {

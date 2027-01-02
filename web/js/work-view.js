@@ -2,7 +2,7 @@
 // 每個會重畫的按鈕帶 data-k：重畫後靠它把鍵盤焦點還回去。
 import { fill, h, icon } from './dom.js';
 import { toClipboard } from './wrap.js';
-import { autoArea, choices, priorityButton, renderAct, reopenRow } from './work-act.js';
+import { autoArea, choices, ownArea, priorityButton, renderAct, reopenRow } from './work-act.js';
 import { opinionBlock } from './work-opinion.js';
 import { COLUMN_NAME as COLUMN, COLUMNS, effort, haltText, kidsLine, leadsShown, visible } from './work-data.js';
 
@@ -272,7 +272,8 @@ export function renderEnded(model, env) {
   box.scrollTop = top;
 }
 
-export const renderAuto = (view, env) => fill($('auto'), autoArea(view, env.auto, env));
+// `env.auto` 是開著的那一塊：'auto'、'own' 或 false（一次只開一塊）。
+export const renderAuto = (view, env) => fill($('auto'), autoArea(view, env.auto === 'auto', env), ownArea(view, env.auto === 'own', env));
 
 // 內容分頁：分頁列與現在那頁；左右鍵換頁。內容畫壞（後端給了格式外的值）只壞這一塊。
 export function sheet(view, tab, env) {

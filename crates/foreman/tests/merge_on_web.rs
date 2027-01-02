@@ -376,6 +376,9 @@ fn agreeing_ahead_sent_straight_to_the_inbox_is_refused() {
         // 不用等你按〔開始〕：硬送打開的兩種寫法。
         r#"{"auto_start":{"project":"demo","on":true}}"#.to_string(),
         r#"{"auto_start_off":{"project":"demo","on":true}}"#.to_string(),
+        // 〔工具自己合〕總開關：只有網頁那顆（B103），通道沒有這種要求。
+        r#"{"own_switch":{"on":true}}"#.to_string(),
+        r#"{"own_merge":{"on":true}}"#.to_string(),
     ] {
         let line = format!(
             "{{\"format\":{},\"schema\":{},\"ask\":{ask}}}\n",

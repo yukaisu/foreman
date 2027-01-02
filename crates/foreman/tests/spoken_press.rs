@@ -25,11 +25,13 @@ use foreman::store::{
     Actor, By, HistoryRow, JobId, Millis, Read, SettleAct, SettleHow, StoreError,
 };
 use foreman::web::data;
+use foreman::web::press::outer::OUTER_ROWS;
 use foreman::web::press::{once_gated, table};
 use foreman::worker::editor::proc_start;
 use foreman::worker::gate::Gate;
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Note, Status};
+use foreman_core::needs_you::GateKind;
 use foreman_core::place::Place;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -988,6 +990,26 @@ fn every_panel_button_is_listed_as_spoken_or_not() {
     for n in NOT_SPOKEN {
         assert!(table::ROWS.iter().any(|r| r.action == *n), "{n} 不在面板上");
     }
+}
+
+/// 面板的〔工具自己合〕總開關（B103）不是哪一件工作上的按鈕，編輯器裡的 AI 替他按不到：
+/// 代按只從工作的按鈕表（`table::ROWS`）找，B103 在面板頂上那幾顆開關（`OUTER_ROWS`），名單上也沒有它。
+#[test]
+fn the_own_merge_switch_cannot_be_pressed_for_you() {
+    let own = OUTER_ROWS.iter().find(|r| r.button == "B103").unwrap();
+    assert!(
+        !table::ROWS
+            .iter()
+            .any(|r| r.button == "B103" || r.action == own.action)
+    );
+    assert!(!BUTTONS.iter().any(|b| b.action == own.action));
+    let every = [
+        At::Gate(GateKind::Merge),
+        At::Gate(GateKind::ApprovePlan),
+        At::MergeStop,
+        At::Card,
+    ];
+    assert!(listed(own.action, &every).is_none());
 }
 
 /// 從指令走：看的那步印的票就是核對用的那張；你本人、工作裡的 AI、背景對話送的都不收，什麼都沒寫；

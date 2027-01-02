@@ -67,7 +67,7 @@ pub use apply::look::{
 
 /// 專案還沒對到主線時怎麼補。
 pub use apply::mainline::fix as mainline_fix;
-pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET, too_new};
+pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, OWN_MERGE, PaceRow, START_WHEN_MET, too_new};
 pub use apply::prevent::asks_here;
 pub use apply::prevent::{
     Added, AddedHow, CHECK_MUST, CHECK_TABLE, PreventAct, PreventDone, PreventWrite, RuleAt,

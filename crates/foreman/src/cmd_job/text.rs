@@ -911,6 +911,9 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         Note::GrantPassed { step, what } => {
             format!("{} 照{}由程式過了", steps.name(*step), grant_name(what))
         }
+        Note::OwnPassed { step } => {
+            format!("{} 照面板的〔工具自己合〕由程式過了", steps.name(*step))
+        }
         Note::AgreedPassed {
             step,
             from,

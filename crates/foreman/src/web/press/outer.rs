@@ -2,7 +2,7 @@
 //! 系統通知的〔看完了〕（B27 `notice_seen`）、「收尾」裡關掉的剩事的〔拿回來〕（B81）、
 //! 還沒處理的剩事的〔做好了〕〔不用做〕（B98、B99，規則在 `store/leftovers.rs` 的 `settle`）、做完的結果的〔看完了〕（B100 `result_seen`），
 //! 新面板的〔新增工作〕（B92 `job_new`，內容放在 `input`，規則在 `store/lane.rs`；從記下的事開的多帶 `note`），
-//! 新面板的兩個開關〔條件到了自己開始〕〔不管每天額度〕（B93、B94，規則在 `store/pace.rs`），
+//! 新面板的三個開關〔條件到了自己開始〕〔不管每天額度〕（B93、B94，規則在 `store/pace.rs`）、〔工具自己合〕（B103，規則在 `store/grant.rs` 的 `own_switch`），
 //! 「避免再犯」那一頁的六顆（B101、B102，設定與內容在 `prevent_press.rs`、規則在 `store/prevent.rs`），
 //! 每日整理的反應、看過、〔變成工作〕（B49、B54；是哪一則放在 `input`），
 //! 與記下的事的〔記下〕〔劃掉〕〔拿回來〕（B01、B48，內容在 `note_press.rs`、規則在 `store/notes.rs`）。
@@ -132,6 +132,12 @@ pub const OUTER_ROWS: &[Outer] = &[
     Outer {
         button: "B94",
         action: "pace_ignore_set",
+        check_fields: &[],
+        input: &["on"],
+    },
+    Outer {
+        button: "B103",
+        action: "own_merge_set",
         check_fields: &[],
         input: &["on"],
     },
@@ -344,10 +350,14 @@ pub fn press(
     if row.action == "result_seen" {
         return result_seen_press(h, check);
     }
-    if matches!(row.button, "B93" | "B94") {
+    if matches!(row.button, "B93" | "B94" | "B103") {
         let Some(on) = all["input"]["on"].as_bool() else {
             return Err(reply::refused("failed", "送出的內容沒寫要開還是關"));
         };
+        if row.button == "B103" {
+            h.own_switch(on).map_err(|e| reply::of_store(&e))?;
+            return Ok((reply::ok(Value::Null), None));
+        }
         let write = if row.button == "B93" {
             PaceWrite::StartWhenMet(on)
         } else {

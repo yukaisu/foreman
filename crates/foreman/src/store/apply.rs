@@ -410,6 +410,8 @@ pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Appli
     };
     // 他按了要修：先前答應自己合的那格同一筆關掉（`grant.rs`）。要在照勾過關之前，不然改完審過又自己合。
     let sent_back = grant::sent_back(tx, &row, &event)?;
+    // 只靠〔工具自己合〕的工作 `sent_back` 回空，這件自己的「不要自己合」另外記。
+    grant::own_off_on(tx, now, &row, &event)?;
     let computed = computed.map(|mut c| {
         c.notes
             .extend(sent_back.map(|what| grant::granted(what, false)));
@@ -2716,6 +2718,7 @@ fn repick(
                 note: redo_note(&q, key, &picked.text, &was_text),
             };
             let sent_back = grant::sent_back(tx, &row, &event)?;
+            grant::own_off_on(tx, now, &row, &event)?;
             let computed = walk(tx, &row, &event).map(|w| {
                 let mut c = change_of(&row, w);
                 c.notes.insert(0, note);

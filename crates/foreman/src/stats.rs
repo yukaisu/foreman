@@ -228,6 +228,7 @@ fn press(note: &Note) -> Press {
         | Note::PlanLookSet { .. }
         | Note::PlanLookCleared { .. }
         | Note::GrantPassed { .. }
+        | Note::OwnPassed { .. }
         | Note::AgreedPassed { .. }
         | Note::WrapUpPassed { .. }
         | Note::AutoStarted { .. }

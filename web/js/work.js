@@ -119,7 +119,7 @@ const env = {
     redraw: () => draw(),
     repaint: () => repaint(),
     tab: (key) => { env.tab = key; draw(); find(`tab:${key}`)?.focus({ preventScroll: true }); },
-    auto: () => { env.auto = !env.auto; draw(); },
+    auto: (k) => { env.auto = env.auto === k ? false : k; draw(); },
     focus: (key) => findDraft(key)?.focus(),
     // 從搜尋清單打開的也不回搜尋框：焦點要去配對碼那格，清單不能又蓋上來。
     pair: () => { env.from = null; env.on.close(); openPair(); draw(); scrollTo(0, 0); document.querySelector('#pairbar input')?.focus(); },
@@ -364,7 +364,7 @@ addEventListener('keydown', (e) => {
   // 圖放大時 Esc 只關那張圖；輸入法選字中的不算。
   if (e.key !== 'Escape' || e.isComposing || document.querySelector('dialog[open]')) return;
   if (closePop()) draw();
-  else if (env.auto) env.on.auto();
+  else if (env.auto) { env.auto = false; draw(); }
   else if (env.ended.open) toggleEnded(false);
   else if (env.small) toggleSmall(false);
   else if (env.openId !== null || env.other !== null) env.on.close();

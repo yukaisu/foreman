@@ -1037,6 +1037,50 @@ fn nobody_turns_auto_start_on_by_command_and_a_moved_project_loses_it() {
     }
 }
 
+/// 算自己的工具的專案在 `project list` 那行多一句，別的專案不寫；改其他登記不動它。
+/// 換了遠端或位置，標記拿掉並說一聲，清單那句也不見。沒有指令標得上，跟資料檔改版一樣直接寫。
+#[test]
+fn an_own_tool_is_listed_and_a_moved_one_is_told_it_lost_the_mark() {
+    let s = site("own-tool");
+    let (repo, alone) = (s.repo.to_str().unwrap(), s.alone.to_str().unwrap());
+    let ok = |args: &[&str]| {
+        let o = s.run(args);
+        assert_eq!(o.code, Some(0), "{args:?}：{}{}", o.out, o.err);
+        o.out
+    };
+    let set = |more: &[&str]| ok(&[&["project", "set", "demo", "--path"], more].concat());
+    let mark = || {
+        let conn = rusqlite::Connection::open(&s.db).unwrap();
+        let sql = "UPDATE projects SET own_tool = 1 WHERE name = 'demo'";
+        assert_eq!(conn.execute(sql, []).unwrap(), 1);
+    };
+    let own = "算自己的工具（面板〔工具自己合〕開著時審過就自己合）；";
+    let lost = "專案換了位置或遠端，不再算自己的工具";
+    ok(&["project", "set", "other", "--path", repo]);
+    set(&[repo]);
+    assert!(!ok(&["project", "list"]).contains(own), "還沒標");
+    mark();
+    let list = ok(&["project", "list"]);
+    let lines: Vec<&str> = list.lines().collect();
+    assert!(lines[0].contains(own), "{list}");
+    assert!(!lines[1].contains(own), "別的專案不寫：{list}");
+    let said = set(&[repo, "--checks", "scripts/check.sh"]);
+    assert!(!said.contains(lost), "{said}");
+    assert!(ok(&["project", "list"]).contains(own));
+
+    let other = "https://example.com/other.git";
+    for more in [
+        &[repo, "--remote", other][..],
+        &[alone, "--local", "--branch", "trunk"],
+    ] {
+        set(&[repo]);
+        mark();
+        let said = set(more);
+        assert!(said.contains(lost), "{said}");
+        assert!(!ok(&["project", "list"]).contains(own));
+    }
+}
+
 /// 專案換到別的 GitHub repo：還沒合併又帶著單號的工作要列出來，不然會關到新 repo 的同號單。
 #[test]
 fn moving_to_another_repo_lists_the_jobs_that_carry_an_issue() {
