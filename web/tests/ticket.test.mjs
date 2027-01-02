@@ -337,6 +337,18 @@ test('CPU 太擠排滿上限：照跑，紀錄同樣有兩欄', async () => {
   [a, o2].forEach(kill9);
 });
 
+test('牌全滿又擠：排隊訊息照一般的（CPU 降下來也拿不到），不算 CPU 多等', async () => {
+  const b = busyBox(1, '40.00', { FOREMAN_TICKET_MAX_WAIT: '3' });
+  const [a, o2] = [owner(), owner()];
+  assert.equal(await take(b, a.pid).done, 0);
+  const t = take(b, o2.pid);
+  assert.equal(await t.done, 1);
+  assert.match(t.err(), /1\/1 張有人拿，你排第 1 個，已等 \d+ 秒（不是卡住，輪到會自己開始/);
+  assert.doesNotMatch(t.err(), /CPU 排隊/);
+  assert.match(lines(b).find((l) => l.includes('end=沒拿到照跑')), /\tcpu_wait=0\tpsi=40$/);
+  [a, o2].forEach(kill9);
+});
+
 test('壓力檔不存在、看不懂、門檻設 0：有人拿著牌也照發', async () => {
   for (const [why, change] of [
     ['壓力檔不存在', (b) => rmSync(b.psi)],

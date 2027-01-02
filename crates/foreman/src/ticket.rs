@@ -4,7 +4,8 @@
 //!   沒空牌、有人在排或太擠就讓一陣子（`worker/queue.rs` 的 `TICKET_YIELD`）。起了之後 `checks.sh` 自己會拿牌。
 //! - 首頁判握著本機檢查位置的那條是不是卡住時，它那串裡有人在排號碼牌就不算（`checks_queue.rs` 的 `Doing::WaitingTicket`）。
 //!
-//! 資料夾、預設張數、CPU 門檻、檔名的寫法在 `ticket.mjs` 與 `scripts/cargo-ticket` 也有一份，tests/checks_queue.rs 比對三份一樣。
+//! 資料夾、預設張數、檔名的寫法在 `ticket.mjs` 與 `scripts/cargo-ticket` 也有一份，tests/checks_queue.rs 比對三份一樣；
+//! CPU 門檻與壓力檔只有 `ticket.mjs` 另有一份，同一支測試比對。
 //! 刻意不處理：讀不到、讀不懂的一律當成沒人拿、沒人排（寧可多起一件，也不停住）；不刪別人留下的排隊檔（那是
 //! `ticket.mjs` 的事，這邊只看）。
 

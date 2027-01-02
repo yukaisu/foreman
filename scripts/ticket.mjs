@@ -395,7 +395,8 @@ export async function take({ forPid, what = '', waitFree = '', viaRun = false, e
       if (pos === -1) writeAtomic(mine, kvText({ owner, what, dir: where })); // 被誤刪（不該發生）：寫回去，照原本的先後
       const total = slots(dir);
       const busy = pos <= 0 ? crowded(real, env) : null;
-      if (busy && busy.held < total) heldSince ??= Date.now();
+      const cpuOnly = busy && busy.held < total ? busy : null; // 有空牌、只因為太擠才拿不到；牌全滿時照一般排隊算
+      if (cpuOnly) heldSince ??= Date.now();
       else if (heldSince !== null) {
         heldBack += Date.now() - heldSince;
         heldSince = null;
@@ -438,7 +439,7 @@ export async function take({ forPid, what = '', waitFree = '', viaRun = false, e
         const head = `排號碼牌：${held.length}/${slots(dir)} 張有人拿，你排第 ${Math.max(pos, 0) + 1} 個${waited > 0 ? `，已等 ${span(waited)}` : ''}`;
         // 經 run 起的是別的專案用 hook 自動包的指令：排隊不在它們自己寫的 timeout 裡，算在叫它的 Bash 工具那層。
         const limit = viaRun ? '排隊的時間算進 Bash 工具的逾時' : '排隊的時間會算進你自己套的 timeout';
-        say(busy ? `${head}；CPU 排隊 ${tenths(busy.share)} 成，降到${limitText(busy.max)}以下再發（不是卡住）` : `${head}（不是卡住，輪到會自己開始；${limit}）`);
+        say(cpuOnly ? `${head}；CPU 排隊 ${tenths(cpuOnly.share)} 成，降到${limitText(cpuOnly.max)}以下再發（不是卡住）` : `${head}（不是卡住，輪到會自己開始；${limit}）`);
         if (held.length) say(`  拿著的：${held.map((h) => describe(h.who)).join('、')}`);
         said = waited;
       }
