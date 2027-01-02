@@ -2622,10 +2622,14 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
   }
 
   // ---- 修過的錯誤：原本首頁試用時找到、修好的面板錯誤，改在新面板的說明欄查（每條開一頁） ----
+  // 從這裡到〈新面板試用後的修正〉結束，等待上限（2～10 秒）都只防卡死，不拿秒數判過不過：假後端當場回，等不到就往下、由後面的比對寫紅字。
+  // 要放寬只有一種情況：網頁本身的過場或重畫變慢，而且確定不是錯。
   const POPS = ['revise', 'wait', 'more'];
   // 過場（說明滑進來、滑鼠指著變色）做完：等條件，不等固定時間。一直轉的圖示（AI 執行中）不算，不然每次都等滿。
+  // 3 秒只防卡死：過場都在 0.5 秒內，等滿了照樣往下（後面的比對自己會紅）；過場改長時才要放寬。
   const settle = (page) => page.waitForFunction(() => !document.getAnimations().some((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime)), null, { timeout: 3000 }).catch(() => {});
   // 點開一件：收著的區塊先展開、開著的說明先關；等說明換成那件、內容不是讀取中。
+  // 10 秒只防卡死：假後端回面板內容在 1 秒內，GitHub 慢的機器也不到 5 秒；等不到回 false 由呼叫的條目寫紅字。
   async function openCard(page, id) {
     for (let i = 0; i < 4 && (await page.locator('.drawer').count()); i++) await page.keyboard.press('Escape');
     while (await page.locator('.fold-h[aria-expanded="false"]').count()) await page.locator('.fold-h[aria-expanded="false"]').first().click();
@@ -2636,8 +2640,6 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     await settle(page);
     return ok;
   }
-  // 說明欄某一格的字；scope 限定在哪一塊找（例：只在「控制程式量到的」那塊）。
-  const cellOf = (page, name, scope = '#drawer .sb') => page.$$eval(`${scope} .kv`, (els, k) => els.find((e) => e.querySelector('.k')?.textContent === k)?.querySelector('.v')?.textContent ?? null, name);
   const closePops = async (page) => { for (const k of POPS) if ((await page.locator(`#drawer [data-k="pop:${k}"][aria-expanded="true"]`).count())) await page.click(`#drawer [data-k="pop:${k}"]`); };
   // 找一顆按鈕在底部哪一堆：main 主要那顆、acts 按鈕列其他顆、above 按鈕列上面、revise／wait／more 三個選單（找到就讓那個選單開著）。
   async function findButton(page, code) {
@@ -2697,6 +2699,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
 
   // ---- 要你本人看、另一個 AI、統籌工作：原本首頁這五段，改在新面板點開那件、在說明欄查（每條開一頁） ----
   // 原本都量兩種寬，這裡在 390 與 1200 各跑一次；「不該畫那列」那幾條原本只量一種寬，只在 1200 跑。
+  const LEAD_DONE_PILES = '結束這件@main、放棄@more、晚點提醒@more';
   const ASKED_BOTH = ['要你本人看 direction', '要你本人看 plan', '要你本人看 late', '另一個 AI 查到的 checking', '另一個 AI 查到的 found', '另一個 AI 查到的 not_found',
     '看卡住 looking', '看卡住 seen', '看卡住 not_seen', '統籌工作的勾 panel', '統籌工作的勾 direction', '統籌工作的勾 off',
     '統籌工作全部結束 done', '統籌工作全部結束 doing', '統籌工作全部結束 ten', '統籌工作全部結束 many'];
@@ -2729,6 +2732,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
   // 把頁面時鐘撥過「剛打開 0.6 秒內按不算」與兩下之間的間隔。
   const pastGap = async (page) => setClock(page, (await page.evaluate(() => Date.now())) + CONFIRM_GAP_MS + 100);
   // 等這一下送出的回應回來：重複送出的第二筆若有，這時也已經送出、數得到。
+  // 5 秒只防卡死：假後端當場回；等不到回 null，後面數送出幾次照樣會紅。
   const pressed = (page, code) => page.waitForResponse((x) => x.url().includes('/api/press') && x.request().postDataJSON()?.button === code, { timeout: 5000 }).catch(() => null);
   const shotAsked = (page, name) => snap(page, { path: join(out, `work-${name}.png`) });
   const sideWide = (page) => page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
@@ -2901,14 +2905,9 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     const end = await findButton(page, 'B85');
     if (!!end !== (id === 435)) bad.push(end ? '還在做的也有〔結束這件〕' : '全部結束了卻沒有〔結束這件〕');
     if (name !== 'done') return bad;
-    // 原本底部依序是〔結束這件〕〔放棄〕〔晚點提醒〕：主要那顆是〔結束這件〕，另外兩顆照先後在〔更多〕。
-    const piles = [];
-    for (const code of ['B85', 'B23', 'B11']) piles.push(`${code}@${(await findButton(page, code))?.where ?? '沒有'}`);
-    await closePops(page);
-    if (piles.join() !== 'B85@main,B23@more,B11@more') bad.push(`底部是 ${piles.join()}`);
-    const order = await findButton(page, 'B23') && (await page.$$eval('#drawer .dfoot > .pop [data-button]', (els) => els.map((e) => e.dataset.button).filter((c) => c === 'B23' || c === 'B11').join()));
-    await closePops(page);
-    if (order !== 'B23,B11') bad.push(`〔更多〕裡的先後是 ${order}`);
+    // 原本底部整串是〔結束這件〕〔放棄〕〔晚點提醒〕：主要那顆是〔結束這件〕，另外兩顆照先後在〔更多〕；整串比，多一顆少一顆都紅。
+    const piles = (await wayLook(page)).piles;
+    if (piles !== LEAD_DONE_PILES) bad.push(`底部按鈕是「${piles}」，該是「${LEAD_DONE_PILES}」`);
     await pastGap(page); // 剛打開的 0.6 秒內按不算
     const back = pressed(page, 'B85');
     await page.click('#drawer [data-button="B85"]');
@@ -2992,9 +2991,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     if (what !== undefined && got.kv['發生什麼'] !== what) bad.push(`「發生什麼」寫「${got.kv['發生什麼']}」`);
     if (got.piles !== piles) bad.push(`底部按鈕是「${got.piles}」，該是「${piles}」`);
     if (got.blue !== blue) bad.push(`藍的是「${got.blue}」，該是「${blue}」`);
-    // 說明句分在各堆，順序照堆走；每句都要在、也不多。
-    const sorted = (xs) => JSON.stringify([...xs].sort());
-    if (sorted(got.notes) !== sorted(notes)) bad.push(`說明是 ${JSON.stringify(got.notes)}，該是 ${JSON.stringify(notes)}`);
+    // 說明句分在各堆，照堆的順序（按鈕列上面、要求修改、暫不處理、更多）比；每句都要在、不多、先後不亂。
+    if (JSON.stringify(got.notes) !== JSON.stringify(notes)) bad.push(`說明是 ${JSON.stringify(got.notes)}，該是 ${JSON.stringify(notes)}`);
     if (got.pale) bad.push(`${got.pale} 句說明不是正常字色`);
     return { bad, got };
   };
@@ -3341,8 +3339,9 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
       pics: [...document.querySelectorAll('#drawer .shots .thumb')].map((e) => ({ label: e.textContent, x: Math.round(e.getBoundingClientRect().left), y: Math.round(e.getBoundingClientRect().top), nat: e.querySelector('img')?.naturalWidth ?? 0 })),
     }));
     const [phone, desktop] = got.pics;
-    // 說明欄放得下兩欄時手機在左、桌機在右；放不下（每張至少 180px，寬 390 時）一欄放，手機在上、桌機在下。
-    const side = got.cols >= 2 ? phone?.x < desktop?.x && phone?.y === desktop?.y : phone?.x === desktop?.x && phone?.y < desktop?.y;
+    // 寬 1200 一定要兩欄、手機在左桌機在右（原本守的就是這個）；只有手機寬度（說明欄放不下兩張 180px）准一欄放，手機在上、桌機在下。
+    const side = width >= 640 ? got.cols >= 2 && phone?.x < desktop?.x && phone?.y === desktop?.y
+      : got.cols >= 2 ? phone?.x < desktop?.x && phone?.y === desktop?.y : phone?.x === desktop?.x && phone?.y < desktop?.y;
     if (got.pics.length !== 2 || phone.label !== '手機' || desktop.label !== '桌機' || !side || !phone.nat || !desktop.nat) bad.push(`兩張圖是 ${JSON.stringify(got.pics)}（說明欄排 ${got.cols} 欄）`);
     const where = got.rows.indexOf('改完的畫面（點圖看原本大小）');
     if (where < 0 || got.rows.slice(where + 1, where + 3).join() !== '講解,完成條件') bad.push(`摘要各格的順序是 ${got.rows.join('、')}`);
@@ -3379,14 +3378,13 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
 
   // 小修停在看示意圖：完成條件在〔開始〕就鎖了，看圖改了主意，在這張卡就改得了。
   const MOCK_SAYS = '完成條件第 1 條要改：分享按鈕放右上比較好按。';
-  const mockLock = { on: true };
   const mockRoutes = (c, sent) => async (page) => {
-    mockLock.on = true;
+    c.locked = true; // 這一頁自己的開關：寬 390 與 1200 兩段可能同時跑，不能共用
     await page.route('**/api/home?*', async (x) => {
       const res = await refetch(x);
       if (!res) return;
       const body = await res.json();
-      if (mockLock.on) (body.snapshot ?? body).jobs.find((j) => j.id === 414).buttons.B71 = { can: true, check: { criteria: 1 } };
+      if (c.locked) (body.snapshot ?? body).jobs.find((j) => j.id === 414).buttons.B71 = { can: true, check: { criteria: 1 } };
       await x.fulfill({ response: res, json: body });
     });
     await page.route('**/api/panel?*', async (x) => {
@@ -3422,11 +3420,12 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     if (f) bad.push(f);
     await tryShot(page, 'mockup-criteria-edit', width);
     await page.click('#drawer .crit-edit button[data-button="B71"]');
+    // 10 秒只防卡死（跟 openCard 同理）：假後端當場回，編輯框收起要等整包重畫。
     if (!(await page.waitForSelector('#drawer .crit-edit', { state: 'detached', timeout: 10_000 }).then(() => true, () => false))) bad.push(`〔送出新的完成條件〕10 秒內沒收起編輯框（${await page.textContent('#drawer .res').catch(() => '沒有回覆')}）`);
     const s = sent.at(-1);
     if (sent.length !== 1 || s?.action !== 'criteria_edit' || s.job !== 414 || s.input?.items?.join() !== '分享按鈕在右上' || s.input.reason !== '看圖改了主意') bad.push(`送出的是 ${JSON.stringify(sent)}`);
     // 一般工作這關還沒鎖條件（沒有 B71）：那句是 AI 寫給程式的，不放。
-    mockLock.on = false;
+    c.locked = false;
     await page.reload();
     await ready(page);
     if (!(await openCard(page, 414))) return [...bad, '沒有〔改完成條件〕時 414 的說明沒打開'];
@@ -3449,7 +3448,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
 
   // 等你沒寫原因、停在不知道什麼關卡、要等的被取消：打開那件，「你要做的」那列寫白話句。
   // 原本還查在做的列寫「剛開始，AI 還沒回報在做什麼」：那句只在原本首頁總表的第二行，新面板的卡不寫。
-  async function tryPlain(page) {
+  async function tryPlain(page, width) {
     const T = (await loadFx('trouble')).snapshot;
     const lost = (j) => j.state === 'failed' && j.you?.kind === 'unreadable';
     const want = [];
@@ -3469,6 +3468,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
       const t = (await openCard(page, id)) ? await page.textContent('#drawer [data-row="todo"] dd').catch(() => null) : null;
       if (t === null || !t.includes(say)) bad.push(`#${id}「你要做的」該寫「${say}」，畫面是「${t}」`);
     }
+    await tryShot(page, 'plain-words', width);
     return bad;
   }
 
