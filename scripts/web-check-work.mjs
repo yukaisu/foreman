@@ -1630,20 +1630,27 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
-  // 討論停在看 AI 的回覆（示意圖「交看法」那張）：一句結論、要你回的題。三種樣子各拍一張：有題還沒選、選了一部分、這次沒有題。
+  // 討論停在看 AI 的回覆（示意圖「交看法」那張）：一句結論、要你回的題。四種樣子各拍一張：有題還沒選、選了一部分、換了一版正在重抓、這次沒有題。
   // 選項不先點好；〔全部照建議〕只點起來、什麼都不送；〔談完了〕旁原本那句還在，有題時後面多一句。
   async function opining(b, width) {
     const r = { bad: [], consoleErrors: [], n: 0 };
     const at = `交看法 寬 ${width}`;
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
     let empty = false;
+    // 「正在重抓」那張：這件換一版、面板先不回，重抓期間選項與按鈕該按不動；拍完再放行。
+    let stall = false;
+    let held = null;
+    const box = {};
     const sent = [];
     const p = await openWork(b, width, 'review', {
       before: async (page) => {
+        await serve(box)(page);
         page.on('request', (q) => { if (q.url().includes('/api/press') && q.postDataJSON()?.action !== 'job_seen') sent.push(q.postDataJSON()); });
         // 「這次沒有題」那張：同一件的面板內容拿掉題目。
         await page.route('**/api/panel?*', async (q) => {
-          if (!empty || new URL(q.request().url()).searchParams.get('job') !== '460') return q.fallback();
+          if (new URL(q.request().url()).searchParams.get('job') !== '460') return q.fallback();
+          if (stall) { held = q; return; }
+          if (!empty) return q.fallback();
           const res = await refetch(q);
           if (!res) return;
           const json = await res.json();
@@ -1696,6 +1703,22 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     // 秒數證明沒發生：〔全部照建議〕按完不會送出任何一筆。700 毫秒：真的送出時，本機假後端的 request 事件幾十毫秒內就到，留十倍以上餘裕
     await page.waitForTimeout(700);
     ok((await page.locator('.opn-o[aria-checked="true"]').count()) === 2 && sent.length === 0, `〔全部照建議〕該只點起來兩題、不送出（送了 ${sent.length} 筆）`);
+    stall = true;
+    box.edit = (s) => { const j = s.jobs.find((x) => x.id === 460); if (j) j.version += 1; };
+    await changed(page, box);
+    // 秒數只防卡死：等重抓開始、按鈕停用；沒等到由下一句報
+    await page.waitForFunction(() => document.querySelector('[data-k="opn:send"]')?.disabled, null, { timeout: 5000 }).catch(() => {});
+    const stuck = await page.evaluate(() => ['opn:send', 'opn:all', 'opn:0:yes'].filter((k) => !document.querySelector(`[data-k="${k}"]`)?.disabled));
+    ok(!stuck.length, `重抓中該按不動：${stuck}`);
+    // 滑到已選的選項上：外框照舊是選了的顏色，不變回沒選的
+    await page.locator('[data-k="opn:0:yes"]').hover();
+    const edge = await page.locator('[data-k="opn:0:yes"]').evaluate((e) => getComputedStyle(e).borderTopColor);
+    ok(edge === 'rgb(141, 116, 68)', `重抓中滑到已選的選項，外框該維持選了的顏色（現在 ${edge}）`);
+    await look('重抓中');
+    await page.mouse.move(0, 0);
+    stall = false;
+    box.edit = null;
+    if (held) { const res = await refetch(held); if (res) await held.fulfill({ response: res }); held = null; }
     await page.keyboard.press('Escape');
     if (await page.locator('.drawer').count()) await page.keyboard.press('Escape');
     empty = true;
