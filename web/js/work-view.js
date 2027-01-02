@@ -320,5 +320,6 @@ export function renderDrawer(d, it, nav, env, enter) {
       d.left ? h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'left', on: { click: () => env.on.other('wrap') } }, '看剩下的事')) : null, underBtn(it, env), choices(it.job, env),
       d.note ? h('div', { class: 'memo', 'data-row': 'note' }, h('span', {}, '備註'), h('p', {}, d.note)) : null), sheet(it.view, it.tab, env)),
     renderAct(it.job, it.view, it.tab, env)));
-  if (old === String(d.id)) box.querySelector('.cards').scrollTop = top;
+  // 程式自己換了分頁（送意見成功切到對話）從最上面開始；同一件、同一頁重畫才留在原處。
+  if (old === String(d.id) && !env.toTop) box.querySelector('.cards').scrollTop = top;
 }

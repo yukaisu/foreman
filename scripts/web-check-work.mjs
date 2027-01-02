@@ -19,7 +19,7 @@
 //   〔開成工作〕打開填好的表、送出後那條不見、展開、焦點回入口、沒配對按不動，寬 390 與 1280；截圖 work-notes-*.png
 //   原本首頁還在用的六樣：每日整理、步驟表換新版、系統通知、收尾、系統提醒全文、帳號額度，在新面板各找得到
 //   操作：點開、上下一件、展開、Esc、篩選（含從指揮線的說明只看它底下）、搜尋清單（已結束的、鍵盤、照清單走上下一件、找不到）、已結束、去別頁再按上一頁、頁尾不再連回原本的首頁、重抓後都還在、按住時不重畫、連不上
-import { NEXT_QUESTION_MS } from '../web/js/act.js';
+import { CHANGED_TEXT, NEXT_QUESTION_MS } from '../web/js/act.js';
 import { LONGEST_MS } from '../web/js/hold.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -1146,6 +1146,65 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
       ok(box.sent.length === 1 && box.sent[0].action === 'plan_approve' && box.sent[0].check, '隔開按兩下該送出，帶著看到的那一版');
       ok((await at.text('.now-h')).includes('AI 執行中') && (await at.need()) === N - 1 && (await at.count('[data-option="back"]')) === 0, '核准後說明該留著、寫 AI 執行中，沒有〔復原〕');
     });
+
+    // 第一次點開、內容還在路上就換了一版：新內容一到就按〔示意圖可以〕不送、寫內容剛更新，滿 0.6 秒再按才送。
+    // 送意見成功、自己切到〔對話〕：從說明最上面開始；之後自己捲過、又收到新資料，留在捲到的地方。
+    for (const w of [390, 1200]) {
+      await open(w, async (at) => {
+        const { page } = at;
+        const gates = [];
+        await page.route('**/api/panel?*job=414*', async (x) => { await new Promise((go) => gates.push(go)); await x.fallback(); });
+        const asked = async (n) => { for (let i = 0; i < 100 && gates.length < n; i++) await page.waitForTimeout(30); };
+        await at.see(414);
+        await asked(1);
+        box.edit = (s) => { s.jobs.find((x) => x.id === 414).version++; };
+        await changed(page, box);
+        gates[0]();
+        await asked(2);
+        ok(await at.btn('B17').isDisabled(), `寬 ${w}：內容還在路上換了版，先畫上來舊的那一版時〔示意圖可以〕該按不動`);
+        await page.waitForTimeout(1000);
+        gates[1]();
+        await page.waitForFunction(() => document.querySelector('#drawer [data-button="B17"]')?.disabled === false);
+        box.answer = () => back(bump(raw(414), { version: raw(414).version + 2, state: 'working', you: null, ai: { ...raw(414).ai, running: true, step: { kind: 'ai', action: null, since: null } }, buttons: can('B10', 'B87') }));
+        await at.btn('B17').click();
+        await page.waitForTimeout(150);
+        ok(box.sent.length === 0 && (await at.text('.dfoot')).includes(CHANGED_TEXT), `寬 ${w}：新內容剛換上來就按〔示意圖可以〕不該送出、該寫「${CHANGED_TEXT}」`);
+        await snap(page, { path: join(out, `work-act-swapped-${w}.png`) });
+        await page.waitForTimeout(700);
+        await at.btn('B17').click();
+        await at.done(1);
+        ok(box.sent.length === 1 && box.sent[0].action === 'mockup_accept', `寬 ${w}：看過 0.6 秒再按〔示意圖可以〕該送出`);
+      });
+      await open(w, async (at) => {
+        const { page } = at;
+        await at.see(414);
+        await page.waitForFunction(() => document.querySelector('#drawer [data-button="B17"]')?.disabled === false);
+        await at.pop('revise');
+        await page.fill('#drawer .pop textarea', '分享按鈕放左邊');
+        // 內容框壓矮，摘要與對話都捲得動。
+        const squeeze = (to) => page.evaluate((y) => {
+          const css = new CSSStyleSheet();
+          css.replaceSync('#drawer .cards{height:60px!important;flex:none!important;overflow:auto!important}');
+          document.adoptedStyleSheets = [css];
+          document.querySelector('#drawer .cards').scrollTop = y;
+        }, to);
+        await squeeze(50);
+        const top = () => page.evaluate(() => document.querySelector('#drawer .cards').scrollTop);
+        ok((await top()) > 0, `寬 ${w}：壓矮的說明該捲得動`);
+        box.answer = () => back(bump(raw(414), { state: 'working', you: null, ai: { ...raw(414).ai, running: true, step: { kind: 'ai', action: null, since: null } }, buttons: can('B10', 'B87') }));
+        await page.click('#drawer .pop [data-button="B18"]');
+        await at.done(1);
+        await page.waitForFunction(() => document.querySelector('#drawer [role="tab"][aria-selected="true"]')?.textContent === '對話', null, { timeout: 3000 }).catch(() => {});
+        ok(box.sent[0]?.action === 'mockup_comment' && (await at.text('#drawer [role="tab"][aria-selected="true"]')) === '對話', `寬 ${w}：送意見成功該切到〔對話〕`);
+        ok((await top()) === 0, `寬 ${w}：送意見後切到〔對話〕該從最上面開始，現在捲在 ${await top()}`);
+        await page.evaluate(() => { document.adoptedStyleSheets = []; });
+        await snap(page, { path: join(out, `work-act-to-chat-${w}.png`) });
+        await squeeze(30);
+        box.edit = (s) => { s.jobs.find((x) => x.id === 414).title += '改'; };
+        await changed(page, box);
+        ok((await top()) === 30, `寬 ${w}：切到〔對話〕後自己捲過、又收到新資料，該留在捲到的地方，現在捲在 ${await top()}`);
+      });
+    }
 
     // 合併兩下、要求修改、下一件、到編輯器處理、做到好看得到。
     await open(1920, async (at) => {

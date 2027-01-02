@@ -36,7 +36,7 @@ let kept = null;
 // find：搜尋清單開著沒、選著哪一件（存編號不存第幾列：重抓整包後順序可能變，存位置 Enter 會開到別件）。
 // from：開著的那件是從搜尋清單打開的（'find'）就照清單順序走〔上一件〕〔下一件〕，其他入口是 null。
 const env = {
-  ...first, query: '', find: { open: false, at: null }, from: null, folds: new Set(), fresh: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, small: false,
+  ...first, query: '', find: { open: false, at: null }, from: null, folds: new Set(), fresh: new Set(), openId: null, other: null, wide: false, tab: 'sum', toTop: false, auto: false, ended: { open: false, id: null }, small: false,
   prevent: () => `./prevent.html${fake ? `?f=${encodeURIComponent(fake)}` : ''}`,
   // 〔開指揮線〕的輸入框與按鈕：(job, ctx, rs) => 元素；沒接上時那一格是空的。
   wrapForm,
@@ -228,6 +228,7 @@ function draw({ enter = false, auto = false } = {}) {
   if (other && !other.tabs.some((t) => t.key === env.tab)) env.tab = other.tabs[0]?.key ?? 'sum';
   if (other) renderOther(other, env.other, env.tab, view, env, enter);
   else renderDrawer(detail, content && { job, view: content, tab: env.tab, under: model ? model.cards.filter((c) => c.lead === job.id).length : 0 }, job ? around(job.id) : {}, env, enter);
+  env.toTop = false;
   refocus();
   armCountdown();
 }
@@ -320,7 +321,7 @@ setupViews({
   getView: () => view, tz: TZ, reload, catchUp,
   host: {
     key: () => (env.openId === null ? env.other : `job:${env.openId}`), redraw: repaint, close: () => env.on.close(), snoozed: repaint, picks: true, waits: WAITS, reloads: true, yours: (id) => leftOf(wrapOf(view.snapshot)).get(id)?.n,
-    show: (tab) => { env.tab = tab; repaint(); },
+    show: (tab) => { env.tab = tab; env.toTop = true; repaint(); },
   },
 });
 // 每日整理的內容與按鈕跟原本首頁同一份（lists.js）；抓回來時開著的是〔每日整理〕才重畫。
