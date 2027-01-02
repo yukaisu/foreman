@@ -1,6 +1,7 @@
 //! 〔做到好〕（through）：按一次，示意圖、計畫、等你按〔開始寫程式〕、合併都由程式同一筆過；方向、小修的〔開始〕、
 //! 超出範圍照停。合併另有十種照樣停（還在談、剛談定另外兩種在 `store_still_talking.rs`），就算〔檢查過了就自己合〕也勾著同一版：PR 不是最新那一版、沒重審、審完改了完成條件、
-//! 舊步驟表、改到檢查設定、審的人說要先給使用者看、開工前說不用畫示意圖卻改到畫面、混進別人的提交、改到專案指定要本人按的檔、使用者在〔對話〕說的話還沒有 AI 讀到。沒按的時候每一關都停。哪幾版算你同意過（`approved_heads`）也在這裡。
+//! 舊步驟表、改到檢查設定、審的人說要先給使用者看、開工前說不用畫示意圖卻改到畫面、混進別人的提交、改到專案指定要本人按的檔、使用者在〔對話〕說的話還沒有 AI 讀到。
+//! 其中沒重審、審完改了完成條件、說的話還沒有 AI 讀到這三種，開著〔做到好〕時先自動退回寫程式那格，同一版再回來、退滿 3 次、或還有別的原因才停。沒按的時候每一關都停。哪幾版算你同意過（`approved_heads`）也在這裡。
 //! 〔停〕收回三種合併的同意、把正在跑的合併停在要你按〔合併〕；在合併那關退回去修也關掉它。只勾〔檢查過了就自己合〕的，
 //! 退回去修、送回去修都把勾拿掉。
 //!
@@ -1928,7 +1929,7 @@ fn three_reasons_return_by_themselves_without_counting_as_yours() {
     assert_eq!(stop(&w, id), Some(many));
     assert_eq!(auto_returns(&w, id).len(), 3);
 
-    // 還有別的原因要停（審的人說要先看）：不退，沒重審那句照舊寫在卡上。
+    // 還有別的原因要停（審的人說要先看）：不退，卡上寫擋住的那個原因，不寫沒重審（沒重審等一下會自己退，要你看的是這個）。
     let extra = "id = \"touch\"\nkind = \"ai\"\nprompt = \"p/a.md\"\nkeeps_changes = true\n\n\
                  [[step]]\nid = \"collect-again\"\nkind = \"program\"\naction = \"collect-changes\"";
     let touched = insert(FULL, "ci", extra);
@@ -1939,7 +1940,8 @@ fn three_reasons_return_by_themselves_without_counting_as_yours() {
     let id = begin(&mut w, "也要先看", &touched, true, "ci", &how);
     pass(&w, id, &how);
     at_gate(&w, id, "merge");
-    assert_eq!(stop(&w, id), Some(ThroughStop::NotReviewed(None)));
+    let look = ThroughStop::LookFirst("要：改到登入".into());
+    assert_eq!(stop(&w, id), Some(look));
     assert!(auto_returns(&w, id).is_empty());
 
     // 沒開〔做到好〕、只勾〔檢查過了就自己合〕：補的話照停，不自己退回。

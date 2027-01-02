@@ -121,8 +121,9 @@ fn carrying_through_stops() {
     c.go("land");
     c.waits("merge");
     assert_eq!(c.why(), Some(ThroughStop::Unsorted));
+    // 又說一句還沒讀到：那句本來會自己退回，擋住它的是沒人分的那句，卡上照舊寫這個。
     c.w.you_said(c.id, "謝謝");
-    assert_eq!(c.why(), Some(ThroughStop::WordsWaiting(None)));
+    assert_eq!(c.why(), Some(ThroughStop::Unsorted));
     let (_, last) = listed(&c);
     c.press_seen(last).unwrap();
     c.runs("land");

@@ -1212,6 +1212,9 @@ impl AutoBlocked {
 }
 
 /// 每件最多從合併關卡自動退回幾次；到了第 `MOST_AUTO + 1` 次停下等你，免得 AI 每次改出新版本、一直繞。
+/// 為什麼是 3：三種原因各退一次就夠走完（補一句話、照新條件補、重審各一輪）；再多多半是 AI 一直改不到位，繞下去只燒額度。
+/// 什麼時候放寬：工作紀錄裡常見退滿 3 次後你按〔退回去修〕、第 4 輪就過，才調大。
+/// 改這個數要一起改寫死「3 次」的地方：README「程式自己退回的三種」那段、`web/format/README.md` 的 `too_many`、`web/js/text.js` 的 `THROUGH_BLOCKED.too_many`。
 pub const MOST_AUTO: usize = 3;
 
 /// PR 可合、十三種停下一種都沒中。
@@ -1322,13 +1325,22 @@ pub(in crate::store) fn code_reviewed(
 /// 做到好照樣停下的十三種，依序看，第一個中的就是原因；認不出來、沒交、讀不懂都算中。
 /// PR 不是可合（還在檢查、被合掉、被關掉）時不回原因，但也不會過（`through_may_merge`）。
 /// 畫面寫「停在合併是因為什麼」讀的也是這一支。拿掉還在談、剛談定這兩種，`tests/store_still_talking.rs` 會紅；沒有人分過的是 `tests/store_unsorted.rs`；其他十種是 `tests/store_through.rs`。
+/// 開著〔做到好〕、第一個中的是程式會自己退回的三種之一，而後面還有別的原因時，回那個別的原因：
+/// 真正擋住自動退回、要你處理的是它，只寫「沒再審」你會以為等一下就自己好。
 pub fn through_stop(
     conn: &Connection,
     job: JobId,
     table: &Table,
     state: &Job,
 ) -> Result<Option<ThroughStop>, StoreError> {
-    stop_as(conn, job, table, state, false)
+    let first = stop_as(conn, job, table, state, false)?;
+    if first.as_ref().is_some_and(|s| s.auto().is_some())
+        && through_on(conn, job)?
+        && let Some(other) = stop_as(conn, job, table, state, true)?
+    {
+        return Ok(Some(other));
+    }
+    Ok(first)
 }
 
 /// `through_stop` 的本體。`auto` 是真時，程式會自己退回的三種（沒再審、改了完成條件、補的話沒讀到）跳過不回，

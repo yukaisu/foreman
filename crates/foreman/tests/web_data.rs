@@ -1581,10 +1581,12 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     look("不用");
     stop("一種都沒中", "other", Value::Null);
     w.you_said(id, "沒貨的排在後面好不好");
+    stop("說的話沒人照做", "words_waiting", Value::Null);
     w.all_heard(id);
     stop("讀過的沒有人分過", "unsorted", Value::Null);
+    // 開著〔做到好〕：沒讀到的那句會自己退回，擋住它的是沒人分的那句，卡上寫擋住的。
     w.you_said(id, "按鈕改成藍色");
-    stop("說的話沒人照做", "words_waiting", Value::Null);
+    stop("沒讀到又有沒人分的", "unsorted", Value::Null);
     pr("only_you = '{\"files\":[\"hooks/gate.py\"],\"total\":1}'");
     stop("改到要你按的檔", "only_you", Value::Null);
     pr("others = '[{\"sha\":\"f0\",\"title\":\"別人推的\"}]'");
@@ -1595,6 +1597,12 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     stop("只知道有改到", "guarded", Value::Null);
     fact("json_remove(state, '$.facts.outside')");
     stop("舊的步驟表", "old_table", Value::Null);
+    // 後面兩種開著〔做到好〕時程式會自己退回，還有別的原因擋著就寫那個原因：先把上面留下的都拿掉。
+    fact("json_set(state, '$.facts.guarded', '')");
+    pr("others = '[]', only_you = NULL");
+    w.all_heard(id);
+    w.all_sorted(id);
+    stop("上面的都拿掉了", "other", Value::Null);
     // 做到好已經自己過了合併那關，才從寫入那層改完成條件：同意收回，「幾點起」照舊。
     w.exec(
         "UPDATE grants SET head = 'a1b2c3' WHERE job_id = ?1 AND what = 'through'",
@@ -1602,12 +1610,21 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     );
     w.at(4);
     let seen = readable(w.reader.job(id).unwrap().unwrap()).row.version;
+    // 已經從合併自己退回 3 次：改了完成條件不再退，停下，原因後面帶「退滿了」。
+    for n in 0..3 {
+        let note = json!({"kind": "auto_returned", "step": 1, "to": 0, "why": "not_reviewed", "head": format!("h{n}"), "from": "gate"});
+        let sql = "INSERT INTO history (job_id, seq, at, actor, note, version) \
+                   SELECT ?1, max(seq) + 1, 1, 'program', ?2, 1 FROM history WHERE job_id = ?1";
+        w.exec(sql, rusqlite::params![id, note.to_string()]);
+    }
     let (items, why) = (vec!["改過的".to_string()], "換一條".to_string());
     w.event(id, Event::SetCriteria { items, why }, Actor::Web { seen });
-    stop("改了完成條件", "criteria_changed", Value::Null);
+    let many = json!({"at": ago(300), "stopped": {"why": "criteria_changed", "raw": null, "blocked": "too_many"}});
+    assert_eq!(now(), many, "改了完成條件");
     // 最後那次審程式的「過」認不出來，等於改完沒再審。
     w.exec("UPDATE history SET note = json_set(note, '$.run', 99) WHERE job_id = ?1 AND seq = (SELECT max(seq) FROM history WHERE job_id = ?1 AND kind = 'passed')", [id]);
-    stop("沒重審", "not_reviewed", Value::Null);
+    let many = json!({"at": ago(300), "stopped": {"why": "not_reviewed", "raw": null, "blocked": "too_many"}});
+    assert_eq!(now(), many, "沒重審");
     pr("others = '[]', latest = 0");
     stop("被換回舊版", "not_latest", Value::Null);
 
