@@ -389,7 +389,7 @@ fn changes_are_made_in_the_order_written() {
     let let_go = change(second, &busy.to_string(), &one);
     let wait = change(first, &two, "");
     let circle = format!(
-        "改先後第 1 筆（工作 {first}）：會互相等，永遠不會開始：工作 {first} 要等工作 {second} 做完 → 工作 {second} 要等工作 {first} 做完"
+        "改先後第 1 筆（工作 {first}）：會互相等，永遠不會開始：工作 {first} 等待工作 {second} 完成 → 工作 {second} 等待工作 {first} 完成"
     );
     let both = vec![wait.clone(), let_go.clone()];
     w.refuses(both, "AI 要改先後的 2 筆都沒有做", &circle);

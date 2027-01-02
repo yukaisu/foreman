@@ -547,11 +547,11 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
     let cases: [(&[&str], &str); 37] = [
         (
             &wrong_depth,
-            "--depth 要寫 skip（不用管）、gist（抓重點）、edit（要能自己改）、deep（懂透）其中一個，收到「all」",
+            "--depth 要寫 skip（不需了解）、gist（了解重點）、edit（能自行修改）、deep（完整掌握）其中一個，收到「all」",
         ),
         (
             &wrong_know,
-            "--know 要寫 none（不太懂）、some（懂一些）、full（懂）其中一個，收到「deep」",
+            "--know 要寫 none（不熟悉）、some（略有了解）、full（熟悉）其中一個，收到「deep」",
         ),
         (&depth_later, needs_now),
         (&know_later, needs_now),
@@ -2682,8 +2682,8 @@ fn show_puts_denied_actions_into_the_history_by_time() {
         o.out
     );
     assert!(lines[1].starts_with("      ") && lines[1].contains("  擋下  第 1 格"));
-    assert!(lines[1].ends_with("想下指令：動作1"), "{}", o.out);
-    assert_eq!(lines[2].trim(), "控制程式的清單擋的（規則 demo-merge）");
+    assert!(lines[1].ends_with("嘗試執行指令：動作1"), "{}", o.out);
+    assert_eq!(lines[2].trim(), "由系統清單拒絕（規則 demo-merge）");
     assert!(
         lines[3].trim_start().starts_with("1  "),
         "同一時間歷史先印：{}",
@@ -2821,8 +2821,8 @@ fn show_puts_helpers_into_the_history() {
         ),
         (
             "擋下",
-            "小幫手想下指令：gh pr merge 4",
-            "控制程式的清單擋的：合併由控制程式做（規則 git-remote-write）",
+            "小幫手嘗試執行指令：gh pr merge 4",
+            "由系統清單拒絕：合併由控制程式做（規則 git-remote-write）",
         ),
         ("小幫手", "第 4 個：查舊的做法", "沒做完：跟著 AI 一起停了"),
     ]
@@ -2852,8 +2852,8 @@ fn show_puts_helpers_into_the_history() {
    2  某時  程式  開始走
    3  某時  程式  第 1 格 plan 開始做（第 1 次進這一格，執行編號 1），模型沒寫
    4  某時  程式  第 1 格 plan 停下等你：沒做完：AI 出錯
-      某時  擋下  第 1 格 plan（執行編號 1）想下指令：gh pr merge 4
-                      控制程式的清單擋的：合併由控制程式做（規則 git-remote-write）
+      某時  擋下  第 1 格 plan（執行編號 1）嘗試執行指令：gh pr merge 4
+                      由系統清單拒絕：合併由控制程式做（規則 git-remote-write）
 ";
     assert_eq!(whole_history(&p), before);
 }
@@ -3008,7 +3008,7 @@ fn show_puts_stall_looks_of_every_run() {
     );
 }
 
-/// 上面的統籌工作勾著〔子線計畫審過就直接做〕：拿掉標記不說「照舊停下等使用者核准」；沒勾時照說。
+/// 上面的統籌工作勾著〔子工作計畫審查通過後直接執行〕：拿掉標記不說「照舊停下等使用者核准」；沒勾時照說。
 #[test]
 fn taking_the_mark_off_under_a_ticked_lead_does_not_promise_a_stop() {
     for ticked in [true, false] {
@@ -3210,7 +3210,9 @@ fn conclusion_seen_is_recorded_shown_and_never_approves_by_command() {
     let first = o.first().to_string();
     assert!(
         first.starts_with("記好了：工作 ")
-            && first.ends_with(" 的結論第 2 版給使用者看過了。這不算收掉，請他到面板按〔收掉〕。"),
+            && first.ends_with(
+                " 的結論第 2 版給使用者看過了。這不算接受結論，請他到面板按〔接受結論〕。"
+            ),
         "{first}"
     );
     let line = show();
@@ -3225,7 +3227,7 @@ fn conclusion_seen_is_recorded_shown_and_never_approves_by_command() {
         (
             "person",
             1,
-            "沒有照做：看結論這一關只在網頁按〔收掉〕才收。",
+            "沒有照做：看結論這一關只在網頁按〔接受結論〕才收。",
         ),
         ("editor", 2, "編輯器裡的 AI 下的指令"),
         ("job", 2, "工作裡的 AI 下的指令"),
@@ -3274,7 +3276,7 @@ fn hold_plan_after_the_plan_passed_says_so() {
     assert!(!o.first().contains("照舊停下"), "{}", o.out);
 }
 
-/// 拿掉標記之後，勾著〔計畫審過就直接做〕的計畫審過就會往下做，不能說「照舊停下」；沒勾的才說。
+/// 拿掉標記之後，勾著〔計畫審查通過後直接執行〕的計畫審過就會往下做，不能說「照舊停下」；沒勾的才說。
 #[test]
 fn taking_the_mark_off_with_the_plan_ticked_does_not_promise_a_stop() {
     let text = PLANNED
@@ -3368,12 +3370,12 @@ fn a_new_job_says_which_mainline_it_took() {
     let all = "\n      現有：書店線、工具線";
     let again = "加 --stream <主線> 再下一次，並告訴使用者選了哪條。";
     let before = store_common::dump(&p.db);
-    let none = format!("沒有開：「不分專案」看不出屬於哪條主線。{again}{all}\n");
+    let none = format!("沒有開：無法判斷「不分專案」所屬的主線。{again}{all}\n");
     assert_eq!(new("不分專案", &[], 1), none);
-    let wrong = format!("沒有開：沒有叫「書點線」的主線。{again}{all}\n");
+    let wrong = format!("沒有開：找不到名為「書點線」的主線。{again}{all}\n");
     assert_eq!(new("書店", &["--stream", "書點線"], 1), wrong);
     let unknown = format!(
-        "沒有開：專案「新店」還沒對到主線。{again}{all}\n      \
+        "沒有開：專案「新店」尚未對應主線。{again}{all}\n      \
          這個專案以後都掛同一條的話，先 foreman mainline set <主線> --project '新店' --db {db}\n"
     );
     assert_eq!(new("新店", &[], 1), unknown);
@@ -3461,8 +3463,7 @@ fn a_new_job_says_which_subproject_it_took() {
         )
     );
     assert!(!show("1").contains("子專案"), "{}", show("1"));
-    let lone =
-        |project: &str| format!("沒有開：「{project}」沒有登記子專案，拿掉 --sub 再下一次\n");
+    let lone = |project: &str| format!("沒有開：「{project}」未登記子專案，拿掉 --sub 再下一次\n");
     assert_eq!(new("shop", "改首頁", &["--sub", "admin"], 1), lone("shop"));
     // 空白的（含全形空白）在碰資料檔之前就擋。
     let before = store_common::dump(&p.db);
@@ -3562,7 +3563,7 @@ fn a_new_job_says_which_subproject_it_took() {
     );
     assert_eq!(new("shop", "改首頁", &[], 1), none);
     let wrong = format!(
-        "沒有開：「shop」沒有叫「nope」的子專案。改 --sub <子專案> 再下一次，並告訴使用者選了哪個。{all}"
+        "沒有開：「shop」沒有名為「nope」的子專案。改 --sub <子專案> 再下一次，並告訴使用者選了哪個。{all}"
     );
     assert_eq!(new("shop", "改首頁", &["--sub", "nope"], 1), wrong);
     // 整個算 shop 的專案，名單看 shop 的。

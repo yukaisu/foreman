@@ -28,8 +28,8 @@ test('缺字、太長、沒選專案都不送，原因寫在那一格', () => {
   assert.deepEqual(Object.keys(readForm({ ...emptyForm(), type: 'feature', title: '  ' }, choices).bad), ['title', 'purpose', 'project']);
   // 後端照字算，不照位元組，也不照 UTF-16：表情符號算一個字。
   assert.ok(readForm(filled({ title: '😀'.repeat(TITLE_MAX), purpose: '字'.repeat(PURPOSE_MAX) }), choices).input);
-  assert.deepEqual(readForm(filled({ title: '字'.repeat(TITLE_MAX + 1), purpose: '字'.repeat(PURPOSE_MAX + 1) }), choices).bad, { title: '最多 100 個字，現在 101 個', purpose: '最多 2000 個字，現在 2001 個' });
-  assert.deepEqual(readForm(filled({ project: 'vfa' }), choices), { bad: { project: '選一個專案' } });
+  assert.deepEqual(readForm(filled({ title: '字'.repeat(TITLE_MAX + 1), purpose: '字'.repeat(PURPOSE_MAX + 1) }), choices).bad, { title: '最多 100 個字，目前 101 個', purpose: '最多 2000 個字，目前 2001 個' });
+  assert.deepEqual(readForm(filled({ project: 'vfa' }), choices), { bad: { project: '請選擇專案' } });
 });
 
 test('送出的那包：頭尾空白拿掉、沒選指揮線是 null', () => {
@@ -72,14 +72,14 @@ test('再打開時，關著才到的沒成功要寫；看過的與成功的不�
 const MAIN = '工具與流程主線';
 const SHOP = '店內找書主線';
 const lined = {
-  projects: [{ name: 'findmybook', why: null, line: null }, { name: 'demo', why: null, line: '專案「demo」還沒對到主線' }],
+  projects: [{ name: 'findmybook', why: null, line: null }, { name: 'demo', why: null, line: '專案「demo」尚未對應主線' }],
   types: ['feature', 'fix', 'topic', 'measure', 'document'],
   mainlines: [MAIN, SHOP],
 };
 const names = (list) => list.map((p) => [p.stream ? `${p.name}（${p.stream}）` : p.name, p.why]);
 
 test('有主線名單時不分專案一條一項；沒對到主線的專案每種類型都選不到、寫原因', () => {
-  const why = '專案「demo」還沒對到主線';
+  const why = '專案「demo」尚未對應主線';
   assert.deepEqual(names(projectsOf(lined, 'topic')), [['findmybook', null], ['demo', why], [`${NO_PROJECT}（${MAIN}）`, null], [`${NO_PROJECT}（${SHOP}）`, null]]);
   assert.deepEqual(names(projectsOf(lined, 'feature')), [['findmybook', null], ['demo', why]]);
   // 名單是空的：跟改之前一樣只有一項不分專案，line 不看。
@@ -91,7 +91,7 @@ test('有主線名單時不分專案一條一項；沒對到主線的專案每�
 test('選的指揮線掛著名單上的主線就選得到沒對到主線的專案；指揮線沒主線、或主線不在名單上的照擋', () => {
   for (const type of ['topic', 'fix']) {
     assert.equal(projectsOf(lined, type, SHOP).find((p) => p.name === 'demo').why, null, type);
-    for (const under of [null, '舊名字']) assert.equal(projectsOf(lined, type, under).find((p) => p.name === 'demo').why, '專案「demo」還沒對到主線', `${type} ${under}`);
+    for (const under of [null, '舊名字']) assert.equal(projectsOf(lined, type, under).find((p) => p.name === 'demo').why, '專案「demo」尚未對應主線', `${type} ${under}`);
   }
   const lane = { id: 11, name: '店內改版', project: 'demo', stream: SHOP };
   const f = withLead(filled({ type: 'topic', project: '' }), lane, lined);
@@ -107,7 +107,7 @@ test('選項的值拆得回專案與主線；送出時帶那條，一般專案�
   assert.deepEqual([readForm(picked, lined).input].map((i) => [i.project, i.stream]), [[NO_PROJECT, SHOP]]);
   assert.deepEqual([readForm(filled({ type: 'topic' }), lined).input].map((i) => [i.project, i.stream]), [['findmybook', null]]);
   // 不分專案沒帶主線、帶名單外的：算還沒選。
-  for (const stream of [null, '名單外']) assert.deepEqual(readForm(filled({ type: 'topic', project: NO_PROJECT, stream }), lined).bad, { project: '選一個專案' });
+  for (const stream of [null, '名單外']) assert.deepEqual(readForm(filled({ type: 'topic', project: NO_PROJECT, stream }), lined).bad, { project: '請選擇專案' });
 });
 
 test('選不分專案的指揮線帶它那條主線；換到一般專案的指揮線時主線清掉', () => {
@@ -140,7 +140,7 @@ test('表裡原本空的、或原本就是從同一條開的直接換；有別�
   assert.equal(dirty(noteForm(emptyForm(), { ...n, id: 8 }), n), true);
 });
 
-test('〔開成工作〕跟〔新增工作〕入口同一個條件：有開得了的類型才畫', () => {
+test('〔建立工作〕跟〔新增工作〕入口同一個條件：有開得了的類型才畫', () => {
   assert.equal(canNew({ new_job: choices }), true);
   assert.equal(canNew({ new_job: null }), false);
   assert.equal(canNew({ new_job: { ...choices, types: [] } }), false);

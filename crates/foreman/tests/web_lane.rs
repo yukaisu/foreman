@@ -95,7 +95,7 @@ fn a_refused_new_job_says_why_and_writes_nothing() {
     let w = world("web-lane-no");
     let before = dump(&w.db);
     let said = press_new(&w, topic(" "));
-    let want = json!({"format": 4, "ok": false, "error": "refused", "reason": "told", "raw": "要做什麼還沒寫"});
+    let want = json!({"format": 4, "ok": false, "error": "refused", "reason": "told", "raw": "請輸入工作名稱"});
     assert_eq!(said, want);
     for (key, value) in [("start", Value::Null), ("parent", json!("12"))] {
         let mut input = topic("甲");
@@ -110,7 +110,7 @@ fn a_refused_new_job_says_why_and_writes_nothing() {
     assert_eq!(dump(&w.db), before);
 }
 
-/// 從記下的事開的（〔開成工作〕帶 `note`）：開好那條記成開成那件；那條已經不在清單上整句照回、什麼都沒寫；
+/// 從記下的事開的（〔建立工作〕帶 `note`）：開好那條記成開成那件；那條已經不在清單上整句照回、什麼都沒寫；
 /// `note` 不是編號不收。
 #[test]
 fn a_new_job_from_a_note_takes_it_off_the_list() {
@@ -132,7 +132,7 @@ fn a_new_job_from_a_note_takes_it_off_the_list() {
     input["title"] = json!("別的標題");
     let said = press_new(&w, input.clone());
     let want = json!({"format": 4, "ok": false, "error": "refused", "reason": "told",
-        "raw": "這一條已經不在清單上了，沒有開"});
+        "raw": "此項目已不在清單上，未建立工作"});
     assert_eq!(said, want);
     input["note"] = json!("3");
     assert_eq!(press_new(&w, input)["reason"], "failed");
@@ -244,7 +244,7 @@ fn a_new_job_carries_the_mainline_picked() {
     }
     let before = dump(&w.db);
     let said = press_new(&w, topic("選哪個地圖"));
-    let raw = "「不分專案」看不出屬於哪條主線";
+    let raw = "無法判斷「不分專案」所屬的主線";
     let want = json!({"format": 4, "ok": false, "error": "refused", "reason": "told", "raw": raw});
     assert_eq!(said, want);
     assert_eq!(dump(&w.db), before);

@@ -697,7 +697,7 @@ pub enum Note {
         why: String,
     },
     /// 同一次，記在統籌工作這邊：`job` 收到底下了。`by_editor` 是編輯器裡的 AI 收的：
-    /// 先前的〔子線計畫審過就直接做〕不替它過計畫（`store/grant.rs` 的 `lead_ticked`）。資料檔那層記的，`decide` 不發。
+    /// 先前的〔子工作計畫審查通過後直接執行〕不替它過計畫（`store/grant.rs` 的 `lead_ticked`）。資料檔那層記的，`decide` 不發。
     ChildAttached {
         job: i64,
         title: String,
@@ -705,7 +705,7 @@ pub enum Note {
         #[serde(default, skip_serializing_if = "is_false")]
         by_editor: bool,
     },
-    /// 記在統籌工作這邊：底下的 `job` 計畫審過，照它勾的〔子線計畫審過就直接做〕由程式過了核准計畫那一關。
+    /// 記在統籌工作這邊：底下的 `job` 計畫審過，照它勾的〔子工作計畫審查通過後直接執行〕由程式過了核准計畫那一關。
     /// 那件自己記 `GrantPassed`（`what` 是 `children_plan`）。資料檔那層記的，`decide` 不發。
     ChildPlanPassed {
         job: i64,
@@ -819,12 +819,12 @@ pub enum Note {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         risk_to: Option<String>,
     },
-    /// 人勾或取消勾一格授權（`what` 是 `plan`、`merge`、`through`、`children_plan`，資料檔 `grants.what` 的字）；`through` 是按〔做到好〕與〔停〕。資料檔那層記的，`decide` 不發。
+    /// 人勾或取消勾一格授權（`what` 是 `plan`、`merge`、`through`、`children_plan`，資料檔 `grants.what` 的字）；`through` 是按〔做到好〕與〔停止〕。資料檔那層記的，`decide` 不發。
     /// 「計畫審過就直接做」只認這一筆（`on` 真的）之後才交、才審過的計畫（`foreman` 的 `store/grant.rs`）。
     Granted {
         what: String,
         on: bool,
-        /// 按〔方向對〕時照標籤一起勾上的才有：`skip`、`gist`（`foreman` 的 `store/grant.rs` 的 `tick_by_label`）。
+        /// 按〔確認方向〕時照標籤一起勾上的才有：`skip`、`gist`（`foreman` 的 `store/grant.rs` 的 `tick_by_label`）。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
@@ -1017,7 +1017,7 @@ impl std::fmt::Display for Refusal {
             Refusal::WrongFact { detail } => write!(f, "補的資料不對：{detail}"),
             Refusal::BadGiven { detail } => write!(f, "開工作時給的資料不對：{detail}"),
             Refusal::TableBroken { detail } => write!(f, "步驟表跟工作對不上：{detail}"),
-            Refusal::BadCriteria { detail } => write!(f, "完成條件不收：{detail}"),
+            Refusal::BadCriteria { detail } => write!(f, "完成條件無效：{detail}"),
         }
     }
 }
@@ -2215,7 +2215,7 @@ impl<'a> Walk<'a> {
             return self.edit_draft(items, why);
         };
         if items == old.items {
-            return bad(format!("跟現在的第 {} 版一字不差", old.version));
+            return bad(format!("與目前第 {} 版內容相同", old.version));
         }
         let version = next_version(old)?;
         self.notes.push(Note::CriteriaChanged {
@@ -2253,7 +2253,7 @@ impl<'a> Walk<'a> {
         }
         if items == *draft {
             return Err(Refusal::BadCriteria {
-                detail: "跟現在的草稿一字不差".to_string(),
+                detail: "與目前草稿內容相同".to_string(),
             });
         }
         self.notes.push(Note::CriteriaDraftEdited {
@@ -2362,7 +2362,7 @@ impl<'a> Walk<'a> {
                 format!("步驟表沒寫衝突時退回哪裡：自己在 GitHub 上解掉推上去後按〔{again}〕")
             }
         };
-        self.broken(s, run, format!("跟主分支衝突，{why}。{reason}"), None)
+        self.broken(s, run, format!("與主分支衝突，{why}。{reason}"), None)
     }
 
     /// 退回 `b` 指的那一格，次數記在這一格名下（`which` 那一份）；還沒到 `max` 才退，回 true。沒寫或用完回 false。
@@ -2485,7 +2485,7 @@ impl<'a> Walk<'a> {
             Recover::Fix { .. } => Err(Refusal::NotNow),
             Recover::Again => {
                 if !self.job.entries.contains_key(&s) {
-                    return Err(broken(format!("第 {s} 格沒進過，卻停在這一格")));
+                    return Err(broken(format!("第 {s} 步未曾進入，卻停在此步")));
                 }
                 self.job.lost.remove(&s);
                 self.give_feedback(s, reason, false);
@@ -2521,7 +2521,7 @@ impl<'a> Walk<'a> {
             return Err(Refusal::NotNow);
         };
         if !self.job.entries.contains_key(&s) {
-            return Err(broken(format!("第 {s} 格沒進過，卻停在這一格")));
+            return Err(broken(format!("第 {s} 步未曾進入，卻停在此步")));
         }
         self.job.lost.remove(&s);
         // 查到的縮兩格接在停下原因下面：題目裡每條退回原因前面是「- 」，縮排才看得出是同一條的補充。

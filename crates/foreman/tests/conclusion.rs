@@ -77,7 +77,7 @@ fn sha(w: &World, id: JobId) -> String {
     text.sha.clone()
 }
 
-/// 網頁按〔收掉〕：帶他看到的那一份。
+/// 網頁按〔接受結論〕：帶他看到的那一份。
 fn close(w: &World, id: JobId, sha: &str) -> Result<(), StoreError> {
     let act = Act {
         check: Some(Check::Texts(vec![("handoff".into(), Some(sha.into()))])),
@@ -516,7 +516,7 @@ fn what_it_listed_waits_until_it_is_closed() {
 }
 
 /// 結論放了 6 天才收掉：從收掉那天起照樣列；從沒看過就放棄的，AI 早先劃掉的不列，放棄時記成不用做的照列。
-/// 做完的結果沒按〔看完了〕就一直列，6 天前交接、沒有看結論那關的也在。
+/// 做完的結果沒按〔標示已讀〕就一直列，6 天前交接、沒有看結論那關的也在。
 #[test]
 fn a_late_close_still_shows_for_three_days() {
     let mut w = World::empty("conclusion_late");
@@ -560,7 +560,7 @@ fn it_can_be_dropped_before_it_is_closed() {
         let how = |what: &str| (row(&w, id, what).state, row(&w, id, what).how);
         let want = (
             "dropped".to_string(),
-            Some("結論還沒收掉就放棄了".to_string()),
+            Some("結論尚未接受即放棄".to_string()),
         );
         assert_eq!(how("要你"), want, "工作 {id}");
         assert_eq!(

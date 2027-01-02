@@ -238,7 +238,7 @@ fn a_project_without_a_mainline_is_registered_but_not_checked_yet() {
     assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
     assert_eq!(s.rows().len(), 1, "專案要照樣登記");
     let want = format!(
-        "沒有照做：專案「demo」還沒對到主線。先 foreman mainline set <主線> --project demo --db {db}，再下一次\n\
+        "沒有照做：專案「demo」尚未對應主線。先 foreman mainline set <主線> --project demo --db {db}，再下一次\n\
          專案登記著，但查專案的工作沒開成；再下一次 foreman project check demo --db {db}\n"
     );
     assert!(o.out.ends_with(&want), "{}", o.out);

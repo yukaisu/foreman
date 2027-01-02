@@ -3,7 +3,7 @@
 //!
 //! 刻意這樣，改之前先讀：
 //! - 先記一列（`wait`），再寫進主線（`apply`）：沒有看結論那一關的（改程式、小修）同一筆當場寫；
-//!   有的（討論、量測）等他按〔收掉〕才寫：`apply_in` 收下那一關時同一筆叫 `apply`（`conclusion::closing`）。
+//!   有的（討論、量測）等他按〔接受結論〕才寫：`apply_in` 收下那一關時同一筆叫 `apply`（`conclusion::closing`）。
 //!   記在交的那次執行上：退回重寫的舊列永遠不寫，問進度也只看最新一版結論那次（`at_close`），不拿 run 最大的那列。
 //! - 編輯器那邊先動的算數：這一格開始之後，在編輯器交代過的條、他改過內容的條（最後一列不是交件時那列）、
 //!   這件從編輯器寫過的主題，AI 那份裡碰到它們的整行跳過，其餘行照寫。只拿掉一行裡的一條不行：
@@ -31,10 +31,10 @@ pub struct SettleDoneAtEnd {
 }
 
 /// 跳過的原因，照判的先後。
-const BY_EDITOR: &str = "編輯器那邊先交代了，照那份";
-const CHANGED: &str = "他後來改了其中一條的內容，要照新的再交代";
-const TOPIC_BY_EDITOR: &str = "這件從編輯器寫過這個主題，照那份";
-const NOT_SORTED: &str = "引到的分類、或這次改它的那一筆沒有存成，這幾條照舊算還沒交代";
+const BY_EDITOR: &str = "編輯器端已先交代，以該份為準";
+const CHANGED: &str = "使用者後來修改了其中一條的內容，需依新內容重新交代";
+const TOPIC_BY_EDITOR: &str = "此工作已從編輯器寫過此主題，以該份為準";
+const NOT_SORTED: &str = "引用的分類或本次修改的紀錄未儲存成功，這幾條仍視為尚未交代";
 
 /// 把 AI 交的換成要存的一份、記一列；回記下的行與存不成的行。`sorted` 是這次分類、`kept` 是它每一筆存成 S 幾（`sorted::from_review`）。
 ///
@@ -308,7 +308,7 @@ pub(in crate::store) fn missed_at_close(
         return Ok(None);
     }
     Ok(Some(format!(
-        "結論最後那段是按〔收掉〕前 AI 交的，有 {} 條沒寫進去（{}），以這裡列的為準",
+        "結論最後一段是按〔接受結論〕前 AI 提交的，有 {} 條未寫入（{}），以此處所列為準",
         missed.len(),
         missed.join("、")
     )))
@@ -335,25 +335,25 @@ pub(super) fn section(done: &SettleDoneAtEnd, line: Option<&str>, title: &str) -
             SettledGo::Here { why } => here.push_str(&format!("  - {why}（{}）\n", ns(l))),
         }
     }
-    let mut out = format!("\n\n## 談定的事去了哪裡{title}\n");
+    let mut out = format!("\n\n## 已定案事項的去處{title}\n");
     if let Some(why) = &done.refused {
         out.push_str(&format!(
-            "沒存進去：{why}。這幾條照舊算還沒交代（{}）\n",
+            "未儲存：{why}。這幾條仍視為尚未交代（{}）\n",
             done.written.iter().map(ns).collect::<Vec<_>>().join("、")
         ));
     } else {
         if !main.is_empty() {
             match line {
                 Some(name) => out.push_str(&format!("寫回主線「{name}」：\n{main}")),
-                None => out.push_str(&format!("寫回這件（沒有主線）：\n{main}")),
+                None => out.push_str(&format!("寫回此工作（無主線）：\n{main}")),
             }
         }
         if !here.is_empty() {
-            out.push_str(&format!("只管這件：\n{here}"));
+            out.push_str(&format!("僅限此工作：\n{here}"));
         }
     }
     for (l, why) in &done.skipped {
-        out.push_str(&format!("第 {} 行（{}）沒寫：{why}\n", l.line, ns(l)));
+        out.push_str(&format!("第 {} 行（{}）未寫入：{why}\n", l.line, ns(l)));
     }
     out
 }

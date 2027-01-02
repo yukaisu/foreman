@@ -551,8 +551,8 @@ fn wait_in_a_circle_is_refused_and_names_everyone_on_it() {
     let w = World::new("wt-circle");
     let h = w.writer.handle();
     let a = w.running();
-    let done = |from, to| format!("工作 {from} 要等工作 {to} 做完");
-    let under = |from, to| format!("工作 {from} 要等底下的工作 {to} 結束");
+    let done = |from, to| format!("工作 {from} 等待工作 {to} 完成");
+    let under = |from, to| format!("工作 {from} 等待子工作 {to} 結束");
     let circle = |job, after: &[JobId], not_after: &[JobId], hops: &[String]| {
         let want = format!("會互相等，永遠不會開始：{}", hops.join(" → "));
         assert_eq!(w.wait_refused(You, job, after, not_after), want);

@@ -1,4 +1,4 @@
-// 新面板：不是工作的那幾件（排法那排右邊的入口：〔收尾〕〔每日整理〕〔系統通知〕〔還沒開成工作的事〕）在右側說明裡看完、按完。
+// 新面板：不是工作的那幾件（排法那排右邊的入口：〔收尾〕〔每日整理〕〔系統通知〕〔尚未建立工作的事項〕）在右側說明裡看完、按完。
 // 一列一列怎麼寫、按鈕送什麼跟原本的首頁同一份（rows.js、wrap.js、views.js），這裡只管列在哪、開哪一份、外框。
 import { fill, h, icon } from './dom.js';
 import { isOpenNotice } from './board.js';
@@ -14,12 +14,12 @@ import { wrapOf, wrapPanel } from './wrap.js';
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 // 原本首頁寫「在下面總表按」的地方，這裡的總表是四欄看板，點那句前面的名字就開。
-const HERE = { pick: '點開來選', at: '點開來', why: '原因點開看' };
+const HERE = { pick: '開啟後選擇', at: '開啟後', why: '開啟後查看原因' };
 const opened = new Set();
 // 列過的那幾件：按完就從資料裡消失，靠它找回結果那句，不讓那一列默默不見。
 const listed = new Map();
 
-// 列與按鈕共用的那包（rows.js、wrap.js 讀的 cx）。closeable：只有新面板的〔收尾〕畫〔做好了〕〔不用做〕、叫「最近關掉的」。
+// 列與按鈕共用的那包（rows.js、wrap.js 讀的 cx）。closeable：只有新面板的〔收尾〕畫〔標示完成〕〔標示不處理〕、叫「最近關閉」。
 const ctxOf = (view, tz, env, extra = {}) => ({
   up: view.transport === 'up', snapshot: view.snapshot, now: view.now, tz, sel: null, here: HERE, isOpen: (k) => opened.has(k), keep: (k, on) => { on ? opened.add(k) : opened.delete(k); },
   openJob: (job) => env.on.open(job.id), openRev: (rev) => env.on.other(`rev:${rev.id}`), openReport: (id) => env.on.other(`report:${id}`), ...extra,
@@ -37,23 +37,23 @@ function noticeView0(view, tz, env) {
   const cx = ctxOf(view, tz, env);
   const revs = objects(s.revisions);
   const notes = objects(s.reports).filter(isOpenNotice);
-  const now = new Map([...revs.map((r) => [`rev:${r.id}`, `步驟表「${r.title || r.table}」換新版`]), ...notes.map((n) => [`report:${n.id}`, n.title || `通知 ${n.id}`])]);
+  const now = new Map([...revs.map((r) => [`rev:${r.id}`, `步驟表「${r.title || r.table}」更新`]), ...notes.map((n) => [`report:${n.id}`, n.title || `通知 ${n.id}`])]);
   for (const [k, name] of now) listed.set(k, name);
   const done = [...listed].filter(([k]) => !now.has(k) && resultFor(k)?.phase === 'ok');
   const part = (key, name, rows) => (rows.length ? h('section', { class: 'oth', 'data-part': key }, h('h4', {}, name), rows) : null);
   const seen = LISTS.reports.rows(s, 'seen');
   return {
-    title: '系統通知', tabs: [{ key: 'sum', label: `還沒看 ${now.size}` }, { key: 'seen', label: '看過的' }], foot: () => null,
-    body: (tab) => (tab === 'seen' ? (seen.length ? h('section', { class: 'oth', 'data-part': 'seen' }, seen.map((r) => seenRow(r, cx, env))) : h('p', {}, '還沒有看過的。')) : [
+    title: '系統通知', tabs: [{ key: 'sum', label: `未讀 ${now.size}` }, { key: 'seen', label: '已讀' }], foot: () => null,
+    body: (tab) => (tab === 'seen' ? (seen.length ? h('section', { class: 'oth', 'data-part': 'seen' }, seen.map((r) => seenRow(r, cx, env))) : h('p', {}, '沒有已讀的通知。')) : [
       done.map(([k, name]) => h('p', { class: 'told', 'data-told': k }, `${name}：`, resultSpan(resultFor(k)))),
-      part('rev', '步驟表換新版', revs.map((r) => revisionRow(r, cx))), part('report', '系統通知', notes.map((n) => noticeRow(n, cx))),
-      now.size ? null : h('p', {}, '沒有系統通知。'),
+      part('rev', '步驟表更新', revs.map((r) => revisionRow(r, cx))), part('report', '系統通知', notes.map((n) => noticeRow(n, cx))),
+      now.size ? null : h('p', {}, '目前沒有系統通知。'),
     ]),
   };
 }
 // 看過的那一列：跟還沒看的同一種樣子，只留〔看全文〕。
 function seenRow(r, cx, env) {
-  const full = h('button', { class: 'btn ghost sm', type: 'button', 'data-item': `${r.id}-full`, on: { click: () => env.on.other(`seen:${r.id}`) } }, '看全文');
+  const full = h('button', { class: 'btn ghost sm', type: 'button', 'data-item': `${r.id}-full`, on: { click: () => env.on.other(`seen:${r.id}`) } }, '檢視全文');
   return h('div', { class: 'row', 'data-report': r.id, 'data-kind': 'seen' },
     icon('w-check', ''),
     h('div', {},
@@ -103,7 +103,7 @@ export function renderOther(it, key, tab, view, env, enter) {
   const unpaired = view.transport === 'up' && view.snapshot.paired !== true;
   if (unpaired) foot.push(h('div', { class: 'r' }, h('button', { class: 'btn sm line', type: 'button', 'data-k': 'to-pair', on: { click: env.on.pair } }, '輸入配對碼')));
   fill(box, h('aside', { class: `drawer other${env.wide ? ' wide' : ''}${enter ? ' enter' : ''}`, role: 'dialog', 'aria-label': it.title, 'data-other': key },
-    h('div', { class: 'dbar' }, OWN.test(key) ? ib('prev', '回清單', '', () => env.on.other('notice', key.startsWith('seen:') ? 'seen' : 'sum'), '回清單') : null, ib('big', '展開', ' sp', env.on.wide, env.wide ? '還原' : '展開'), ib('close', '關閉', '', env.on.close)),
+    h('div', { class: 'dbar' }, OWN.test(key) ? ib('prev', '返回清單', '', () => env.on.other('notice', key.startsWith('seen:') ? 'seen' : 'sum'), '返回清單') : null, ib('big', '展開', ' sp', env.on.wide, env.wide ? '還原' : '展開'), ib('close', '關閉', '', env.on.close)),
     h('div', { class: 'dh' }, h('h3', {}, it.title)),
     h('div', { class: 'cards' }, sheet(it, tab, env)),
     foot.length ? h('div', { class: 'dfoot' }, foot) : null));

@@ -133,7 +133,7 @@ fn discuss_prints_everything_and_its_commands_run() {
         let told = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
         // 再補答之後那件不在框裡了，「不用補」要等它又補不到；其他都要照做。
         if sub == "waive" {
-            assert!(told.contains("不在「沒補答到」裡"), "{run}：{told}");
+            assert!(told.contains("不在「未補答」中"), "{run}：{told}");
         } else {
             assert_eq!(out.status.code(), Some(0), "{run}：{told}");
         }
@@ -259,7 +259,7 @@ fn old_board_lines_come_in_once() {
     long["proposal"] = json!("規則".repeat(120));
     let file = write(&dir, "long.json", &json!([long]));
     let (code, told) = cli_as("person", &db, &["add", "--file", &file]);
-    assert!(code == Some(1) && told.contains("最多 200 字"), "{told}");
+    assert!(code == Some(1) && told.contains("上限 200 字"), "{told}");
 }
 
 /// 第一批三件：送進空的資料檔後三筆都列得出來。
@@ -388,7 +388,7 @@ fn job_show_says_what_was_answered() {
     assert!(
         refused
             .to_string()
-            .contains("工作 C901 現在不在「沒補答到」裡"),
+            .contains("工作 C901 目前不在「未補答」中"),
         "{refused}"
     );
     t.act(PreventWrite::Waive { job: going }).unwrap();

@@ -269,7 +269,7 @@ impl Rig {
         assert_eq!(self.row(job)["you"]["kind"], "first_take");
     }
 
-    /// 巡到結論寫好、停在看結論那關；還沒在編輯器看過，沒有〔收掉〕、硬送也不收。
+    /// 巡到結論寫好、停在看結論那關；還沒在編輯器看過，沒有〔接受結論〕、硬送也不收。
     pub fn until_conclusion(&mut self, job: JobId) {
         let s = self.until_it_stops(job);
         let gate = matches!(
@@ -284,14 +284,18 @@ impl Rig {
         let row = self.row(job);
         assert_eq!(row["you"]["kind"], "conclusion");
         assert_eq!(row["you"]["detail"]["seen"], Value::Null);
-        assert_eq!(row["buttons"]["B95"], Value::Null, "還沒看過就有〔收掉〕");
+        assert_eq!(
+            row["buttons"]["B95"],
+            Value::Null,
+            "還沒看過就有〔接受結論〕"
+        );
         let check = row["buttons"]["B96"]["check"].clone();
         let sent = self.press_seen(job, ("B95", "conclusion_accept"), check, Value::Null);
         assert_eq!(sent["ok"], false, "沒看過卻收了：{sent}");
         assert_eq!(self.status(job), s);
     }
 
-    /// 編輯器裡的 AI 記下第 `n` 版給你看過了，你再按〔收掉〕。
+    /// 編輯器裡的 AI 記下第 `n` 版給你看過了，你再按〔接受結論〕。
     pub fn close(&self, job: JobId, n: i64) {
         let said = "可以".to_string();
         self.h.conclusion_seen(SeenWrite { job, n, said }).unwrap();
@@ -518,7 +522,7 @@ pub fn a_settled_line_is_told_at_close(table: &str, first: &str) {
         .body;
     assert!(
         body.ends_with(
-            "## 談定的事去了哪裡（你按〔收掉〕才算數）\n只管這件：\n  - 假 AI 代填（S1）\n"
+            "## 已定案事項的去處（按〔接受結論〕後才生效）\n僅限此工作：\n  - 假 AI 代填（S1）\n"
         ),
         "{body}"
     );

@@ -865,7 +865,7 @@ fn a_publish_whose_upgrade_has_no_mainline_does_not_count() {
     let before = dump(&c.db);
     let out = publish(&[new.to_str().unwrap()], 1);
     let want = format!(
-        "沒有照做：專案「foreman」還沒對到主線。先 foreman mainline set <主線> --project foreman --db {}，再下一次\n",
+        "沒有照做：專案「foreman」尚未對應主線。先 foreman mainline set <主線> --project foreman --db {}，再下一次\n",
         c.db.display()
     );
     assert_eq!(out, want);

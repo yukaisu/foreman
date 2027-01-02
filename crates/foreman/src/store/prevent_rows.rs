@@ -84,15 +84,15 @@ pub fn rule_line(text: &str) -> Result<String, String> {
     let text = text.trim_matches(BLANK);
     let n = text.chars().count();
     if n == 0 {
-        return Err("規則是空的，要寫一句".to_string());
+        return Err("請輸入規則內容".to_string());
     }
     if text.contains([
         '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
     ]) {
-        return Err("規則有換行，只收一行".to_string());
+        return Err("規則須為單行".to_string());
     }
     if n > RULE_MAX {
-        return Err(format!("規則有 {n} 個字，最多 {RULE_MAX} 字"));
+        return Err(format!("規則共 {n} 字，上限 {RULE_MAX} 字"));
     }
     Ok(text.to_string())
 }
@@ -319,7 +319,7 @@ pub struct AnswerRow {
 }
 
 fn bad_json(e: serde_json::Error) -> StoreError {
-    StoreError::Db(format!("避免再犯存的內容讀不懂：{e}"))
+    StoreError::Db(format!("「避免再犯」儲存的內容無法解析：{e}"))
 }
 
 const CODE: &str = "(SELECT letter || num FROM job_codes c WHERE c.job_id = ";
@@ -467,7 +467,7 @@ fn short(text: &str) -> String {
     line.chars().take(MAX).chain("……".chars()).collect()
 }
 
-/// 這份表的討論是「回一句」接著談（表標了討論的進度段）：畫面上也照這個分〔回一句〕與〔退回重做〕。
+/// 這份表的討論是「回一句」接著談（表標了討論的進度段）：畫面上也照這個分〔回覆〕與〔退回重做〕。
 fn talks(table: &Table) -> bool {
     let mut all = table.steps.iter().filter_map(|s| s.progress.as_deref());
     all.any(|p| PROGRESS_TOPIC.contains(&p))

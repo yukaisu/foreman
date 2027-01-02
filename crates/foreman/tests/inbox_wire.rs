@@ -825,11 +825,11 @@ fn every_error() -> Vec<StoreError> {
         StoreError::RearrangeRefused {
             job: 22,
             what: RearrangeWhat::Wait,
-            why: "不能等自己".to_string(),
+            why: "不可等待此工作本身".to_string(),
         },
         StoreError::WaitRefused {
             job: 21,
-            why: "那一天已經到了，不用等".to_string(),
+            why: "指定日期已過，無需等待".to_string(),
         },
         StoreError::LookRefused {
             job: 21,
@@ -859,7 +859,7 @@ fn every_error() -> Vec<StoreError> {
         },
         StoreError::NoSuchPrevent(3),
         StoreError::PreventStale(3),
-        StoreError::PreventRefused("規則是空的，要寫一句".to_string()),
+        StoreError::PreventRefused("請輸入規則內容".to_string()),
         StoreError::ChoreRefused {
             chore: 8,
             why: "不存在".to_string(),
@@ -1393,8 +1393,8 @@ const SAMPLES: &str = r#"
 {"err":{"bad_under":{"under":20,"why":"它已經結束了"}}}
 {"err":{"rearrange_refused":{"job":21,"what":"detach","why":"它已經結束了"}}}
 {"err":{"rearrange_refused":{"job":21,"what":"attach","why":"沒有工作 30"}}}
-{"err":{"rearrange_refused":{"job":22,"what":"wait","why":"不能等自己"}}}
-{"err":{"wait_refused":{"job":21,"why":"那一天已經到了，不用等"}}}
+{"err":{"rearrange_refused":{"job":22,"what":"wait","why":"不可等待此工作本身"}}}
+{"err":{"wait_refused":{"job":21,"why":"指定日期已過，無需等待"}}}
 {"err":{"look_refused":{"job":21,"why":"它沒有標"}}}
 {"err":{"brief_refused":{"job":21,"why":"跟現在的一樣"}}}
 {"err":{"lane_refused":"要做什麼還沒寫"}}
@@ -1411,7 +1411,7 @@ const SAMPLES: &str = r#"
 {"err":{"bad_leftover":{"item":31,"detail":"工作 4 已經放棄了"}}}
 {"err":{"no_such_prevent":3}}
 {"err":{"prevent_stale":3}}
-{"err":{"prevent_refused":"規則是空的，要寫一句"}}
+{"err":{"prevent_refused":"請輸入規則內容"}}
 {"err":{"chore_refused":{"chore":8,"why":"不存在"}}}
 {"err":{"project_not_ready":{"project":"demo","why":"還沒查過"}}}
 {"err":{"talk_stale":{"job":1,"current":3,"seen":2}}}

@@ -122,7 +122,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         // 收進來過、後來從 PR 拿掉的：不默默推回去（檔頭第 3 點）。
         if let Some(taken) = taken_out(control, &now, there.as_deref())? {
             return Ok(Step::done(broken(format!(
-                "別人推的提交已經收進來，卻從 PR 拿掉了，先不推回去。不要那段：先按〔送回去修〕寫一句要拿掉什麼，AI 改完會再停在這裡，這時貼下面那行、按〔放行重跑〕。要留：現在就貼下面那行、按〔放行重跑〕。\ngit -C {} push origin {taken}:refs/heads/{b}",
+                "別人推的提交已經收進來，卻從 PR 拿掉了，先不推回去。不要那段：先按〔送回修正〕寫一句要拿掉什麼，AI 改完會再停在這裡，這時貼下面那行、按〔放行重跑〕。要留：現在就貼下面那行、按〔放行重跑〕。\ngit -C {} push origin {taken}:refs/heads/{b}",
                 crate::cmd_job::shell_word(&control.to_string_lossy())
             ))));
         }
@@ -315,7 +315,7 @@ pub(crate) enum Settled {
 }
 
 /// 上次壓成一顆停在一半留下的 `squash-from`：補完或收掉（回什麼見 `Settled`）。
-/// 推分支壓之前叫；取回開始前也叫：停在一半之後按〔送回去修〕，先到的是取回，那時不收，取回會說 AI 那份沒跟上、
+/// 推分支壓之前叫；取回開始前也叫：停在一半之後按〔送回修正〕，先到的是取回，那時不收，取回會說 AI 那份沒跟上、
 /// 推分支會說內容不一樣，每次重試都一樣。
 /// - 分支還沒換（舊 HEAD 在現在的歷史裡，含就是它；之後取回可能又往上存了）→ 什麼都沒動到，刪記號。先判這條：
 ///   換版前卡住、之後改回原內容的，不會被當成已經壓完。

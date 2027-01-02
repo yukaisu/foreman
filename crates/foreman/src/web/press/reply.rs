@@ -65,7 +65,7 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::PreventRefused(why)
         | StoreError::SpokenRefused { why, .. } => refused("told", why),
         StoreError::NoMainline { .. } | StoreError::Lent { .. } | StoreError::NoSub { .. } => refused("told", &e.to_string()),
-        // 系統通知已經看過、不是系統通知、沒有這則：這則現在不收〔看完了〕。
+        // 系統通知已經看過、不是系統通知、沒有這則：這則現在不收〔標示已讀〕。
         StoreError::ReportRefused { .. } => refused("not_now", &e.to_string()),
         StoreError::Closed | StoreError::Db(_) | StoreError::Io(_) => server(e),
         StoreError::Locked { .. }
@@ -86,9 +86,9 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::ChoreRefused { .. } // 小事清單只有指令拿得掉，不會遇到。
         | StoreError::LookRefused { .. } // 只有指令標的回這種。
         | StoreError::BriefRefused { .. } | StoreError::DueRefused { .. } | StoreError::MainlineRefused(_) | StoreError::SubprojectRefused(_) // 同上。
-        // 網頁開工作有兩處：每日整理（專案固定「不分專案」）、〔拿回來〕另開的小修（開不成包成 `BadLeftover`），都不會遇到。
+        // 網頁開工作有兩處：每日整理（專案固定「不分專案」）、〔取回〕另開的小修（開不成包成 `BadLeftover`），都不會遇到。
         | StoreError::ProjectNotReady { .. }
-        // 網頁〔合併〕〔開始〕〔看過了，推上去〕〔收掉〕一定帶他看到的那一版，不會遇到。
+        // 網頁〔合併〕〔開始〕〔確認並推送〕〔接受結論〕一定帶他看到的那一版，不會遇到。
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
         | StoreError::CiOnWeb { .. }

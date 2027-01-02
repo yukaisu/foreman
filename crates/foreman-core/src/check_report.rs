@@ -79,14 +79,16 @@ impl CheckReport {
         let mut kept = BTreeSet::new();
         for name in &self.left {
             if name.trim().is_empty() {
-                return Some("檢查回報留給 GitHub 的關名有一個是空白".to_string());
+                return Some("檢查回報中交由 GitHub 執行的檢查名稱有一個為空白".to_string());
             }
             // 一行一個寫進資料檔、拿去跟 GitHub 的關名逐字比：有換行就對不上。
             if name.contains(['\n', '\r']) {
-                return Some(format!("檢查回報留給 GitHub 的關名有換行：{name:?}"));
+                return Some(format!(
+                    "檢查回報中交由 GitHub 執行的檢查名稱含有換行：{name:?}"
+                ));
             }
             if !kept.insert(name.as_str()) {
-                return Some(format!("檢查回報留給 GitHub 的關名 {name} 寫了兩次"));
+                return Some(format!("檢查回報中交由 GitHub 執行的檢查名稱 {name} 重複"));
             }
         }
         let total = usize::try_from(self.total).unwrap_or(usize::MAX);

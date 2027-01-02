@@ -98,7 +98,7 @@ fn a_leftover_of_an_unregistered_project_waits_with_the_reason() {
         .unwrap();
     let out = String::from_utf8_lossy(&out.stdout);
     for want in [
-        "還沒自動開：專案 不分專案 還沒登記",
+        "尚未自動建立：專案 不分專案 還沒登記",
         "結論寫好了，還有 1 件剩下的事沒處理",
     ] {
         assert!(out.contains(want), "少了「{want}」：{out}");

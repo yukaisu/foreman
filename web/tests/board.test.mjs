@@ -62,7 +62,7 @@ const you = (kind, since = 100, more = {}) => ({ kind, since, asks: null, other:
 const snap = (jobs, revisions = []) => ({ jobs, revisions });
 
 // 停下後另一個 AI 還在查原因（checking）：查完要你決定後端才改成 failed，這之前不算等你；點開照等你的畫失敗卡與按鈕。
-test('另一個 AI 在查停下的原因：放在做組、不進等你組，點開照等你的畫', () => {
+test('AI 正在調查停止原因：放在做組、不進等你組，點開照等你的畫', () => {
   const checking = job({ id: 1, state: 'checking', you: you('failed') });
   assert.equal(slotOf(checking), 'working');
   assert.equal(asYou(checking), true);

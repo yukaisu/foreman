@@ -394,7 +394,7 @@ impl Rig {
             .collect();
         let mine: Vec<&String> = all
             .iter()
-            .filter(|h| h.contains("查停下原因的 AI"))
+            .filter(|h| h.contains("調查停止原因的 AI"))
             .collect();
         assert!(mine.len() <= 1, "{all:?}");
         mine.first().map(|h| (*h).clone())
@@ -1078,12 +1078,12 @@ fn three_own_failures_raise_an_alert() {
     let (job, _) = r.own_failure();
     let raw = r.alert(0).expect("連續 3 次沒提醒");
     assert!(
-        raw.starts_with("查停下原因的 AI 連續 3 次沒查出來"),
+        raw.starts_with("調查停止原因的 AI 已連續 3 次未查出原因"),
         "{raw}"
     );
     assert!(
         raw.contains(&format!(
-            "最近一次是工作 #{job}「會停下的那件」：Claude Code 出錯"
+            "最近一次為工作 #{job}「會停下的那件」：Claude Code 出錯"
         )),
         "{raw}"
     );
@@ -1200,7 +1200,7 @@ fn job_show_prints_only_this_stop() {
     // 停在 AI 格子判不過：程式不重跑，最後一行寫為什麼。
     assert_eq!(
         r.checkup_part(job),
-        "另一個 AI 查到（這是它的看法，原本的原因照舊在上面）\n  判斷：再跑一次多半會過\n  查到：紅的是凍住的工人\n  建議：按〔重試〕\n  程式沒自己動手：是 AI 自己判不過，重跑等於換一個 AI 再判一次\n"
+        "另一個 AI 查到（這是它的看法，原本的原因照舊在上面）\n  判斷：再跑一次多半會過\n  查到：紅的是凍住的工人\n  建議：按〔重試〕\n  程式沒自己動手：由 AI 判定未通過，重新執行等於由另一個 AI 重新判定\n"
     );
 
     let again = r.retried(job, run);

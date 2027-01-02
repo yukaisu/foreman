@@ -1620,7 +1620,7 @@ fn the_risk_line_knows_about_a_light_label() {
         )
     };
     let unless = "例外：審計畫的 AI 說要先給使用者看時，會先停下。\n";
-    let (gist, skip) = (label("抓重點"), label("不用管"));
+    let (gist, skip) = (label("了解重點"), label("不需了解"));
     // （名字, 標籤, 標了沒, 題目, 停不停那句, 有沒有例外）
     let cases = [
         ("gist", "gist", false, "asks.md", stops, false),

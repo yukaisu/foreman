@@ -36,7 +36,7 @@ pub struct HandedOver {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultRow {
     pub done: HandedOver,
-    /// `Some("you")` 是你在合併那關按的〔合併〕；`Some("auto")` 是照你勾的〔檢查過了就自己合〕或〔做到好〕自己合的；
+    /// `Some("you")` 是你在合併那關按的〔合併〕；`Some("auto")` 是照你勾的〔檢查通過後自動合併〕或〔做到好〕自己合的；
     /// 沒有合併那步（討論、報告，或 PR 沒合）是 `None`。
     pub merged: Option<&'static str>,
     /// 合進去的才有：動到哪些把關檔、審程式的 AI 說動到什麼（`touched_of`）。都沒有是 `None`。
@@ -91,16 +91,16 @@ pub(crate) fn results_start_in(conn: &rusqlite::Connection) -> Result<Millis, St
     Ok(at.unwrap_or(Millis::MIN))
 }
 
-/// `handed_over_in` 要不要連按過〔看完了〕的一起列。
+/// `handed_over_in` 要不要連按過〔標示已讀〕的一起列。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unseen {
     /// 列〔收尾〕的結果：看過的在查詢裡就排掉，不用每件再查結論。
     Only,
-    /// 〔看完了〕收不收：看過的也算在範圍裡，再送一次照樣成功。
+    /// 〔標示已讀〕收不收：看過的也算在範圍裡，再送一次照樣成功。
     AlsoSeen,
 }
 
-/// 交接過、交接時間在 `since` 以後的工作；`only` 有值時只看那一件（〔看完了〕收不收問同一支）。
+/// 交接過、交接時間在 `since` 以後的工作；`only` 有值時只看那一件（〔標示已讀〕收不收問同一支）。
 /// 結論還沒收掉、沒收掉就放棄的不列（`conclusion::still_open`、`never_accepted`），時間照 `conclusion::later`。
 pub(crate) fn handed_over_in(
     conn: &rusqlite::Connection,
@@ -148,7 +148,7 @@ pub struct MockupRow {
     pub n: i64,
     pub images: String,
     pub at: Millis,
-    /// 整版的指紋（〔示意圖可以〕比的就是它）。
+    /// 整版的指紋（〔示意圖確認，繼續〕比的就是它）。
     pub sha: String,
 }
 
@@ -161,7 +161,7 @@ pub struct PrRow {
     pub head: String,
     /// 你按〔合併〕時看到的那一版（`prs.approved_head`；按過就不清）。
     pub approved_head: Option<String>,
-    /// 碰過衝突、先前的同意還算數（`store/grant.rs` 的 `agreed`）時，你同意的是哪一版；其他是 `None`。只給〔檢查過了就自己合〕那格用。
+    /// 碰過衝突、先前的同意還算數（`store/grant.rs` 的 `agreed`）時，你同意的是哪一版；其他是 `None`。只給〔檢查通過後自動合併〕那格用。
     pub agreed: Option<String>,
     /// 不是控制程式推的提交，JSON 原文（`prs.others`，`[{sha, title, seen, files, cut}]`，後三個沒有就不寫）。
     pub others: String,
@@ -215,18 +215,18 @@ impl TidyFailing {
     pub fn raw(&self, now: Millis) -> String {
         let since = self
             .since
-            .map_or_else(|| "之前".to_string(), |at| crate::taipei::clock(now, at));
+            .map_or_else(|| "先前".to_string(), |at| crate::taipei::clock(now, at));
         let next = if self.running {
-            format!("正在試第 {} 次", self.tries + 1)
+            format!("正在進行第 {} 次嘗試", self.tries + 1)
         } else {
             match self.next_at {
                 Some(at) => format!("下次 {}", crate::taipei::clock(now, at)),
                 None => "下次時間不明".to_string(),
             }
         };
-        let detail = self.detail.as_deref().unwrap_or("沒寫原因");
+        let detail = self.detail.as_deref().unwrap_or("未說明原因");
         format!(
-            "放棄的工作 #{}「{}」收尾還沒收完（從 {since} 起試了 {} 次，{next}）：{detail}",
+            "已放棄的工作 #{}「{}」尚未完成收尾（自 {since} 起已重試 {} 次，{next}）：{detail}",
             self.job, self.title, self.tries
         )
     }
@@ -235,10 +235,10 @@ impl TidyFailing {
 impl CheckupFailing {
     /// 網頁頁頂那則：寫要看是哪一種（不咬定它壞了：它老實說沒查出來也算），接最近一次是哪件、原因原文。
     pub fn raw(&self) -> String {
-        let why = self.why.as_deref().unwrap_or("沒寫原因");
+        let why = self.why.as_deref().unwrap_or("未說明原因");
         format!(
-            "查停下原因的 AI 連續 {CHECKUP_FAILING_RUNS} 次沒查出來，要看是它自己壞了（例如 Claude Code 換版後只准讀檔那組設定起不來）\
-             還是給它的紀錄不夠；最近一次是工作 #{}「{}」：{why}",
+            "調查停止原因的 AI 已連續 {CHECKUP_FAILING_RUNS} 次未查出原因，請確認是該 AI 本身故障（例如 Claude Code 更新後唯讀設定無法啟動）\
+             還是提供的紀錄不足；最近一次為工作 #{}「{}」：{why}",
             self.job, self.title
         )
     }
@@ -357,7 +357,7 @@ pub struct MergedRow {
     pub about: Option<String>,
 }
 
-/// 這件在等什麼，與條件到了卻還沒開始是被什麼擋著。給網頁的 `card.wait`、按鈕〔不再等待〕。
+/// 這件在等什麼，與條件到了卻還沒開始是被什麼擋著。給網頁的 `card.wait`、按鈕〔結束等待〕。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitNow {
     pub on: WaitOn,
@@ -382,7 +382,7 @@ pub struct Side {
     pub shots: Option<MockupRow>,
     pub pr: Option<PrRow>,
     pub grants: Vec<GrantRow>,
-    /// 統籌工作的〔子線計畫審過就直接做〕管得到這件的計畫（`grant.rs` 的 `lead_plan`）：審過就由程式過，除非標了要使用者本人看。
+    /// 統籌工作的〔子工作計畫審查通過後直接執行〕管得到這件的計畫（`grant.rs` 的 `lead_plan`）：審過就由程式過，除非標了要使用者本人看。
     pub lead_plan: bool,
     pub snooze: Option<SnoozeRow>,
     /// 標優先的時間；沒標是 `None`。
@@ -422,7 +422,7 @@ pub struct Side {
     pub held: Vec<HeldRow>,
     /// 計畫標成要使用者本人看：誰標的、拿掉會怎樣（`store/look.rs`）；沒標、步驟表讀不出來是 `None`。
     pub look: Option<Look>,
-    /// 停在方向確認、按〔方向對〕會照標籤一起勾上〔計畫審過就直接做〕的（放行現在關著，一律 `None`）：標籤（`look.rs` 的 `label_pass`）。
+    /// 停在方向確認、按〔確認方向〕會照標籤一起勾上〔計畫審查通過後直接執行〕的（放行現在關著，一律 `None`）：標籤（`look.rs` 的 `label_pass`）。
     /// 卡上照它畫那行字、按下去多送記號。其他是 `None`。
     pub label_pass: Option<&'static str>,
     /// 合併之前要你看過的話，照編號：還沒有 AI 照做的（`store/chat.rs` 的 `UNSENT`），與 AI 讀過、沒有人分過的
@@ -474,7 +474,7 @@ pub struct AccountRow {
 /// 這句 SQL 只看這幾件工作：`?1` 是編號的 JSON 陣列。
 const THESE: &str = "IN (SELECT value FROM json_each(?1))";
 
-/// 每件有幾件在等它（卡片的「後面 N 件在等它」）。兩種等法：開工作時寫的「要等誰」（`job_waits`），與面板、回答 AI 的題目時
+/// 每件有幾件在等它（卡片的「N 件工作依賴此工作」）。兩種等法：開工作時寫的「要等誰」（`job_waits`），與面板、回答 AI 的題目時
 /// 選的「等另一件」（`waits` 的 `job`）。`UNION` 把同一對去掉重複，同一件兩種都設只算一次。
 /// - 結束沒結束看 `status`，不看去處：做完的工作去處照樣留在本週。
 /// - `job_waits` 只算還沒開始的（`pending`）：開始跑了就不再是在等。`waits` 沒結束都算：AI 停下問題目、他選了等另一件的，
@@ -822,7 +822,7 @@ impl<'a> Snap<'a> {
         self.reader.blocks(None)
     }
 
-    /// `since` 之後人關掉的剩事（劃掉的、記成做好了的），〔拿回來〕用。
+    /// `since` 之後人關掉的剩事（劃掉的、記成做好了的），〔取回〕用。
     pub fn leftovers_closed(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
         self.reader.leftovers_closed(since)
     }
@@ -842,7 +842,7 @@ impl<'a> Snap<'a> {
         self.reader.chores(now)
     }
 
-    /// 新面板〔收尾〕的做完的結果：起點（`results_start_in`）以後交接的，扣掉按過〔看完了〕的（`results_seen`）。
+    /// 新面板〔收尾〕的做完的結果：起點（`results_start_in`）以後交接的，扣掉按過〔標示已讀〕的（`results_seen`）。
     /// 誰讓它合進去照合併那格的 `Side::merge_by`，跟說明裡「合併是誰同意的」同一支。
     pub fn results(&self, now: Millis) -> Result<Vec<ResultRow>, StoreError> {
         let conn = &self.reader.conn;
@@ -1353,7 +1353,7 @@ impl<'a> Snap<'a> {
             }
             side.start_due = Some(self.reader.start_due_at(c.job)?);
             if held.is_some() {
-                // 沒有要等的了、卻還沒開始：AI 拿掉最後一件要等的（使用者拿掉的當場就開始）。照樣寫出被什麼擋、按得到〔不再等待〕。
+                // 沒有要等的了、卻還沒開始：AI 拿掉最後一件要等的（使用者拿掉的當場就開始）。照樣寫出被什麼擋、按得到〔結束等待〕。
                 let last = self.reader.last_met(c.job)?;
                 side.wait = last
                     .or(Some((WaitOn::Date(now), now)))

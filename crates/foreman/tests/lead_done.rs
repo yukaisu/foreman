@@ -1,4 +1,4 @@
-//! 統籌工作底下全部結束就列進「等你」：什麼時候列、從幾點起算、通知送幾次、按〔結束這件〕，與面板上 AI 最近一次的判斷。
+//! 統籌工作底下全部結束就列進「等你」：什麼時候列、從幾點起算、通知送幾次、按〔結束工作〕，與面板上 AI 最近一次的判斷。
 //!
 //! 邊界：真的資料檔與寫入的執行緒；整包與面板直接組（不起 HTTP），按鈕直接叫 `press::once`，通知用真的 `waits` 與 `Notifier`、不送出去。
 //! AI 不真的起：叫起來、看完由測試照 `Event` 送。
@@ -443,7 +443,7 @@ fn pressed_finish_is_refused_when_one_was_just_added() {
     assert!(matches!(status(&w, lead), Status::WaitingChildren { .. }));
 }
 
-/// 列進去之後還有退路：放棄、晚點提醒兩種都收；沒有〔暫停〕與〔子線計畫審過就直接做〕，再加一件那格就回來。
+/// 列進去之後還有退路：放棄、晚點提醒兩種都收；沒有〔暫停〕與〔子工作計畫審查通過後直接執行〕，再加一件那格就回來。
 #[test]
 fn pressed_ways_out_while_it_is_listed() {
     let mut w = World::empty("lead-done-ways-out");

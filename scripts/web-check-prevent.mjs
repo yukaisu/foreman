@@ -54,14 +54,14 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     // 等你決定：件數、次數多的在前、第一筆的內容。
     eq('入口的件數', await texts('#count'), [String(open.length)]);
     eq('清單的次數', await texts('.list .times b'), ['4', '3', '2', '2', '1', '1']);
-    eq('分頁', await texts('.tabs2 .ptab'), ['等你決定6', '已決定5']);
+    eq('分頁', await texts('.tabs2 .ptab'), ['待決定6', '已決定5']);
     // 只比字抓不到樣式不見：兩顆都要有框，選中的框色跟沒選的不一樣。
     const [on, off] = await page.$$eval('.tabs2 [aria-pressed]', (els) => els.map((e) => [e.getAttribute('aria-pressed'), getComputedStyle(e).borderTopWidth, getComputedStyle(e).borderTopColor]));
     eq('分頁看得出選中哪顆', [on[0], off[0], on[1], off[1], on[2] !== off[2]], ['true', 'false', '1px', '1px', true]);
     eq('專案', await texts('#scope .seg'), ['全部6', 'foreman4', 'findmybook1', 'vfa1', '跨專案1']);
-    eq('三段與每一次', await texts('.detail h3'), ['這次發生了什麼', '以後哪裡會再犯', '建議：做成檢查', '每一次在哪裡發生（4 次）']);
-    eq('三顆', await texts('.three .go'), ['做成檢查', '寫成規則', '不要']);
-    eq('討論那顆', await texts('#talk'), [`帶我討論這 ${open.length} 筆`]);
+    eq('三段與每一次', await texts('.detail h3'), ['本次發生經過', '可能再次發生之處', '建議：做成檢查', '歷次發生位置（4 次）']);
+    eq('三顆', await texts('.three .go'), ['做成檢查', '寫成規則', '不採用']);
+    eq('討論那顆', await texts('#talk'), [`引導討論這 ${open.length} 筆`]);
     await look('等你決定', '');
     await page.click('.seen li:nth-child(2) summary');
     if (!(await page.locator('.seen li:nth-child(2) details p').isVisible())) r.bad.push(`${name}：展開一次發生，看不到那次的說明`);
@@ -85,7 +85,7 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     await page.keyboard.type('c1001');
     eq('搜工作編號', await texts('.list .times b'), ['4']);
     await page.fill('#search', '完全沒有這個字');
-    eq('搜不到', await texts('.nothing h2'), ['沒有對得上的']);
+    eq('搜不到', await texts('.nothing h2'), ['沒有符合條件的項目']);
     await page.fill('#search', '');
     eq('清掉搜尋', (await texts('.list .ttl')).length, open.length);
 
@@ -99,17 +99,17 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     const line = page.locator('[data-draft="rule:1"]');
     eq('規則先填好建議', await line.inputValue(), open[0].proposal);
     await line.fill('第一行\n第二行');
-    eq('有換行時寫的', await texts('.ask .bad'), ['規則有換行，只收一行']);
-    if (!(await page.locator('[data-button="B101"][data-k$=":rule"]').isDisabled())) r.bad.push(`${name}：規則有換行，〔寫進去〕還按得動`);
-    await look('規則有換行', '-rule-bad');
+    eq('有換行時寫的', await texts('.ask .bad'), ['規則須為單行']);
+    if (!(await page.locator('[data-button="B101"][data-k$=":rule"]').isDisabled())) r.bad.push(`${name}：規則含換行，〔寫進去〕還按得動`);
+    await look('規則含換行', '-rule-bad');
     await line.fill('字'.repeat(201));
-    eq('太長時寫的', await texts('.ask .bad'), ['規則有 201 個字，最多 200 字']);
+    eq('太長時寫的', await texts('.ask .bad'), ['規則共 201 字，上限 200 字']);
     await line.fill(open[0].proposal);
     await look('寫成規則', '-rule');
     // 後端不收：原因寫在按鈕旁邊，打的字還在。
     await page.click('[data-button="B101"][data-k$=":rule"]');
     await page.waitForSelector('.res.bad');
-    if (!(await page.locator('.res.bad').textContent()).includes('還沒發布')) r.bad.push(`${name}：沒收的原因沒寫出來`);
+    if (!(await page.locator('.res.bad').textContent()).includes('尚未發布')) r.bad.push(`${name}：沒收的原因沒寫出來`);
     eq('沒收之後字還在', await line.inputValue(), open[0].proposal);
     await page.click('[data-k="how:no"]');
     if (!(await page.locator('[data-button="B101"][data-k$=":no"]').isDisabled())) r.bad.push(`${name}：沒寫理由，〔不要，留下理由〕還按得動`);
@@ -130,8 +130,8 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
 
     // 已決定：分三段，連到那件工作，拿得回來的才有那顆。
     await page.click('[data-k="tab:decided"]');
-    eq('三段', await texts('.groups h2'), ['做成檢查 2', '寫成規則 2', '不要 1']);
-    eq('牌子', await texts('.badge'), ['還在做', '擋得住，已結案', '寫好了', '寫好了', '不要']);
+    eq('三段', await texts('.groups h2'), ['做成檢查 2', '寫成規則 2', '不採用 1']);
+    eq('牌子', await texts('.badge'), ['進行中', '已驗證可攔截，已結案', '已寫入', '已寫入', '不採用']);
     eq('拿回來', await page.locator('[data-button="B101"][data-k$=":back"]').count(), items.filter((i) => i.back).length);
     eq('連到工作', await page.locator('.groups a').first().getAttribute('href'), './?job=1006&f=prevent');
     await look('已決定', '-decided');
@@ -196,7 +196,7 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     } });
     await ready(bare.page);
     const shown = await bare.page.$$eval('.nothing', (els) => els.map((e) => e.textContent));
-    eq('沒有東西時', shown, ['現在沒有等你決定的下一件工作結束時，有值得防的事會出現在這裡。決定過的在「已決定」。']);
+    eq('沒有東西時', shown, ['目前沒有待決定的項目工作結束時若有值得預防的事項，會顯示於此。已決定的項目請見「已決定」。']);
     if (await bare.page.locator('#count').isVisible()) r.bad.push(`${name}：0 筆時入口還寫數字`);
     await snap(bare.page, { path: join(out, `prevent-${name}-empty.png`) });
     r.consoleErrors.push(...bare.consoleErrors);

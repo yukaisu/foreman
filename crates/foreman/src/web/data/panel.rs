@@ -174,7 +174,7 @@ fn stopped_gate(r: &Readable) -> Option<(GateKind, &str)> {
 }
 
 /// 停在推上去前看一眼時：程式算的 `.github/` 改動（`engine/program/workspace/ci.rs` 的 `CiNote`）加那一份的指紋 `sha`，
-/// 跟〔看過了，推上去〕帶的比對值同一個。不是停在那關、讀不懂存的那份是 null（畫面不讓按）。
+/// 跟〔確認並推送〕帶的比對值同一個。不是停在那關、讀不懂存的那份是 null（畫面不讓按）。
 /// 原文是 AI 寫的：一行一行過 `plain`（整份過會黏成一行），行首的空白另外留著，看得出縮排。
 fn ci(r: &Readable, texts: &[TextRow]) -> Value {
     if !matches!(stopped_gate(r), Some((GateKind::CiFiles, _))) {
@@ -251,7 +251,7 @@ fn summary(
             } else {
                 "you"
             };
-            let reason = c.reason.as_deref().unwrap_or("沒有寫原因");
+            let reason = c.reason.as_deref().unwrap_or("未說明原因");
             json!({"id": c.id, "title": c.title, "at": c.place_since, "by": by, "reason": reason})
         })
         .collect();

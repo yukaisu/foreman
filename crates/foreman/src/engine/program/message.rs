@@ -188,7 +188,7 @@ pub struct OrderGithub {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agreed: Option<String>,
     /// 合併那一格、與帶著 `only_you` 的等檢查那一格才有：程式自己把主分支併進來的那一版（上一個提交是你同意的）能不能算你同意的。
-    /// 你收回同意（取消〔先同意合併〕、按〔停〕）之後沒再按過〔合併〕是 false（`Reader::carried_allowed`）。沒寫（舊的派工單）當 false：寧可停下等你。
+    /// 你收回同意（取消〔先同意合併〕、按〔停止〕）之後沒再按過〔合併〕是 false（`Reader::carried_allowed`）。沒寫（舊的派工單）當 false：寧可停下等你。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carried_allowed: bool,
     /// 等檢查與合併兩格、專案登記了才有：改到就一定要使用者本人按〔合併〕的檔（`only_you::list_for`）。

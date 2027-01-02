@@ -159,9 +159,9 @@ pub const REFUSED: &str = "refused";
 /// 讀不懂的代號照原樣印（不會有，除非資料檔被手改），沒寫的寫「沒寫原因」。
 pub fn held_said(code: Option<&str>) -> String {
     match code {
-        Some(REFUSED) => "程式要動手時被拒（多半是你正在處理，或工作已經換了樣子）".to_string(),
+        Some(REFUSED) => "系統執行時遭拒（可能正由你處理，或工作狀態已變更）".to_string(),
         Some(c) => recover::Hold::parse(c).map_or_else(|| c.to_string(), |h| h.said().to_string()),
-        None => "沒寫原因".to_string(),
+        None => "未說明原因".to_string(),
     }
 }
 
@@ -267,16 +267,18 @@ fn row(r: &Row) -> rusqlite::Result<Checkup> {
         })
     };
     let state: String = r.get(3)?;
-    let state = State::parse(&state).ok_or_else(|| bad(3, format!("查的狀態 {state} 讀不懂")))?;
+    let state = State::parse(&state).ok_or_else(|| bad(3, format!("調查狀態 {state} 無法解析")))?;
     let verdict: Option<String> = r.get(4)?;
     let verdict = match verdict {
-        Some(code) => Some(verdict_of(&code).ok_or_else(|| bad(4, format!("判斷 {code} 讀不懂")))?),
+        Some(code) => {
+            Some(verdict_of(&code).ok_or_else(|| bad(4, format!("判斷 {code} 無法解析")))?)
+        }
         None => None,
     };
     let fault: Option<String> = r.get(12)?;
     let fault = match fault {
         Some(code) => {
-            Some(Fault::parse(&code).ok_or_else(|| bad(12, format!("原因 {code} 讀不懂")))?)
+            Some(Fault::parse(&code).ok_or_else(|| bad(12, format!("原因 {code} 無法解析")))?)
         }
         None => None,
     };
@@ -284,7 +286,7 @@ fn row(r: &Row) -> rusqlite::Result<Checkup> {
     let action: Option<String> = r.get(13)?;
     let action = match action {
         Some(code) => {
-            Some(Action::parse(&code).ok_or_else(|| bad(13, format!("做了什麼 {code} 讀不懂")))?)
+            Some(Action::parse(&code).ok_or_else(|| bad(13, format!("處理動作 {code} 無法解析")))?)
         }
         None => None,
     };
@@ -540,7 +542,7 @@ fn seen_of(
 }
 
 /// 停在這一格、程式自動處理過（重跑或退回，看停下那格不看退到哪），之後使用者本人沒處理過這次停下：
-/// - 算處理過：任何一格的退回（含〔送回去修〕：合併那格有話沒人照做時會記成合併關卡的退回）、在編輯器改完交還、
+/// - 算處理過：任何一格的退回（含〔送回修正〕：合併那格有話沒人照做時會記成合併關卡的退回）、在編輯器改完交還、
 ///   停在這一格時按的重試與補資料。
 /// - 不算：核准與合併這類放行。停下那格不會是關卡，放行的是別格；算的話，合併那格自動退回、你按〔合併〕、又停，會一直轉。
 ///

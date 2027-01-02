@@ -94,7 +94,7 @@ fn loan_now(reader: &Reader, job: JobId) -> Result<LoanNow, StoreError> {
 }
 
 /// 談定的事還差交代時要印的那段：停在收尾、`wrap_up` 是 `Settled`（沒交代的與還在談的都列），
-/// 或統籌工作還有沒交代的（只列沒交代的：按〔結束這件〕不看還在談）。其他是 `None`。
+/// 或統籌工作還有沒交代的（只列沒交代的：按〔結束工作〕不看還在談）。其他是 `None`。
 fn settled_guide(reader: &Reader, r: &Readable) -> Result<Option<SettledGuide>, StoreError> {
     let job = r.row.id;
     let talking = match &r.wrap_up {
@@ -558,14 +558,14 @@ fn guide(
     // 有話還沒人照做時，面板上〔合併〕換了名字，按下去那幾句就作廢。`back` 是退回的那顆，兩種卡叫不同名字。
     let merge = |ok: String, back: Option<&str>| {
         if panel.unsorted {
-            return sort_first("〔這幾句看過了，合併〕", &ok);
+            return sort_first("〔已檢視留言並合併〕", &ok);
         }
         if !panel.words {
             return ok;
         }
         let fix = back.map_or(String::new(), |b| format!("要照做按{b}，"));
         format!(
-            "他在〔對話〕說過、還沒有 AI 照做的幾句列在下面〈使用者說過的話〉。{fix}那幾句不用了才按〔這幾句不用了，合併〕"
+            "他在〔對話〕說過、還沒有 AI 照做的幾句列在下面〈使用者說過的話〉。{fix}那幾句不用了才按〔忽略留言並合併〕"
         )
     };
     if talk::ended(r) {
@@ -593,7 +593,7 @@ fn guide(
         }
         if is_lead(table) {
             parts.push("lead");
-            // 統籌還有沒交代的：按〔結束這件〕會被擋，先補。
+            // 統籌還有沒交代的：按〔結束工作〕會被擋，先補。
             parts.extend(panel.settled.as_ref().map(|_| "wrap-settled"));
         }
         let goes = may_go(row.place, row.started);
@@ -622,7 +622,7 @@ fn guide(
                     let seen = panel.conclusion.as_ref().is_some_and(|c| c.seen.is_some());
                     parts.extend(seen.then_some("conclusion-seen"));
                     parts.push("conclusion");
-                    // 結論那段交了去處：按〔收掉〕才寫，教怎麼改其中一條（進度與每條標記已在「談定的去了哪裡」印過）。
+                    // 結論那段交了去處：按〔接受結論〕才寫，教怎麼改其中一條（進度與每條標記已在「談定的去了哪裡」印過）。
                     if panel.close_pending {
                         parts.push("conclusion-settled");
                     }
@@ -656,9 +656,9 @@ fn guide(
                     if ask == GateAsk::Kind(GateKind::FirstTake) && table.is_some_and(then) {
                         parts.push("conclusion-next");
                         done = if topic {
-                            "〔談完了〕"
+                            "〔結束討論〕"
                         } else {
-                            "〔可以〕"
+                            "〔確認完成〕"
                         };
                     }
                     // 改的是草稿：還沒鎖過，或計畫重寫後新交的那份。
@@ -682,7 +682,7 @@ fn guide(
                     // 按下去會合進去的只請使用者按。
                     if needs_merge_press(status, table, pr) {
                         parts.push("press-merge");
-                        let back = panel.can("B77").then_some("〔送回去修〕");
+                        let back = panel.can("B77").then_some("〔送回修正〕");
                         buttons = settle_first(merge("同意按〔合併〕".to_string(), back));
                     } else if table.is_some_and(|t| talk::merge_stuck(status, t, pr)) {
                         parts.push("merge");
@@ -690,22 +690,22 @@ fn guide(
                         // 已經在 GitHub 上合掉的，送回去也改不到。
                         let again = match (panel.can("B77"), panel.words) {
                             (true, _) if pr == Some(MERGED) => "再試按〔放行重跑〕",
-                            (true, false) => "再試按〔放行重跑〕，要改按〔送回去修〕",
+                            (true, false) => "再試按〔放行重跑〕，要改按〔送回修正〕",
                             (true, true) => {
-                                "要照他在〔對話〕說的改按〔送回去修〕，那幾句不用了才按〔這幾句不用了，放行重跑〕"
+                                "要照他在〔對話〕說的改按〔送回修正〕，那幾句不用了才按〔忽略留言並放行重跑〕"
                             }
                             (false, false) => {
                                 "再試按〔重試〕（有的時候那顆叫〔放行重跑〕，看卡上寫哪個）"
                             }
                             (false, true) => {
-                                "他在〔對話〕說的那幾句不用了，才按〔這幾句不用了，重試〕（有的時候那顆叫〔這幾句不用了，放行重跑〕，看卡上寫哪個）"
+                                "他在〔對話〕說的那幾句不用了，才按〔忽略留言並重試〕（有的時候那顆叫〔忽略留言並放行重跑〕，看卡上寫哪個）"
                             }
                         };
                         let again = match panel.unsorted {
                             true if panel.can("B77") => {
-                                sort_first("〔這幾句看過了，放行重跑〕", again)
+                                sort_first("〔已檢視留言並放行重跑〕", again)
                             }
-                            true => sort_first("〔這幾句看過了，重試〕", again),
+                            true => sort_first("〔已檢視留言並重試〕", again),
                             false => again.to_string(),
                         };
                         buttons = settle_first(again);
@@ -779,7 +779,7 @@ fn guide(
         .collect()
 }
 
-/// 討論的看法那關按鈕叫〔回一句〕，量測與寫文件的叫〔退回重做〕：不收改檔、交看法的格子又跟寫結論的同一段對話時分不出來，照工作類型認。
+/// 討論的看法那關按鈕叫〔回覆〕，量測與寫文件的叫〔退回重做〕：不收改檔、交看法的格子又跟寫結論的同一段對話時分不出來，照工作類型認。
 pub fn topic(table: &Table) -> bool {
     table.work_type.as_deref() == Some("topic")
 }
@@ -793,33 +793,33 @@ pub fn gate_buttons(
 ) -> (&'static str, Option<(&'static str, &'static str)>) {
     let kind = match ask {
         GateAsk::Kind(kind) => kind,
-        GateAsk::Start => return ("同意按〔開始寫程式〕", None),
-        GateAsk::Unknown => return ("看過、同意往下走按〔讓它往下走〕", None),
+        GateAsk::Start => return ("同意按〔開始實作〕", None),
+        GateAsk::Unknown => return ("看過、同意往下走按〔放行〕", None),
         GateAsk::WrapUp => return ("剩下的事都處理完它自己會過", None),
     };
     match kind {
         GateKind::ConfirmDirection => (
             match ui {
-                Some(true) => "同意按〔方向對，先做示意圖〕",
-                Some(false) => "同意按〔方向對，開始寫計畫〕",
-                None => "同意按〔方向對，往下走〕",
+                Some(true) => "同意按〔確認方向，製作示意圖〕",
+                Some(false) => "同意按〔確認方向，撰寫計畫〕",
+                None => "同意按〔確認方向，繼續〕",
             },
-            Some(("〔改方向〕", "B58")),
+            Some(("〔修改方向〕", "B58")),
         ),
-        GateKind::ConfirmStart => ("同意按〔開始〕", Some(("〔改方向〕", "B58"))),
+        GateKind::ConfirmStart => ("同意按〔開始〕", Some(("〔修改方向〕", "B58"))),
         GateKind::ApprovePlan => ("同意按〔核准〕", Some(("〔退回重寫〕", "B70"))),
-        GateKind::Mockup => ("同意按〔示意圖可以，往下做〕", Some(("〔送意見〕", "B18"))),
-        GateKind::FirstTake if topic => ("談完按〔談完了〕", Some(("〔回一句〕", "B20"))),
-        GateKind::FirstTake => ("同意按〔可以〕", Some(("〔退回重做〕", "B20"))),
+        GateKind::Mockup => ("同意按〔示意圖確認，繼續〕", Some(("〔送出意見〕", "B18"))),
+        GateKind::FirstTake if topic => ("談完按〔結束討論〕", Some(("〔回覆〕", "B20"))),
+        GateKind::FirstTake => ("同意按〔確認完成〕", Some(("〔退回重做〕", "B20"))),
         GateKind::Conclusion => (
-            "他看過結論、說可以，記下之後面板上才有〔收掉〕",
+            "他看過結論、說可以，記下之後面板上才有〔接受結論〕",
             Some(("〔退回重寫〕", "B96")),
         ),
-        GateKind::Merge => ("同意按〔合併〕", Some(("〔退回去修〕", "B26"))),
-        GateKind::CiFiles => ("同意按〔看過了，推上去〕", Some(("〔退回重改〕", "B77"))),
-        GateKind::OverSize => ("接受按〔這次照樣審完合併〕，不要了按〔放棄〕", None),
+        GateKind::Merge => ("同意按〔合併〕", Some(("〔退回修改〕", "B26"))),
+        GateKind::CiFiles => ("同意按〔確認並推送〕", Some(("〔退回修改〕", "B77"))),
+        GateKind::OverSize => ("接受按〔忽略行數上限〕，不要了按〔放棄〕", None),
         GateKind::Outside => (
-            "這關不能往下走，要在編輯器裡接著做按〔交回 wf〕，不要了按〔放棄〕",
+            "這關不能往下走，要在編輯器裡接著做按〔移交編輯器〕，不要了按〔放棄〕",
             None,
         ),
     }

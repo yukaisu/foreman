@@ -6,7 +6,7 @@ import { pressable } from './rules.js';
 import { isPending, press, resultFor } from './act.js';
 
 const $ = (id) => document.getElementById(id);
-export const NOT_YET = '還沒接上';
+export const NOT_YET = '尚未支援';
 
 // main.js 在 bindTop 交進來：送配對碼（source.js 的 pair）、原地重抓整包再重畫。沒交時（單元測試）配對列照畫、按了沒反應。
 let deps = { pair: null, refresh: null };
@@ -24,7 +24,7 @@ async function refreshStale() {
   try {
     await deps.refresh();
   } catch {}
-  const still = last.view?.error?.kind === 'unreadable' ? '還是讀不到' : '還是連不上';
+  const still = last.view?.error?.kind === 'unreadable' ? '仍無法讀取' : '仍無法連線';
   staleNote = last.view?.transport === 'up' ? '' : still;
   renderAgain();
   // 重畫換掉了那顆：焦點還給新的那顆（連上了那行就不在，焦點留在原處）。
@@ -66,7 +66,7 @@ function renderSys(view) {
       line.key ? h('button', { class: 'btn ghost sm', type: 'button', 'data-fold': line.kind, on: { click: () => foldLine(line.key) } }, '收起') : null));
   fill($('sys'), rows);
   const n = lines.filter((l) => l.key && folded.has(l.key)).length;
-  fill($('rems'), n ? h('button', { class: 'rem', type: 'button', 'aria-label': `${n} 則提醒收起來了，點了攤開`, on: { click: unfoldAll } }, `${n} 則提醒`) : null);
+  fill($('rems'), n ? h('button', { class: 'rem', type: 'button', 'aria-label': `已收起 ${n} 則提醒，按此展開`, on: { click: unfoldAll } }, `${n} 則提醒`) : null);
 }
 
 // ---- 配對列 ----
@@ -121,7 +121,7 @@ async function submitPair(input, btn) {
 
 function pairStrip() {
   const toggle = h('button', { class: `btn sm${pairOpen ? ' ghost' : ''}`, type: 'button', 'data-button': 'B03', 'aria-expanded': String(pairOpen), on: { click: togglePair } }, pairOpen ? '收起配對碼' : '輸入配對碼');
-  const head = h('span', { class: 'tx' }, h('b', {}, '還沒配對。'), ` ${LOCKED_TEXT}`);
+  const head = h('span', { class: 'tx' }, h('b', {}, '尚未配對。'), ` ${LOCKED_TEXT}`);
   if (!pairOpen) return h('div', { class: 'sys pairs', 'data-pair': 'strip' }, head, toggle);
   const input = h('input', {
     class: 'fld pc', type: 'text', inputmode: 'numeric', maxlength: 8, autocomplete: 'off', 'aria-label': '配對碼', placeholder: '8 位數字', 'data-pair': 'code',
@@ -132,7 +132,7 @@ function pairStrip() {
   return h('div', { class: 'sys pairs', 'data-pair': 'strip', 'data-open': 'yes' },
     head, toggle,
     h('div', { class: 'pairin' },
-      h('span', { class: 'tx' }, '在你自己的終端機取一組 8 位數字，填進來，這個瀏覽器的按鈕就按得動。這組數字只給你自己的瀏覽器用，不要貼給 Claude。'),
+      h('span', { class: 'tx' }, '請在自己的終端機取得 8 位數配對碼並輸入，即可啟用此瀏覽器的按鈕。配對碼僅供本人瀏覽器使用，請勿提供給 Claude。'),
       form,
       h('span', { class: `res${pairMsg.bad ? ' bad' : ''}`, 'aria-live': 'polite', 'data-pair': 'msg' }, pairMsg.text)));
 }
@@ -168,7 +168,7 @@ function renderConn(view) {
   const pair = $('pair');
   const paired = view.snapshot?.paired === true;
   pair.dataset.paired = paired ? 'yes' : 'no';
-  fill(pair, h('span', { class: 'n' }, paired ? '已配對' : '沒配對'));
+  fill(pair, h('span', { class: 'n' }, paired ? '已配對' : '未配對'));
 }
 
 // B03：展開或收起配對那條的輸入格，整條重畫；焦點：展開時進輸入格，收起時還給新畫的那顆 B03（鍵盤操作的人焦點不掉）。
@@ -202,7 +202,7 @@ function renderCapture(view) {
   const input = $('cap-text');
   const locked = wired && state && !state.can && (state.why === 'unpaired' || state.why === 'offline') ? state.why : null;
   input.disabled = !wired || !!locked;
-  input.placeholder = locked === 'unpaired' ? '還沒配對，先不能記' : locked === 'offline' ? '連不上，先不能記' : '記一句：想到什麼先記下，之後再整理';
+  input.placeholder = locked === 'unpaired' ? '尚未配對，暫時無法記錄' : locked === 'offline' ? '連線中斷，暫時無法記錄' : '記一句：想到什麼先記下，之後再整理';
   if (locked) btn.title = whyText(locked);
   else btn.removeAttribute('title');
   const why = !wired ? NOT_YET : state && !state.can && !locked ? whyText(state.why) : null;
@@ -246,7 +246,7 @@ export function renderTop(view, timeZone) {
 export function renderBroken(message) {
   fill($('sys'),
     h('div', { class: 'sys', role: 'status', 'data-sys': 'broken' },
-      h('span', { class: 'tx' }, h('b', {}, '畫面出錯。'), ` ${message}`),
+      h('span', { class: 'tx' }, h('b', {}, '畫面發生錯誤。'), ` ${message}`),
       refreshButton('broken')));
 }
 

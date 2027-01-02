@@ -2,7 +2,7 @@
 //! 兩邊各記一筆、少一筆就整個不算；之後跟一開始就加在底下的一樣（統籌結束不了、跟著放棄）。
 //!
 //! 邊界：真的在暫存資料夾開資料檔、起寫入的執行緒；停下、連帶放棄跑真的巡查。
-//! 收進勾著〔子線計畫審過就直接做〕的在 `store_lead_grant.rs`（`attach_` 開頭）；先前同意的合併在 `store_agreed.rs`；
+//! 收進勾著〔子工作計畫審查通過後直接執行〕的在 `store_lead_grant.rs`（`attach_` 開頭）；先前同意的合併在 `store_agreed.rs`；
 //! 叫統籌的 AI 起來看在 `lead_wake.rs`；指令印的字、誰能下、控制程式開著時一樣在 `cli_job_lead.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -340,7 +340,7 @@ fn what_cannot_go_in_says_why() {
     w.sql(&format!(
         "INSERT INTO upgrades (job_id, table_name, to_version, at, skipped) VALUES ({upgrade}, 'x', 1, 2, '[]')"
     ));
-    w.refused(upgrade, lead, "它是步驟表改版的工作，先後由程式排");
+    w.refused(upgrade, lead, "此為步驟表更新工作，順序由系統安排");
 
     // 統籌不收統籌，還沒開始的也擋。
     let idle = h
@@ -380,10 +380,11 @@ fn what_would_wait_for_its_own_lead_stays_out() {
     let lead = w.open(LEAD, "首頁改版");
     let near = w.after("等統籌", &[lead]);
     let far = w.after("隔一件", &[near]);
-    let ring = |way: &str| format!("會互相等，永遠不會結束：{way}，工作 {lead} 又要等底下的都結束");
-    let one = format!("工作 {near} 要等工作 {lead} 做完");
+    let ring =
+        |way: &str| format!("會造成互相等待而無法結束：{way}，工作 {lead} 需等待子工作全部結束");
+    let one = format!("工作 {near} 等待工作 {lead} 完成");
     w.refused(near, lead, &ring(&one));
-    let two = format!("工作 {far} 要等工作 {near} 做完 → {one}");
+    let two = format!("工作 {far} 等待工作 {near} 完成 → {one}");
     w.refused(far, lead, &ring(&two));
 
     // 統籌是大工作照清單開出來的（直接掛上去）。
@@ -392,6 +393,6 @@ fn what_would_wait_for_its_own_lead_stays_out() {
         "UPDATE jobs SET parent_job = {top}, parent_step = 0, parent_run = {run}, parent_index = 0, \
          version = version + 1 WHERE id = {lead}"
     ));
-    let under = format!("工作 {top} 要等底下的工作 {lead} 結束");
+    let under = format!("工作 {top} 等待子工作 {lead} 結束");
     w.refused(top, lead, &ring(&under));
 }

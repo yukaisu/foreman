@@ -90,7 +90,7 @@ const MUST: &[(&str, &[&str])] = &[
     ("gate_unknown", &["B73", "B23", "B11"]),
     ("after_cancelled", &["B72", "B23", "B11"]),
     ("send_back", &["B77", "B21", "B22", "B23", "B11", "B37"]),
-    // 停在合併那格、缺的只是你按：〔合併〕按得動，〔送回去修〕留著。
+    // 停在合併那格、缺的只是你按：〔合併〕按得動，〔送回修正〕留著。
     ("merge_unpressed", &["B24", "B77", "B22", "B23"]),
     // 等檢查時有人在 GitHub 上先合了：停在合併那關照樣按得動。
     ("merge_outside", &["B24", "B26"]),
@@ -101,7 +101,7 @@ const MUST: &[(&str, &[&str])] = &[
     ("ci_files", &["B73", "B77", "B23", "B11"]),
     ("conclusion", &["B96", "B22", "B23", "B11", "B87", "B37"]),
     ("conclusion_seen", &["B95", "B96", "B22", "B23"]),
-    // 按過〔交回 wf〕：在「暫停」拉得回本週。
+    // 按過〔移交編輯器〕：在「暫停」拉得回本週。
     ("outside_paused", &["B38", "B23"]),
     ("snoozed", &["B11"]),
     ("snoozed_news", &["B11"]),
@@ -124,16 +124,16 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("merge_other", "B24", "absent"),
     // 還沒合的 PR 不是 `mergeable`。
     ("failed", "B24", "absent"),
-    // 〔送回去修〕只在控制程式自己停下、表裡寫了退回到哪時畫：AI 格子沒做完、這一格不過的都不畫。
+    // 〔送回修正〕只在控制程式自己停下、表裡寫了退回到哪時畫：AI 格子沒做完、這一格不過的都不畫。
     ("failed", "B77", "absent"),
     ("broken", "B77", "absent"),
     // 存的狀態讀不回來：寫不出放棄後的狀態，放不掉（`store/apply.rs` 的 `plan_move`），但照格式一定要列。
     ("unreadable", "B23", "not_now"),
-    // 〔檢查過了就自己合〕只畫在還沒停下等你的在做卡上：走到合併頁直接按〔合併〕。
+    // 〔檢查通過後自動合併〕只畫在還沒停下等你的在做卡上：走到合併頁直接按〔合併〕。
     ("merge", "B25", "absent"),
     // 沒 PR 的在做卡不畫。
     ("working", "B25", "absent"),
-    // 表裡沒有核准計畫那一關（只有一關、問的是看示意圖）：不畫〔計畫審過就直接做〕。
+    // 表裡沒有核准計畫那一關（只有一關、問的是看示意圖）：不畫〔計畫審查通過後直接執行〕。
     ("mockup", "B15", "absent"),
     // 一般工作看示意圖時完成條件還沒鎖（計畫在後面）；小修那關改得了，由 `small_fix_flow.rs` 的 `ui_shots` 守。
     ("mockup", "B71", "absent"),
@@ -143,7 +143,7 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     // 改到畫面或自動檢查設定的不收核准：不畫往下走的那顆。
     ("outside", "B73", "absent"),
     ("ci_files", "B22", "absent"),
-    // 這一版還沒給你看過：整顆〔收掉〕不列。看結論那關也不借別關的。
+    // 這一版還沒給你看過：整顆〔接受結論〕不列。看結論那關也不借別關的。
     ("conclusion", "B95", "absent"),
     ("first_take", "B95", "absent"),
     ("first_take", "B96", "absent"),
@@ -152,7 +152,7 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("conclusion", "B73", "absent"),
     // 改太多行是程式算的，沒有哪一格要重跑。
     ("over_size", "B21", "absent"),
-    // 〔開始〕那張卡不放〔改完成條件〕：不同意就按〔改方向〕重寫。
+    // 〔開始〕那張卡不放〔修改完成條件〕：不同意就按〔修改方向〕重寫。
     ("confirm_start", "B71", "absent"),
     // 沒有〔放棄〕的：停在收尾的還有剩事（放不掉）、核准計畫、確認方向。
     ("wrap_up", "B23", "absent"),
@@ -165,7 +165,7 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("finished", "B89", "absent"),
     ("dropped", "B89", "absent"),
     ("confirm_direction", "B23", "absent"),
-    // 表裡沒有核准計畫那一關：標了也沒有用，不畫〔計畫寫好先停下給我看〕。
+    // 表裡沒有核准計畫那一關：標了也沒有用，不畫〔計畫完成後由我檢視〕。
     ("confirm_direction", "B76", "absent"),
     // 還沒決定去處的有自己那排的〔放棄〕（B31，會一起存懂多少），共用的那顆不能再出現一次。
     ("undecided", "B23", "absent"),
@@ -264,7 +264,7 @@ fn input(row: &table::Row, into: JobId, job: &Value, check: &Value) -> Value {
             "until" => json!(NOW + 3_600_000),
             "on_news" => json!(false),
             "value" => json!(true),
-            // 〔做到好〕開著的那件，同一顆是〔停〕。
+            // 〔做到好〕開著的那件，同一顆是〔停止〕。
             // 標了要你本人看的，勾著的按下去是取消勾。
             "on" if row.button == "B76" => json!(job["look"].is_null()),
             "on" if row.button == "B97" => json!(job["card"]["priority"] != true),
@@ -341,7 +341,7 @@ fn written(db: &Path, row: &table::Row, all: &Value, what: &str) {
             "{what} 要記下按下時那一版"
         );
     }
-    // 〔併進〕先等 10 秒：記一筆在等的，懂多少等真的送出那刻才存（`store_held` 驗）。
+    // 〔併入〕先等 10 秒：記一筆在等的，懂多少等真的送出那刻才存（`store_held` 驗）。
     if row.action == "job_merge_into" {
         let n: i64 = c
             .query_row(
@@ -523,7 +523,7 @@ fn every_listed_button_does_what_it_shows() {
             let Some(b) = job["buttons"].get(row.button) else {
                 continue;
             };
-            // 同一顆有好幾列、這件的卡只畫其中幾列（例：〔晚點提醒〕收著時才有「拿回來」）：只按畫的那幾列。
+            // 同一顆有好幾列、這件的卡只畫其中幾列（例：〔稍後提醒〕收著時才有「拿回來」）：只按畫的那幾列。
             if !row.shows(&seen) {
                 continue;
             }
@@ -706,8 +706,8 @@ fn buttons_that_must_be_pressable_are() {
     }
 }
 
-/// 〔計畫寫好先停下給我看〕：沒標的，畫的跟寫入那邊收的是同一批（只有方向確認那頁、表裡有核准計畫）；
-/// 標了的，在方向確認、核准計畫、沒停下等你又還沒合併時拿得掉，〔計畫審過就直接做〕收起來。拿掉 `look_shows` 的條件會紅。
+/// 〔計畫完成後由我檢視〕：沒標的，畫的跟寫入那邊收的是同一批（只有方向確認那頁、表裡有核准計畫）；
+/// 標了的，在方向確認、核准計畫、沒停下等你又還沒合併時拿得掉，〔計畫審查通過後直接執行〕收起來。拿掉 `look_shows` 的條件會紅。
 #[test]
 fn the_look_box_is_listed_where_it_works() {
     let w = World::full("web-press-look");
@@ -745,7 +745,7 @@ fn the_look_box_is_listed_where_it_works() {
         assert!(!now["look"].is_null(), "{name} 標上了，整包要看得到");
         assert!(
             now["buttons"].get("B15").is_none(),
-            "{name} 標了還列〔計畫審過就直接做〕"
+            "{name} 標了還列〔計畫審查通過後直接執行〕"
         );
         if now["buttons"].get("B76").is_some() {
             marked.insert(name);
@@ -1014,7 +1014,7 @@ fn a_merged_pr_is_never_recorded_as_not_wanted() {
     assert_eq!(settled(&w, items[0]).0, "job");
 }
 
-/// 〔拿回來〕：剩下它的那件還沒收完就放回清單、回那件；已經收完就另開一件小修、回新的那件。
+/// 〔取回〕：剩下它的那件還沒收完就放回清單、回那件；已經收完就另開一件小修、回新的那件。
 /// 已經在清單上的、沒有的件號回做不了。
 #[test]
 fn taking_back_a_dropped_leftover_from_the_page() {
@@ -1105,7 +1105,7 @@ fn register(w: &World, job: JobId) {
     store_common::mark_checked(&w.db, &name);
 }
 
-/// 讀取端開不了時〔拿回來〕回沒成功，而且什麼都還沒動：先寫再開的話，會回沒成功卻已經拿回來。
+/// 讀取端開不了時〔取回〕回沒成功，而且什麼都還沒動：先寫再開的話，會回沒成功卻已經拿回來。
 #[test]
 fn taking_back_changes_nothing_when_the_file_cannot_be_read() {
     let mut w = World::full("web-press-take-back-unread");
@@ -1155,7 +1155,7 @@ fn a_leftover_the_job_was_covering_goes_back_on_the_list() {
     assert_eq!(settled(&w, item).0, "open");
 }
 
-/// 整包沒列的按鈕直接送：回不能按、資料檔不變。例：停在「其他」卡送〔方向對〕。
+/// 整包沒列的按鈕直接送：回不能按、資料檔不變。例：停在「其他」卡送〔確認方向〕。
 #[test]
 fn buttons_not_listed_are_refused() {
     let w = World::full("web-press-unlisted");
@@ -1189,7 +1189,7 @@ fn buttons_not_listed_are_refused() {
     let (reply, _, _) = press_on(&db, &body(b57, gate, &Value::Null, 0));
     assert_eq!(
         reply["reason"], "not_now",
-        "「其他」卡送〔方向對〕：{reply}"
+        "「其他」卡送〔確認方向〕：{reply}"
     );
 }
 
@@ -1271,7 +1271,7 @@ fn question_buttons_edges() {
     assert_eq!(reply["reason"], "failed", "{reply}");
     assert_eq!(open_held(&db), 1);
 
-    // 〔復原〕指別件的那筆（〔併進〕在等的）：不收，兩邊都照舊。
+    // 〔復原〕指別件的那筆（〔併入〕在等的）：不收，兩邊都照舊。
     let other = job_of(&home, w.ids["merge_held"])["held"][0]["id"].clone();
     let (reply, _, _) = press_on(
         &db,
@@ -1449,10 +1449,10 @@ title = "合併"
 ask = "merge"
 "#;
 
-/// 〔做到好〕〔停〕畫的跟寫入那邊（`store/grant.rs` 的 `plan_through`）收的是同一批：每件直接送寫入那層，不管畫面有沒有列。
-/// 例外寫死三種，都是收但不畫：改到不能改的地方停下的（按了也走不下去）、開著而不在本週的〔停〕、開著而步驟表讀不出來的〔停〕。
-/// 開著時另外兩個勾選框不列，按〔停〕之後回來；〔計畫寫好先停下給我看〕照列（它管得住做到好）。拿掉 `through_shows` 的條件，或 `merge_ahead` 放寬，這支會紅；守不到的兩種在別支：
-/// 做完的不列〔停〕在 `web_data.rs` 的 `every_through_stop_with_your_words_reaches_the_page`，表裡有兩個合併關的在 foreman-core 的 `needs_you.rs`。
+/// 〔做到好〕〔停止〕畫的跟寫入那邊（`store/grant.rs` 的 `plan_through`）收的是同一批：每件直接送寫入那層，不管畫面有沒有列。
+/// 例外寫死三種，都是收但不畫：改到不能改的地方停下的（按了也走不下去）、開著而不在本週的〔停止〕、開著而步驟表讀不出來的〔停止〕。
+/// 開著時另外兩個勾選框不列，按〔停止〕之後回來；〔計畫完成後由我檢視〕照列（它管得住做到好）。拿掉 `through_shows` 的條件，或 `merge_ahead` 放寬，這支會紅；守不到的兩種在別支：
+/// 做完的不列〔停止〕在 `web_data.rs` 的 `every_through_stop_with_your_words_reaches_the_page`，表裡有兩個合併關的在 foreman-core 的 `needs_you.rs`。
 #[test]
 fn through_button_shows_exactly_where_the_store_takes_it() {
     let mut w = World::full("web-press-through");
@@ -1460,7 +1460,7 @@ fn through_button_shows_exactly_where_the_store_takes_it() {
     // 畫面沒有「超出範圍」那張卡，步驟表還停在那一格。
     let not_drawn =
         ["stuck_outside", "stuck_outside_back"].map(|key| w.open(key, key, OUTSIDE_FLOW, true));
-    // 風險低、停在確認方向的，後面接一關合併：〔計畫寫好先停下給我看〕（B76）只在這一關有。
+    // 風險低、停在確認方向的，後面接一關合併：〔計畫完成後由我檢視〕（B76）只在這一關有。
     // 夾具裡的子工作後面也沒有合併，拿一件有的改成別件開出來的。
     let child = "UPDATE jobs SET parent_job = ?2, parent_step = 0, parent_run = 1, parent_index = 9, version = version + 1 WHERE id = ?1";
     w.exec(child, [w.ids["broken"], w.ids["approve_plan"]]);
@@ -1518,7 +1518,7 @@ fn through_button_shows_exactly_where_the_store_takes_it() {
         if !page(id).unwrap()["through"].is_null() {
             assert!(
                 has(id, "B83") && send(id, false),
-                "{what} 本來就開著，先按〔停〕"
+                "{what} 本來就開著，先按〔停止〕"
             );
         }
         let listed = has(id, "B83");
@@ -1549,20 +1549,20 @@ fn through_button_shows_exactly_where_the_store_takes_it() {
         let b = page(id).unwrap()["buttons"].clone();
         assert!(
             b["B83"].get("ahead").is_none(),
-            "{what} 〔停〕沒有 ahead：{b}"
+            "{what} 〔停止〕沒有 ahead：{b}"
         );
         let listed = has(id, "B83");
-        assert_eq!(listed, send(id, false), "{what} 〔停〕畫的跟收的不一樣");
+        assert_eq!(listed, send(id, false), "{what} 〔停止〕畫的跟收的不一樣");
         // 按下去就往前走的（還沒開始、當場過的那一關），那幾顆照新的那一步算；其他的照原本的規則回來。
         let there = |j: &Value| (j["state"].clone(), j["you"]["kind"].clone());
         if listed && there(&page(id).unwrap()) == there(job) {
             back += ticks.len();
             for b in ticks {
-                assert!(has(id, b), "{what} 按〔停〕之後 {b} 要回來");
+                assert!(has(id, b), "{what} 按〔停止〕之後 {b} 要回來");
             }
         }
     }
-    assert!(back >= 2, "兩個勾選框各要有一件按〔停〕之後回來：{back}");
+    assert!(back >= 2, "兩個勾選框各要有一件按〔停止〕之後回來：{back}");
     assert!(looks >= 1, "沒有一件試過開著時 B76 還在");
     assert!(off >= 15, "沒收的只有 {off} 件，World::full 少了幾種情況？");
     for name in [
@@ -1578,7 +1578,7 @@ fn through_button_shows_exactly_where_the_store_takes_it() {
         assert!(on.contains(name), "{name} 要能按〔做到好〕：{on:?}");
     }
     assert!(!on.contains("under_list"), "照清單開的不收");
-    // 開著之後移出本週、步驟表讀不出來：〔停〕收但不畫。
+    // 開著之後移出本週、步驟表讀不出來：〔停止〕收但不畫。
     let id = w.ids["working"];
     assert!(send(id, true));
     let mv = |to: Shelf| {
@@ -1595,7 +1595,7 @@ fn through_button_shows_exactly_where_the_store_takes_it() {
     mv(Shelf::Later);
     assert!(
         !has(id, "B83") && send(id, false),
-        "不在本週的〔停〕收但不畫"
+        "不在本週的〔停止〕收但不畫"
     );
     mv(Shelf::ThisWeek);
     // 停著的那件：在跑的要讀步驟表才知道是不是正在合，讀不出來寫入那邊也不收。
@@ -1612,7 +1612,7 @@ fn through_button_shows_exactly_where_the_store_takes_it() {
         .unwrap();
     assert!(
         !has(id, "B83") && send(id, false),
-        "步驟表讀不出來的〔停〕收但不畫"
+        "步驟表讀不出來的〔停止〕收但不畫"
     );
     sql.execute(broken, rusqlite::params![id, print]).unwrap();
 }
@@ -1714,7 +1714,7 @@ fn your_words_to_a_review_step_say_who_gets_them() {
     }
 }
 
-/// 〔子線計畫審過就直接做〕（B16）：只有停在管著底下那格的統籌工作列；勾上、取消勾，那一欄跟著換。
+/// 〔子工作計畫審查通過後直接執行〕（B16）：只有停在管著底下那格的統籌工作列；勾上、取消勾，那一欄跟著換。
 /// 〔對話〕送出後會不會叫 AI 起來看，看步驟表寫了沒、按過開始沒。
 #[test]
 fn a_lead_gets_its_own_tick() {
@@ -1972,7 +1972,7 @@ fn waiting_words_change_nothing_on_other_cards() {
     assert!(job["buttons"]["B21"].get("check").is_none());
 }
 
-/// 卡上寫〔送回去修〕退到哪：有還沒人照做的話時是寫程式那格；沒有話、或只剩 AI 讀過沒人分的，是表裡寫的那格。
+/// 卡上寫〔送回修正〕退到哪：有還沒人照做的話時是寫程式那格；沒有話、或只剩 AI 讀過沒人分的，是表裡寫的那格。
 #[test]
 fn waiting_words_change_where_send_back_says_it_goes() {
     let w = World::full("web-press-words-back");
@@ -2148,8 +2148,8 @@ prompt = "p/a.md"
     assert_eq!(page()["state"], "working");
 }
 
-/// 看結論那一關：沒看過時硬送〔收掉〕不收；看過了整包寫第幾版、記下的那句，〔收掉〕走到下一格。
-/// 〔退回重寫〕之後重寫中、暫停中都不列〔收掉〕，〔放棄〕照樣標 `drops_list`；第一次寫結論、沒有這一關的表不標。
+/// 看結論那一關：沒看過時硬送〔接受結論〕不收；看過了整包寫第幾版、記下的那句，〔接受結論〕走到下一格。
+/// 〔退回重寫〕之後重寫中、暫停中都不列〔接受結論〕，〔放棄〕照樣標 `drops_list`；第一次寫結論、沒有這一關的表不標。
 #[test]
 fn the_conclusion_gate_closes_only_what_was_shown() {
     let mut w = World::empty("web-press-conclusion");
@@ -2174,7 +2174,7 @@ fn the_conclusion_gate_closes_only_what_was_shown() {
     assert_eq!(job["you"]["detail"], json!({"n": 1, "seen": null}));
     let early = press(&w, id, "B95", "conclusion_accept", Value::Null);
     assert_eq!(early["reason"], "not_now", "{early}");
-    // 記完一定要通知網頁這件變了（版本號不動），不然〔收掉〕要等下次重抓才出現。
+    // 記完一定要通知網頁這件變了（版本號不動），不然〔接受結論〕要等下次重抓才出現。
     let told = w.h.subscribe().unwrap();
     let see = |n| {
         let said = "可以".to_string();
@@ -2215,7 +2215,7 @@ fn the_conclusion_gate_closes_only_what_was_shown() {
     assert!(!marked(&w, plain), "沒有這一關的表");
 }
 
-/// 〔做好了〕〔不用做〕：還沒處理的每件都有兩顆，照整包給的送；記成網頁按的、原因是那句。
+/// 〔標示完成〕〔標示不處理〕：還沒處理的每件都有兩顆，照整包給的送；記成網頁按的、原因是那句。
 /// 收過的再送一次不收；最後一件收掉那件工作同一筆結束；按過的列進「最近關掉的」才拿得回來。
 /// 變成工作、那件還在做的沒有這兩顆，硬送也不收。
 #[test]
@@ -2251,7 +2251,7 @@ fn closing_a_leftover_from_the_page() {
     let (state, how, by) = settled(&w, open);
     assert_eq!(
         (state.as_str(), how.as_deref(), by.as_deref()),
-        ("done", Some("你在網頁按了〔做好了〕"), Some("web"))
+        ("done", Some("你在網頁按了〔標示完成〕"), Some("web"))
     );
     let again = send("B99", "leftover_drop", open);
     assert_eq!(again["error"], "refused", "收過的再送一次不收：{again}");
@@ -2265,7 +2265,7 @@ fn closing_a_leftover_from_the_page() {
     );
 }
 
-/// 最後一件用〔不用做〕關掉：那件停在收尾的工作同一筆結束；網頁按的記成 web，不是程式。
+/// 最後一件用〔標示不處理〕關掉：那件停在收尾的工作同一筆結束；網頁按的記成 web，不是程式。
 #[test]
 fn the_last_leftover_closed_on_the_page_finishes_the_job() {
     let mut w = World::full("web-press-close-last");
@@ -2279,7 +2279,7 @@ fn the_last_leftover_closed_on_the_page_finishes_the_job() {
     let (state, how, by) = settled(&w, item);
     assert_eq!(
         (state.as_str(), how.as_deref(), by.as_deref()),
-        ("dropped", Some("你在網頁按了〔不用做〕"), Some("web"))
+        ("dropped", Some("你在網頁按了〔標示不處理〕"), Some("web"))
     );
     let Some(foreman::store::Read::Ok(r)) = w.reader.job(source).unwrap() else {
         panic!("工作 {source} 讀不出來");

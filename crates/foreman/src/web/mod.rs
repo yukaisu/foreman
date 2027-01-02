@@ -73,7 +73,7 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 const KEY: &str = "x-now-key";
 
 /// 按鈕關著時畫面寫的原因。
-pub const OFF_RAW: &str = "在你自己的終端機下 foreman web pair，會打開按鈕並給你配對碼。";
+pub const OFF_RAW: &str = "請在自己的終端機執行 foreman web pair，以啟用按鈕並取得配對碼。";
 
 /// 先綁好埠（只綁本機）。在起執行緒之前做，綁不上當場就知道。給 0 隨便挑一個空的。
 pub fn bind(port: u16) -> Result<(TcpListener, SocketAddr), String> {
@@ -364,7 +364,7 @@ async fn aside<T: Send + 'static>(
         work(&app, &reader)
     })
     .await
-    .map_err(|e| format!("做到一半當掉了：{e}"))?
+    .map_err(|e| format!("執行中斷：{e}"))?
     .map_err(|e| e.to_string())
 }
 
@@ -380,7 +380,7 @@ async fn page(req: Request) -> Response {
     }
 }
 
-/// 〔帶我討論〕複製的那句要的兩個位置：這支程式，與資料檔。資料檔就是平常那個時給 null，那句不必帶 `--db`。
+/// 〔引導討論〕複製的那句要的兩個位置：這支程式，與資料檔。資料檔就是平常那個時給 null，那句不必帶 `--db`。
 /// 給完整路徑：貼到的新對話開在別的資料夾，相對路徑會指到別處。
 pub fn discuss(db: &Path, usual: Option<&Path>) -> Value {
     let db = std::path::absolute(db).unwrap_or_else(|_| db.to_path_buf());
@@ -418,7 +418,7 @@ async fn panel(
 ) -> Response {
     let Some(ask) = ask.ok().and_then(|Query(q)| q.pick()) else {
         return missed(Miss::NotFound(
-            "沒說要哪件工作、哪份改版報告、哪則回報、哪天的每日整理或哪份早會稿".to_string(),
+            "未指定工作、更新報告、回報、每日整理或早會稿".to_string(),
         ));
     };
     let got = aside(&app, move |app, reader| {
@@ -436,7 +436,7 @@ async fn file(
     ask: Result<Query<FileAsk>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     let Ok(Query(ask)) = ask else {
-        return missed(Miss::NotFound("沒說要哪件工作的哪個檔".to_string()));
+        return missed(Miss::NotFound("未指定工作或檔案".to_string()));
     };
     let got = aside(&app, move |app, reader| {
         Ok(files::read(app.source.as_ref(), reader, &ask))
@@ -510,9 +510,9 @@ async fn press(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> R
     .await;
     let said = |why: &str| say(&format!("網頁：按鈕送出被擋（{why}）"));
     let body = if all["format"] != json!(FORMAT) {
-        refused("failed", "這一頁是舊版的，重新整理再按")
+        refused("failed", "此頁為舊版，請重新整理後再試")
     } else if !all["button"].is_string() || !all["action"].is_string() {
-        refused("failed", "送出的內容沒寫是哪顆按鈕、哪個動作")
+        refused("failed", "送出內容缺少按鈕編號或動作")
     } else {
         match gate {
             Err(why) => return reply(StatusCode::INTERNAL_SERVER_ERROR, server(why)),

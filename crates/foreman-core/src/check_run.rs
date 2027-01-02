@@ -252,10 +252,10 @@ pub fn judge(rounds: &[Round], before: &[Before]) -> Verdict {
 /// 判過不過（`judge`）與跑檢查那格決定要不要接著跑全套都叫這支，條件只寫一份。
 pub fn ran_nothing(total: u32, skipped: usize) -> Option<String> {
     if total == 0 {
-        return Some("一個測試都沒跑到（共 0 個）".to_string());
+        return Some("未執行任何測試（共 0 個）".to_string());
     }
     if usize::try_from(total).is_ok_and(|t| t == skipped) {
-        return Some(format!("{total} 個全部跳過"));
+        return Some(format!("{total} 個全部略過"));
     }
     None
 }

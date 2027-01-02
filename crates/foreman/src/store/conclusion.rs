@@ -196,7 +196,7 @@ pub(in crate::store) fn still_open(conn: &Connection, job: JobId) -> Result<bool
     Ok(table.is_some_and(|t| gate_ahead(&t, &state.status, CONCLUSION)))
 }
 
-/// 這種步驟表有看結論那一關（討論、量測）。最後一格交的去處，有的等按〔收掉〕才寫（`settle_wait.rs`）。
+/// 這種步驟表有看結論那一關（討論、量測）。最後一格交的去處，有的等按〔接受結論〕才寫（`settle_wait.rs`）。
 pub(in crate::store) fn has_gate(table: &Table) -> bool {
     (0..table.steps.len()).any(|i| ask_at(table, i) == Some(CONCLUSION))
 }

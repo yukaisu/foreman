@@ -307,7 +307,7 @@ pub(in crate::store) fn why_not(
     };
     if fresh < ENOUGH && now < full {
         return Ok(Some(format!(
-            "還差 {} 件湊滿三件，或放滿三天（{}）就開成一件工作",
+            "累積滿三件（尚差 {} 件）或放置滿三天（{}）後，將建立一件工作",
             ENOUGH - fresh,
             day(full)
         )));
@@ -323,7 +323,7 @@ pub(in crate::store) fn why_not(
         child_busy("j")
     ))?;
     if let Some(job) = batch {
-        return Ok(Some(format!("等前一批合併：{job}")));
+        return Ok(Some(format!("等待前一批合併：{job}")));
     }
     // 差幾分鐘交接的兩件工作常報同一件事：等它們都收進來，才會在同一批裡只修一次。
     let coming = first(format!(
@@ -332,14 +332,14 @@ pub(in crate::store) fn why_not(
         opening_sql("l", "s")
     ))?;
     if let Some(job) = coming {
-        return Ok(Some(format!("等{job} 的小事都收進來")));
+        return Ok(Some(format!("等待{job} 的小事收齊")));
     }
     if let Some(job) = handing_over(conn, project)? {
-        return Ok(Some(format!("等{} 交接完", named(conn, job)?)));
+        return Ok(Some(format!("等待{} 交接完成", named(conn, job)?)));
     }
     let running: i64 =
         conn.query_row(&format!("SELECT {}", auto_running_sql()), [], |r| r.get(0))?;
-    Ok((running >= AUTO_AT_ONCE).then(|| format!("在排隊：自動開的已經有 {running} 件在做")))
+    Ok((running >= AUTO_AT_ONCE).then(|| format!("排隊中：自動建立的工作已有 {running} 件執行中")))
 }
 
 /// 這個專案有沒有工作正在做、或停在交剩下的事那一格。
@@ -400,7 +400,7 @@ pub(super) fn open_batch(
          OR NOT EXISTS (SELECT 1 FROM chore_batches b WHERE b.chore_id = c.id)) ORDER BY since, id LIMIT ?2";
     let picked = ids(tx, sql, params![project, AT_MOST, now - FULL_AFTER])?;
     let made = match current_table(tx, SMALL_FIX)? {
-        None => Err(format!("小修的步驟表（{SMALL_FIX}）還沒發布")),
+        None => Err(format!("小修的步驟表（{SMALL_FIX}）尚未發布")),
         Some(snapshot) => {
             let (title, about) = batch_words(tx, &picked)?;
             let new = NewJob {
@@ -425,7 +425,7 @@ pub(super) fn open_batch(
     };
     let (job, note) = match made {
         Ok(job) => (Some(job), None),
-        Err(e) => (None, Some(format!("還沒開成一批：{e}"))),
+        Err(e) => (None, Some(format!("尚未建立批次：{e}"))),
     };
     for id in picked {
         if let Some(job) = job {
@@ -842,13 +842,16 @@ pub(in crate::store) fn list(conn: &Connection, now: Millis) -> Result<Vec<Chore
         let status = if let (true, Some(job)) = (batched, job) {
             format!("這一批，{}", named(conn, job)?)
         } else if job.is_some() && now < since + FULL_AFTER {
-            format!("放回來的，放滿三天（{}）再開", day(since + FULL_AFTER))
+            format!(
+                "已移回清單，放置滿三天（{}）後再建立工作",
+                day(since + FULL_AFTER)
+            )
         } else {
             if !why.contains_key(&project) {
                 why.insert(project.clone(), why_not(conn, now, &project)?);
             }
             let waits = why.get(&project).cloned().flatten();
-            waits.or(note).unwrap_or_else(|| "馬上開成一批".to_string())
+            waits.or(note).unwrap_or_else(|| "即將建立工作".to_string())
         };
         out.push(ChoreRow {
             id,

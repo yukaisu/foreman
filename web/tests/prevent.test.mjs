@@ -50,38 +50,38 @@ test('搜尋比標題、三段內容、專案、工作編號，大小寫都行�
 
 test('已決定的分三段，每一種寫什麼、連到哪件、牌子寫什麼', () => {
   const groups = groupsOf(pageOf(page, pick({ tab: 'decided' })).items);
-  assert.deepEqual(groups.map((g) => [g.name, g.items.length]), [['做成檢查', 2], ['寫成規則', 2], ['不要', 1]]);
+  assert.deepEqual(groups.map((g) => [g.name, g.items.length]), [['做成檢查', 2], ['寫成規則', 2], ['不採用', 1]]);
   const says = (id) => { const [a, job, b] = decidedOf(item(id), tz); return `${a}${job?.code ?? ''}${b}`; };
-  assert.equal(says(7), '開成工作 C1006。做完、並證明擋得住才算結案。');
-  assert.equal(says(8), '工作 C998 做完了。證明：故意放一段 12px 的字，檢查有紅。');
-  assert.equal(says(9), '寫進 findmybook 專案的規則：「付款頁的字先給使用者看過再改。」');
-  assert.equal(says(10), '寫進每次派 AI 都附上的那份：「沒跑過就寫沒跑過。」');
-  assert.match(says(11), /^你的理由：只有我一個人用，固定用同一種瀏覽器。12-0\d$/);
+  assert.equal(says(7), '已建立工作 C1006。完成並證明可攔截後才會結案。');
+  assert.equal(says(8), '工作 C998 已完成。證明：故意放一段 12px 的字，檢查有紅。');
+  assert.equal(says(9), '已寫入 findmybook 專案的規則：「付款頁的字先給使用者看過再改。」');
+  assert.equal(says(10), '已寫入所有派工附給 AI 的共用規則：「沒跑過就寫沒跑過。」');
+  assert.match(says(11), /^不採用理由：只有我一個人用，固定用同一種瀏覽器。12-0\d$/);
   const going = { ...item(9), state: 'job' };
-  assert.deepEqual(badgeOf(going), ['還在做', 'run']);
-  assert.match(decidedOf(going, tz).filter((x) => typeof x === 'string').join(''), /合進去之後 AI 才讀得到/);
-  assert.deepEqual([7, 8, 9, 11].map((id) => badgeOf(item(id))[0]), ['還在做', '擋得住，已結案', '寫好了', '不要']);
+  assert.deepEqual(badgeOf(going), ['進行中', 'run']);
+  assert.match(decidedOf(going, tz).filter((x) => typeof x === 'string').join(''), /合併後 AI 才會讀取/);
+  assert.deepEqual([7, 8, 9, 11].map((id) => badgeOf(item(id))[0]), ['進行中', '已驗證可攔截，已結案', '已寫入', '不採用']);
 });
 
 test('規則那一句：空白、換行、太長各說是哪一樣，字跟後端一樣', async () => {
   assert.equal(ruleTrouble('  沒跑過就寫沒跑過。\n'), null, '頭尾的空白與換行不算');
-  assert.equal(ruleTrouble(' \n '), '規則是空的，要寫一句');
-  assert.equal(ruleTrouble('第一行\n第二行'), '規則有換行，只收一行');
+  assert.equal(ruleTrouble(' \n '), '請輸入規則內容');
+  assert.equal(ruleTrouble('第一行\n第二行'), '規則須為單行');
   assert.equal(ruleTrouble('字'.repeat(200)), null);
-  assert.equal(ruleTrouble('字'.repeat(201)), '規則有 201 個字，最多 200 字');
+  assert.equal(ruleTrouble('字'.repeat(201)), '規則共 201 字，上限 200 字');
   const rust = await readFile(new URL('../../crates/foreman/src/store/prevent_rows.rs', import.meta.url), 'utf8');
-  for (const said of ['規則是空的，要寫一句', '規則有換行，只收一行', '規則有 {n} 個字，最多 {RULE_MAX} 字']) assert.ok(rust.includes(said), said);
+  for (const said of ['請輸入規則內容', '規則須為單行', '規則共 {n} 字，上限 {RULE_MAX} 字']) assert.ok(rust.includes(said), said);
   assert.match(rust, /RULE_MAX: usize = 200;/);
   assert.equal(page.rule_max, 200);
 });
 
 test('放了幾天、最近哪天、沒補答到寫什麼、要不要選專案', () => {
-  assert.equal(waitedDays(item(1).waiting_since, now), '放了 9 天');
-  assert.equal(waitedDays(now - 3_600_000, now), '今天來的');
+  assert.equal(waitedDays(item(1).waiting_since, now), '已等待 9 天');
+  assert.equal(waitedDays(now - 3_600_000, now), '今天提交');
   assert.match(lastOf(item(1), tz), /^最近 12-0\d$/);
   assert.match(lastOf(item(5), tz), /^12-0\d$/);
-  assert.equal(owedOf(page.owed[0]).join(''), '匯出的欄名寫錯（C1005，findmybook）你放棄之後，AI 補答了兩次都不合格。');
-  assert.equal(owedOf({ ...page.owed[0], dropped: false, why: '補答的那件工作被放棄了' })[1], '（C1005，findmybook）結束之後，沒有補答到：補答的那件工作被放棄了。');
+  assert.equal(owedOf(page.owed[0]).join(''), '匯出的欄名寫錯（C1005，findmybook）放棄後，AI 兩次補答皆不合格。');
+  assert.equal(owedOf({ ...page.owed[0], dropped: false, why: '補答工作已放棄' })[1], '（C1005，findmybook）結束後，未完成補答：補答工作已放棄。');
   assert.deepEqual([1, 2, 6].map((id) => needsProject(item(id))), [false, true, true]);
 });
 

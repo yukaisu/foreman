@@ -100,13 +100,13 @@ impl ByChecks {
                 .map(|r| {
                     let place = match r.place {
                         RunPlace::Github => "GitHub",
-                        RunPlace::Local => "這台電腦",
+                        RunPlace::Local => "本機",
                     };
                     let command = r.command.trim_matches(BLANK).trim_matches('`');
                     format!("`{command}`（{place}，{}）", tidy(&r.at))
                 })
                 .collect();
-            text.push_str(&format!("由檢查跑到的指令：{}。", runs.join("、")));
+            text.push_str(&format!("由檢查執行的指令：{}。", runs.join("、")));
         }
         text
     }
@@ -161,26 +161,26 @@ impl Verdict {
 /// 不收時回給人看的原因。AI 交的、人改的都走這裡。
 pub fn problem(items: &[String]) -> Option<String> {
     if items.is_empty() {
-        return Some("完成條件是空的，至少要一條".to_string());
+        return Some("完成條件為空，請至少輸入一項".to_string());
     }
     if items.len() > MAX_ITEMS {
         return Some(format!(
-            "完成條件有 {} 條，最多 {MAX_ITEMS} 條",
+            "完成條件有 {} 項，最多 {MAX_ITEMS} 項",
             items.len()
         ));
     }
     for (k, item) in items.iter().enumerate() {
         let item = item.trim_matches(BLANK);
         if item.is_empty() {
-            return Some(format!("完成條件第 {} 條只有空白", k + 1));
+            return Some(format!("第 {} 項完成條件為空白", k + 1));
         }
         if item.contains(['\n', '\r']) {
-            return Some(format!("完成條件第 {} 條有換行，一條要寫成一行", k + 1));
+            return Some(format!("第 {} 項完成條件含有換行，每項須為單行", k + 1));
         }
         let n = item.chars().count();
         if n > MAX_CHARS {
             return Some(format!(
-                "完成條件第 {} 條有 {n} 個字，最多 {MAX_CHARS} 字",
+                "第 {} 項完成條件有 {n} 個字，最多 {MAX_CHARS} 個字",
                 k + 1
             ));
         }

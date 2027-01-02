@@ -425,7 +425,7 @@ fn stop_reasons_read_cleanly() {
     assert!(stop_reason(&gave_up, &[]).ends_with("沒看成：查的 AI 出錯。"));
     let mut unsure = row(1, State::Done, Some(Look::Unsure), None);
     unsure.found = None;
-    assert!(stop_reason(&unsure, &[]).ends_with("（叫它去看的原因：15 分鐘沒有新動作）。"));
+    assert!(stop_reason(&unsure, &[]).ends_with("（叫它去看的原因：15 分鐘內沒有新動作）。"));
     let mut repeat = unsure;
     repeat.key.ring = Ring::Repeat;
     repeat.detail = Some("同一個動作、同樣的結果出現了 6 次。動作：Bash cargo test".to_string());

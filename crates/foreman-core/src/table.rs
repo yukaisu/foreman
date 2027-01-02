@@ -2135,7 +2135,7 @@ impl Checker<'_> {
 }
 
 /// 程式格子第 `step` 格表裡寫的「不過時退回到哪一格」（從 0 算）：停在這格沒做完時能不能「送回去修」看它。
-/// 沒寫、格子不存在、不是程式格子是 `None`。指令（`job retry --send-back`、`job show`）與網頁〔送回去修〕共用這一份。
+/// 沒寫、格子不存在、不是程式格子是 `None`。指令（`job retry --send-back`、`job show`）與網頁〔送回修正〕共用這一份。
 pub fn send_back_to(table: &Table, step: usize) -> Option<usize> {
     let Body::Program {
         on_fail: Some(b), ..

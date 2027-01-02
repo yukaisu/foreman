@@ -1,6 +1,6 @@
 // 左欄各類清單（lists.js）不碰畫面的部分：件數、第一個分頁列哪些、做完依週分段、做完那列的退路。
 // 假的部分：手造幾件最小的工作；另拿 web/fixtures/ 每份原文對一次去處件數。
-// 列上的字（以後的「超過四週」、放棄的併進寫法與原因、暫停停在哪格、還沒決定按完移到哪）抽成純函式在這裡測。
+// 列上的字（以後的「超過四週」、放棄的併進寫法與原因、暫停停在哪格、未決定按完移到哪）抽成純函式在這裡測。
 // 守不到：清單畫上畫面、按鈕按了怎麼變（web-check 守）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -44,7 +44,7 @@ test('去處五類：件數就是第一頁的列數，跟 placeCounts 一樣；�
   }
 });
 
-// 「做完」另算本週已做完、還沒收工的（清單最上面「本週（還沒收工）」那段），其他四類照 placeCounts。
+// 「已完成」另算本週已做完、還沒收工的（清單最上面「本週（還沒收工）」那段），其他四類照 placeCounts。
 test('每份假資料：去處五類的件數跟 placeCounts 一樣（做完加本週做完的）', async () => {
   const dir = new URL('../fixtures/', import.meta.url);
   const names = (await readdir(dir)).filter((f) => f.endsWith('.json') && f !== 'index.json');
@@ -62,10 +62,10 @@ test('每份假資料：去處五類的件數跟 placeCounts 一樣（做完加�
     }
   }
   assert.ok(compared >= 40, `只比了 ${compared} 項`);
-  assert.ok(weekDone > 0, '假資料裡沒有本週做完的，「做完」多算的那段沒驗到');
+  assert.ok(weekDone > 0, '假資料裡沒有本週做完的，「已完成」多算的那段沒驗到');
 });
 
-test('以後、暫停、放棄照放進去的時間新的在上；還沒決定照開的時間；同時間照編號', () => {
+test('以後、暫停、放棄照放進去的時間新的在上；未決定照開的時間；同時間照編號', () => {
   const a = job({ place: 'later', place_since: 10 });
   const b = job({ place: 'later', place_since: 30 });
   const c = job({ place: 'later', place_since: 30 });
@@ -112,7 +112,7 @@ test('上週跨年：1/4 那週看 12/28 那週寫上週', () => {
   assert.equal(doneWeekLabel(tpe(2026, 12, 28), tpe(2027, 1, 5, 9), TZ), '上週 12/28～1/1');
 });
 
-test('做完那列：AI 沒寫原本想做寫標題；沒寫做出了寫 PR 號，沒有 PR 不寫', () => {
+test('做完那列：AI 沒寫原定目標寫標題；沒寫做出了寫 PR 號，沒有 PR 不寫', () => {
   assert.deepEqual(doneLines({ id: 1, title: '標題', intended: '想做', delivered: '做出', pr: { number: 3 } }), { was: '想做', got: '做出' });
   assert.deepEqual(doneLines({ id: 1, title: '標題', intended: null, delivered: null, pr: { number: 219, state: 'merged' } }), { was: '標題', got: 'PR #219' });
   assert.deepEqual(doneLines({ id: 1, title: '標題', intended: '  ', delivered: null, pr: null }), { was: '標題', got: null });
@@ -131,24 +131,24 @@ test('以後那列：放 28 天以內只寫日期，超過加「超過四週」�
   const now = tpe(2026, 12, 10, 12);
   const fresh = job({ place: 'later', place_since: tpe(2026, 11, 13, 9) });
   const old = job({ place: 'later', place_since: tpe(2026, 11, 1, 9) });
-  assert.equal(laterNote(fresh, now, TZ), '11/13 放進以後');
-  assert.equal(laterNote(old, now, TZ), '11/1 放進以後・超過四週');
+  assert.equal(laterNote(fresh, now, TZ), '11/13 放進延後');
+  assert.equal(laterNote(old, now, TZ), '11/1 放進延後・超過四週');
   assert.equal(isStaleLater(old, now), true);
   assert.equal(isStaleLater(fresh, now), false);
 });
 
-test('放棄那列：併進別件寫「併進 → 那件」與併進時間，那件在整包裡才給看那件；沒併進寫原因，沒寫原因寫「沒寫」', () => {
+test('放棄那列：併進別件寫「併入 → 那件」與併進時間，那件在整包裡才給看那件；沒併進寫原因，沒寫原因寫「沒寫」', () => {
   const target = job({ title: '搜尋建議字詞' });
   const merged = job({ place: 'dropped', place_since: 5, merged_into: { id: target.id, title: '搜尋建議字詞', at: 9 } });
   const gone = job({ place: 'dropped', merged_into: { id: 99999, title: '已經不在的那件', at: 9 } });
   const why = job({ place: 'dropped', place_since: 7, dropped_reason: '沒必要', merged_into: null });
   const blank = job({ place: 'dropped', dropped_reason: '  ', merged_into: null });
   const s = { jobs: [target, merged, gone, why, blank] };
-  assert.deepEqual(droppedSay(merged, s), { text: '併進 → 搜尋建議字詞', at: 9, target });
-  assert.deepEqual(droppedSay(gone, s), { text: '併進 → 已經不在的那件', at: 9, target: null });
+  assert.deepEqual(droppedSay(merged, s), { text: '併入 → 搜尋建議字詞', at: 9, target });
+  assert.deepEqual(droppedSay(gone, s), { text: '併入 → 已經不在的那件', at: 9, target: null });
   assert.deepEqual(droppedSay(why, s), { text: '原因：沒必要', at: 7, target: null });
   assert.equal(droppedSay(blank, s).text, '原因：沒寫');
-  assert.equal(droppedSay(job({ place: 'dropped', merged_into: { id: 3, title: null, at: 1 } }), s).text, '併進 → #3');
+  assert.equal(droppedSay(job({ place: 'dropped', merged_into: { id: 3, title: null, at: 1 } }), s).text, '併入 → #3');
 });
 
 test('暫停那列：照進度格寫停在哪一格；格子編號超出範圍或沒有進度格不寫', () => {
@@ -158,8 +158,8 @@ test('暫停那列：照進度格寫停在哪一格；格子編號超出範圍�
   assert.equal(stoppedAt(job({ progress: null })), '');
 });
 
-test('還沒決定那排：每個送出的動作都寫得出移到哪，放棄與併進都寫移到放棄', () => {
-  assert.deepEqual(UNDECIDED_WHERE, { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '先等 10 秒，到時才併進' });
+test('未決定那排：每個送出的動作都寫得出移到哪，放棄與併進都寫已移至放棄', () => {
+  assert.deepEqual(UNDECIDED_WHERE, { place_this_week: '已移至本週', place_later: '已移至延後', place_drop: '已移至放棄', job_merge_into: '等待 10 秒後併入' });
 });
 
 test('回報、考題、上課、每日整理的件數：各自第一頁；整包沒那一欄回 null；每日整理用整包給的則數，null 是 0', () => {
@@ -191,10 +191,10 @@ test('四類清單的句子：日期、考題狀態、答過的一次、反應�
   assert.equal(dateLabel('2026-12-09'), '12/9');
   assert.equal(dateLabel('昨天'), '昨天');
   assert.equal(quizStateText('open'), null);
-  assert.equal(quizStateText('judging'), '答了，在等 AI 判');
+  assert.equal(quizStateText('judging'), '已作答，等待 AI 判定');
   assert.equal(quizStateText('weird'), '狀態：weird');
-  assert.equal(tryText({ answer: 'a', verdict: 'wrong', note: 'n' }), '你答：a → 錯：n');
-  assert.equal(tryText({ answer: 'a', verdict: null, note: null }), '你答：a → 等 AI 判');
+  assert.equal(tryText({ answer: 'a', verdict: 'wrong', note: 'n' }), '作答：a → 錯：n');
+  assert.equal(tryText({ answer: 'a', verdict: null, note: null }), '作答：a → 等待 AI 判定');
   assert.equal(reactionText({ reaction: 'later', fun: true, known: false }), '你：有空再看、有趣');
   assert.equal(reactionText({ reaction: null, fun: false, known: false }), null);
   assert.deepEqual(courseText({ state: 'ok', done: 2, total: 8, next: { no: 3, title: '步驟表' }, due: 2 }), { right: '上完 2／8 課', lines: ['下一課 3「步驟表」', '今天要複考 2 題'] });

@@ -1,6 +1,6 @@
 //! 印記下的事給新對話的 AI 看：先印怎麼帶使用者談（正本 `discuss.md`），再印那一組每條的全文與出處。只讀。
 //!
-//! 網頁〔帶我討論〕複製的那句（`web/js/work-notes.js` 的 `talkLine`）組的就是 `note discuss --project <名>`、
+//! 網頁〔引導討論〕複製的那句（`web/js/work-notes.js` 的 `talkLine`）組的就是 `note discuss --project <名>`、
 //! `note discuss --no-project`，有 `--db` 就帶；兩邊的樣子改了要一起改，`tests/cli_note.rs` 照網頁的樣子真的跑一次。
 
 use super::{Which, command};

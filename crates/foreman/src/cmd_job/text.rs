@@ -900,7 +900,7 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             label: Some(label),
             ..
         } => format!(
-            "按〔方向對〕時一起勾了{}（標籤是「{}」）",
+            "按〔確認方向〕時一起勾了{}（標籤是「{}」）",
             grant_name(what),
             depth_name(label).unwrap_or(label)
         ),
@@ -1059,10 +1059,10 @@ pub fn brief_lines(n: &Note) -> Vec<String> {
 /// 授權那格的按鈕字：`plan`、`merge`、`through` 寫成畫面上的字，其他照原字（只有手改的資料會有）。
 fn grant_name(what: &str) -> String {
     match what {
-        "plan" => "〔計畫審過就直接做〕".into(),
-        "merge" => "〔檢查過了就自己合〕".into(),
+        "plan" => "〔計畫審查通過後直接執行〕".into(),
+        "merge" => "〔檢查通過後自動合併〕".into(),
         "through" => "〔做到好〕".into(),
-        "children_plan" => "〔子線計畫審過就直接做〕".into(),
+        "children_plan" => "〔子工作計畫審查通過後直接執行〕".into(),
         other => format!("授權 {other}"),
     }
 }
@@ -1495,12 +1495,12 @@ pub fn denied_lines(d: &DeniedRow, steps: &Steps) -> [String; 2] {
     let d = &d.denied;
     let (tool, what) = (plain(&d.tool), plain(&d.what));
     let act = match tool.as_str() {
-        "Bash" => "想下指令".to_string(),
-        "Read" => "想讀".to_string(),
-        "Write" => "想寫".to_string(),
-        "Edit" => "想改".to_string(),
-        "" => "想做一件控制程式不認得的事".to_string(),
-        other => format!("想用 {other}"),
+        "Bash" => "嘗試執行指令".to_string(),
+        "Read" => "嘗試讀取".to_string(),
+        "Write" => "嘗試寫入".to_string(),
+        "Edit" => "嘗試修改".to_string(),
+        "" => "嘗試執行系統無法識別的操作".to_string(),
+        other => format!("嘗試使用 {other}"),
     };
     let what = if what.is_empty() {
         what
@@ -1509,14 +1509,14 @@ pub fn denied_lines(d: &DeniedRow, steps: &Steps) -> [String; 2] {
     };
     let by = d.by.as_deref().filter(|b| !b.trim().is_empty());
     let who = match (d.layer.as_str(), by, d.rule.as_deref()) {
-        ("", _, _) => "沒記到是誰擋的".to_string(),
+        ("", _, _) => "未記錄拒絕來源".to_string(),
         // 這個規則名由模型判斷那一層用：那層沒開著時清單代它擋。
-        ("list", _, Some("model-off")) => "模型判斷沒開著".to_string(),
-        ("list", _, _) => "控制程式的清單擋的".to_string(),
-        ("claude_code", None, _) => "Claude Code 自己擋的".to_string(),
-        ("claude_code", Some(BY_AUTO_MODE), _) => "模型判斷擋的".to_string(),
-        ("claude_code", Some(by), _) => format!("{} 擋的", plain(by)),
-        (layer, _, _) => format!("{} 擋的", plain(layer)),
+        ("list", _, Some("model-off")) => "模型判斷未啟用".to_string(),
+        ("list", _, _) => "由系統清單拒絕".to_string(),
+        ("claude_code", None, _) => "由 Claude Code 拒絕".to_string(),
+        ("claude_code", Some(BY_AUTO_MODE), _) => "由模型判斷拒絕".to_string(),
+        ("claude_code", Some(by), _) => format!("由 {} 拒絕", plain(by)),
+        (layer, _, _) => format!("由 {} 拒絕", plain(layer)),
     };
     let part = |s: &Option<String>| s.as_deref().map(plain).filter(|s| !s.is_empty());
     let why = part(&d.why).map_or(String::new(), |w| format!("：{w}"));

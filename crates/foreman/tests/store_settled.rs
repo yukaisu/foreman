@@ -1681,7 +1681,7 @@ impl Desk {
         store_common::readable(self.w.reader.job(job).unwrap().unwrap()).wrap_up
     }
 
-    /// 使用者在終端機下核准（收尾、統籌的〔結束這件〕都是核准）。
+    /// 使用者在終端機下核准（收尾、統籌的〔結束工作〕都是核准）。
     fn end(&self, job: JobId) -> Result<Applied, StoreError> {
         let r = store_common::readable(self.w.reader.job(job).unwrap().unwrap());
         let run = r.row.job.status.run().unwrap();
@@ -1733,10 +1733,10 @@ fn holds_until_settled(table: &str) {
     );
     let why = d.held(job);
     for want in [
-        "還有 1 件談定的事沒交代",
+        "尚有 1 項已定案事項未交代",
         "S1 第 1 條",
         "接手",
-        "補完之後就自己結束",
+        "補齊後即自動結束",
     ] {
         assert!(why.contains(want), "{table} 少了「{want}」：{why}");
     }
@@ -1765,16 +1765,16 @@ fn hold_code_change_until_settled() {
     holds_until_settled("code-change");
 }
 
-/// 統籌按〔結束這件〕也擋，寫明補完要再按一次；補完不自己結束（統籌本來就要人按），再按就結束。
+/// 統籌按〔結束工作〕也擋，寫明補完要再按一次；補完不自己結束（統籌本來就要人按），再按就結束。
 #[test]
 fn hold_lead_until_settled_then_press_again() {
     let mut d = Desk::new("hold-lead");
     let job = d.lead("lead");
     d.say(job, 1, SETTLED);
     let why = d.held(job);
-    assert!(why.contains("再按一次〔結束這件〕"), "{why}");
+    assert!(why.contains("再按一次〔結束工作〕"), "{why}");
     let then = d.w.reader.settled_then(job).unwrap();
-    assert!(then.contains("再按一次〔結束這件〕"), "{then}");
+    assert!(then.contains("再按一次〔結束工作〕"), "{then}");
     let done = d.settle(job, vec![here(&[1])]);
     assert_eq!(done.done, None, "統籌不自己結束");
     d.end(job).unwrap();
@@ -1840,7 +1840,7 @@ fn hold_tables_without_wrap_up_do_not_hold() {
         d.say(job, 1, SETTLED);
         let then = d.w.reader.settled_then(job).unwrap();
         assert_eq!(
-            then, "還有 1 件談定的事沒交代；這種工作結束時不擋，補上的照樣記",
+            then, "尚有 1 項已定案事項未交代；此類工作結束時不檢查，補交的內容仍會記錄",
             "{table}"
         );
     }
@@ -1917,7 +1917,7 @@ fn hold_talking_waits_but_he_can_still_approve() {
         d.wrap_up(job)
     );
     let then = d.w.reader.settled_then(job).unwrap();
-    assert_eq!(then, "還有 1 件還在談，談定或說不要了才會結束");
+    assert_eq!(then, "尚有 1 項仍在討論，定案或確認不要後才會結束");
     // 交代過的那條改成還在談：也不會讓它結束。
     let again = d.resort(job, 1, TALKING, "庫存那件我還要再想一下");
     assert_eq!(again.done, None);
@@ -1976,17 +1976,17 @@ fn hold_then_says_what_happens_next() {
             reason: Words::new("不做了").unwrap(),
         },
     );
-    assert_eq!(then(&d, ended), "這件已經結束，補上的照樣記");
+    assert_eq!(then(&d, ended), "此工作已結束，補交的內容仍會記錄");
     // 2. 這種表不擋：見 hold_tables_without_wrap_up_do_not_hold。
     let plain = d.open_snap("plain", store_common::snapshot_of(PLAIN_GATE, ""));
     d.say(plain, 1, SETTLED);
-    assert!(then(&d, plain).ends_with("這種工作結束時不擋，補上的照樣記"));
+    assert!(then(&d, plain).ends_with("此類工作結束時不檢查，補交的內容仍會記錄"));
     // 3. 還沒走到收尾。討論現在也由寫結論的 AI 交代（`AtEnd`），`Early` 只剩沒有交剩下的事那格的表：統籌還沒開始時。
     let topic = d.open_real("topic3", "topic");
     d.say(topic, 1, SETTLED);
     assert_eq!(
         then(&d, topic),
-        "還有 1 件談定的事沒交代：還沒走到交剩下的事那格，最後一格的 AI 會交代，沒交代到的再補"
+        "尚有 1 項已定案事項未交代：尚未執行到提交遺留事項的步驟，最後一步的 AI 會交代，未交代的再補"
     );
     let early = d.open_real("early", "lead");
     // 開出來就停在開著的子工作格（`Lead`）：改回還沒開始。
@@ -1996,7 +1996,7 @@ fn hold_then_says_what_happens_next() {
     d.say(early, 1, SETTLED);
     assert_eq!(
         then(&d, early),
-        "還有 1 件談定的事沒交代，走到最後之前要補完，不然結束不了"
+        "尚有 1 項已定案事項未交代，須在執行到最後一步前補齊，否則無法結束"
     );
     // 4. 還有剩事。
     let rest = d.w.wrap(
@@ -2007,7 +2007,7 @@ fn hold_then_says_what_happens_next() {
     d.say(rest, 1, SETTLED);
     assert_eq!(
         then(&d, rest),
-        "還有 1 件談定的事沒交代，補完之後剩下的 1 件事也處理完才會結束"
+        "尚有 1 項已定案事項未交代，補齊後其餘 1 項遺留事項也處理完畢後才會結束"
     );
     // 5. 還在談。
     let talk = d.at_wrap("talk", "topic", true);
@@ -2015,7 +2015,7 @@ fn hold_then_says_what_happens_next() {
     d.say(talk, 2, TALKING);
     assert_eq!(
         then(&d, talk),
-        "還有 1 件談定的事沒交代，補完之後還有 1 件還在談，談定或說不要了才會結束"
+        "尚有 1 項已定案事項未交代，補齊後尚有 1 項仍在討論，定案或確認不要後才會結束"
     );
     // 6. 統籌：底下還有在做的、沒有的。
     let lead = d.lead("lead6");
@@ -2026,13 +2026,13 @@ fn hold_then_says_what_happens_next() {
     d.say(lead, 1, SETTLED);
     assert_eq!(
         then(&d, lead),
-        "還有 1 件談定的事沒交代，補完之後底下都結束後再按〔結束這件〕"
+        "尚有 1 項已定案事項未交代，補齊後底下都結束後再按〔結束工作〕"
     );
     let idle = d.lead("idle");
     d.say(idle, 1, SETTLED);
     assert_eq!(
         then(&d, idle),
-        "還有 1 件談定的事沒交代，補完之後再按一次〔結束這件〕"
+        "尚有 1 項已定案事項未交代，補齊後再按一次〔結束工作〕"
     );
     // 7. 不在本週。
     let later = d.at_wrap("later", "topic", true);
@@ -2040,7 +2040,7 @@ fn hold_then_says_what_happens_next() {
     d.w.shelve(later, foreman::store::Shelf::Later);
     assert_eq!(
         then(&d, later),
-        "還有 1 件談定的事沒交代，補完之後拉回本週按開始就結束"
+        "尚有 1 項已定案事項未交代，補齊後移回本週並按開始即可結束"
     );
     // 8. 沒交過清單。
     let nolist = d.at_wrap("nolist", "topic", false);
@@ -2058,7 +2058,7 @@ fn hold_then_says_what_happens_next() {
     d.say(itself, 1, SETTLED);
     assert_eq!(
         then(&d, itself),
-        "還有 1 件談定的事沒交代，補完之後就自己結束"
+        "尚有 1 項已定案事項未交代，補齊後即自動結束"
     );
 }
 
@@ -2199,10 +2199,10 @@ fn settle_at_end_what_the_editor_did_first_wins() {
     );
     let text = d.handoff(job);
     for want in [
-        "交接全文\n\n## 談定的事去了哪裡（已經寫進去）\n寫回主線「店內找書」：\n  - Z：AI 寫的 Z（S4）\n",
-        "第 1 行（S1、S2）沒寫：編輯器那邊先交代了，照那份\n",
-        "第 2 行（S3）沒寫：他後來改了其中一條的內容，要照新的再交代\n",
-        "第 3 行（S6）沒寫：這件從編輯器寫過這個主題，照那份\n",
+        "交接全文\n\n## 已定案事項的去處（已寫入）\n寫回主線「店內找書」：\n  - Z：AI 寫的 Z（S4）\n",
+        "第 1 行（S1、S2）未寫入：編輯器端已先交代，以該份為準\n",
+        "第 2 行（S3）未寫入：使用者後來修改了其中一條的內容，需依新內容重新交代\n",
+        "第 3 行（S6）未寫入：此工作已從編輯器寫過此主題，以該份為準\n",
     ] {
         assert!(text.contains(want), "少了「{want}」：\n{text}");
     }
@@ -2232,7 +2232,7 @@ fn settle_at_end_a_refused_copy_keeps_the_rest_of_the_hand_in() {
     assert_eq!(d.count_of(left, job), 1, "剩下的事沒收下");
     let text = d.handoff(job);
     assert!(
-        text.contains(&format!("沒存進去：{why}。這幾條照舊算還沒交代（S1、S2）")),
+        text.contains(&format!("未儲存：{why}。這幾條仍視為尚未交代（S1、S2）")),
         "{text}"
     );
     // 補完（都交代了）就不再印原因。
@@ -2274,7 +2274,7 @@ fn settle_at_end_an_unsaved_sort_row_takes_its_whole_line() {
     let text = d.handoff(job);
     assert!(
         text.contains(
-            "第 1 行（S2）沒寫：引到的分類、或這次改它的那一筆沒有存成，這幾條照舊算還沒交代"
+            "第 1 行（S2）未寫入：引用的分類或本次修改的紀錄未儲存成功，這幾條仍視為尚未交代"
         ),
         "{text}"
     );
@@ -2361,7 +2361,7 @@ fn settle_at_end_a_chained_unsaved_change_takes_only_its_line() {
     let text = d.handoff(job);
     assert!(
         text.contains(
-            "第 1 行（S3）沒寫：引到的分類、或這次改它的那一筆沒有存成，這幾條照舊算還沒交代"
+            "第 1 行（S3）未寫入：引用的分類或本次修改的紀錄未儲存成功，這幾條仍視為尚未交代"
         ),
         "{text}"
     );
@@ -2401,17 +2401,17 @@ fn settle_at_end_then_at_the_handoff_step_itself() {
     };
     put(&d, r#"{"kind":"ready","step":0}"#, false);
     assert!(
-        then(&d).contains("還沒走到交剩下的事那格，最後一格的 AI 會交代"),
+        then(&d).contains("尚未執行到提交遺留事項的步驟，最後一步的 AI 會交代"),
         "{}",
         then(&d)
     );
     put(&d, r#"{"kind":"halted","step":0}"#, false);
-    let stopped = "還有 1 件談定的事沒交代：交剩下的事那格停下了，再跑那格時 AI 會再交代；不想等就在編輯器貼「接手";
+    let stopped = "尚有 1 項已定案事項未交代：提交遺留事項的步驟已停止，重新執行該步驟時 AI 會再交代；如不等待，請在編輯器貼上「接手";
     assert!(then(&d).starts_with(stopped), "{}", then(&d));
     put(&d, r#"{"kind":"running","step":0,"run":9}"#, true);
     assert_eq!(
         then(&d),
-        "還有 1 件談定的事沒交代：交剩下的事那格正在做，那格的 AI 會交代，沒交代到的再補"
+        "尚有 1 項已定案事項未交代：提交遺留事項的步驟執行中，該步驟的 AI 會交代，未交代的再補"
     );
     let broken = Event::Broken {
         run: 9,
@@ -2508,7 +2508,7 @@ fn settle_at_close_the_conclusion_lists_it_and_closing_writes_it() {
     let text = d.conclusion(job);
     assert!(
         text.ends_with(
-            "## 談定的事去了哪裡（你按〔收掉〕才算數）\n寫回主線「店內找書」：\n  - 搜尋結果的庫存：只顯示有或沒有（S1）\n只管這件：\n  - 只有這次示範用（S2）\n"
+            "## 已定案事項的去處（按〔接受結論〕後才生效）\n寫回主線「店內找書」：\n  - 搜尋結果的庫存：只顯示有或沒有（S1）\n僅限此工作：\n  - 只有這次示範用（S2）\n"
         ),
         "{text}"
     );
@@ -2605,7 +2605,7 @@ fn settle_at_close_what_the_editor_told_first_wins_line_by_line() {
     let then = d.w.reader.settled_then(job).unwrap();
     assert!(
         then.starts_with(
-            "結論最後那段是按〔收掉〕前 AI 交的，有 1 條沒寫進去（S2），以這裡列的為準。"
+            "結論最後一段是按〔接受結論〕前 AI 提交的，有 1 條未寫入（S2），以此處所列為準。"
         ),
         "{then}"
     );
@@ -2658,10 +2658,10 @@ fn settle_at_close_a_refused_copy_still_closes() {
     assert!(why.starts_with("第 2 行"), "{why}");
     let then = d.w.reader.settled_then(job).unwrap();
     assert!(
-        then.starts_with(&format!("最後一格的 AI 交的去處沒存進去：{why}。")),
+        then.starts_with(&format!("最後一步的 AI 提交的去處未儲存：{why}。")),
         "{then}"
     );
-    assert!(!then.contains("結論最後那段是"), "{then}");
+    assert!(!then.contains("結論最後一段是"), "{then}");
 }
 
 /// 停在看結論那一關：問進度說「按〔收掉〕就寫進去」，件數照結論那段交到的數；沒交到去處的說「結論沒寫到去處」。
@@ -2674,17 +2674,19 @@ fn settle_at_close_then_at_the_gate_says_closing_writes_it() {
     d.conclude(job, vec![gave(&[(1, s1)], to_here())], 1);
     assert_eq!(
         d.w.reader.settled_then(job).unwrap(),
-        "還有 2 件談定的事沒交代：結論最後那段寫了其中 1 件的去處，按〔收掉〕就寫進去；沒寫到、寫不進去的再補"
+        "尚有 2 項已定案事項未交代：結論最後一段已寫明其中 1 項的去處，按〔接受結論〕即寫入；未寫明或無法寫入的再補"
     );
     let none = d.concluding("none");
     d.say(none, 1, SETTLED);
     d.conclude(none, Vec::new(), 1);
     let then = d.w.reader.settled_then(none).unwrap();
     assert!(
-        then.starts_with("還有 1 件談定的事沒交代：結論沒寫到去處，按〔收掉〕之後在編輯器貼「接手"),
+        then.starts_with(
+            "尚有 1 項已定案事項未交代：結論未寫明去處，請按〔接受結論〕後在編輯器貼上「接手"
+        ),
         "{then}"
     );
-    assert!(then.ends_with("或按〔退回重寫〕讓 AI 再交代"), "{then}");
+    assert!(then.ends_with("或按〔退回重寫〕讓 AI 重新交代"), "{then}");
 }
 
 /// 第一版交了去處、退回重寫後第二版沒交：停在看結論時說「結論沒寫到去處」，不拿舊版的講成「按〔收掉〕就寫進去」。
@@ -2697,7 +2699,7 @@ fn settle_at_close_an_old_version_is_not_taken_for_the_new() {
     d.rewrite(job);
     d.conclude(job, Vec::new(), 1);
     let then = d.w.reader.settled_then(job).unwrap();
-    assert!(then.contains("結論沒寫到去處"), "{then}");
+    assert!(then.contains("結論未寫明去處"), "{then}");
     assert_eq!(
         d.w.reader.settle_at_close(job).unwrap(),
         Some(Default::default())
@@ -2712,7 +2714,7 @@ fn settle_at_close_while_concluding_the_ai_will_tell() {
     d.say(job, 1, SETTLED);
     assert_eq!(
         d.w.reader.settled_then(job).unwrap(),
-        "還有 1 件談定的事沒交代：交剩下的事那格正在做，那格的 AI 會交代，沒交代到的再補"
+        "尚有 1 項已定案事項未交代：提交遺留事項的步驟執行中，該步驟的 AI 會交代，未交代的再補"
     );
 }
 
@@ -2731,7 +2733,7 @@ fn settle_at_close_a_line_the_editor_touched_is_not_promised() {
     assert_eq!((close.write, close.skip), (Vec::new(), vec![2]));
     assert_eq!(
         d.w.reader.settled_then(job).unwrap(),
-        "還有 1 件談定的事沒交代：結論裡 S2 那一行編輯器先動過，收掉時不寫，照編輯器那份、沒交代的再補"
+        "尚有 1 項已定案事項未交代：結論中 S2 那一行已由編輯器先行修改，接受結論時不寫入，以編輯器那份為準，未交代的再補"
     );
 }
 
@@ -2752,7 +2754,7 @@ fn settle_at_close_the_editor_before_the_hand_in_shows_as_not_written() {
     let text = d.conclusion(job);
     assert!(
         text.ends_with(
-            "寫回主線「店內找書」：\n  - 搜尋結果的庫存：只顯示有或沒有（S2）\n第 1 行（S1）沒寫：編輯器那邊先交代了，照那份\n"
+            "寫回主線「店內找書」：\n  - 搜尋結果的庫存：只顯示有或沒有（S2）\n第 1 行（S1）未寫入：編輯器端已先交代，以該份為準\n"
         ),
         "{text}"
     );

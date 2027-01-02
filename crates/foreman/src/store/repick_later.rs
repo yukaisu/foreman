@@ -91,7 +91,7 @@ fn open_in(tx: &Transaction, now: Millis, act: &RepickLaterAct) -> Result<Reopen
         }
         Can::Fixed(f) => {
             return Err(Stop::No(format!(
-                "{} 還在照「{}」改，等它做完或放棄再改",
+                "{} 仍在依「{}」修改，請待其完成或放棄後再變更",
                 codes::label(f.job, f.code.as_deref()),
                 f.now
             )));
@@ -101,7 +101,7 @@ fn open_in(tx: &Transaction, now: Millis, act: &RepickLaterAct) -> Result<Reopen
         Can::Redo(_) | Can::Keep(_) => return Err(not_now()),
     };
     if let Some(f) = fixed.filter(|f| f.done && f.now_key == act.key) {
-        return Err(Stop::No(format!("已經照「{}」做完了", f.now)));
+        return Err(Stop::No(format!("已依「{}」完成", f.now)));
     }
     let text_of = |k: &str| {
         (q.options.iter())
@@ -123,7 +123,7 @@ fn open_in(tx: &Transaction, now: Millis, act: &RepickLaterAct) -> Result<Reopen
         )),
         opening: Opening::StartNow,
         came_from: None,
-        risk_note: format!("合併後改選另開 #{}，風險照原本那件", row.id),
+        risk_note: format!("合併後變更選項另建 #{}，風險沿用原工作", row.id),
     };
     let id = copy_new(tx, now, By::Web, &row, given, &kept, how)?;
     let note = Note::RepickedLater {

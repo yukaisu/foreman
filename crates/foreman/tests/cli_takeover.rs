@@ -154,7 +154,7 @@ fn register(w: &World, name: &str) {
     w.h.set_project(p, By::Cli).unwrap();
 }
 
-/// 停在看結論的：整份結論與列了、劃掉了哪些剩下的事排在最前面，照印的那行記下看過之後，才叫他按〔收掉〕。
+/// 停在看結論的：整份結論與列了、劃掉了哪些剩下的事排在最前面，照印的那行記下看過之後，才叫他按〔接受結論〕。
 /// 移到「暫停」的照印結論，不教怎麼記；看 AI 回覆那關先講之後會再停一次。
 #[test]
 fn the_conclusion_is_shown_before_it_is_closed() {
@@ -165,7 +165,7 @@ fn the_conclusion_is_shown_before_it_is_closed() {
     let how = |said: &str| part(said, "怎麼帶使用者談").to_string();
     let next = how(&said(&w));
     assert!(
-        next.contains("他按〔可以〕之後") && next.contains("再停下，等他看過才收掉"),
+        next.contains("他按〔確認完成〕之後") && next.contains("再停下，等他看過才收掉"),
         "{next}"
     );
     // 還照舊步驟表走的，寫完結論就直接收掉：不能說會再停。
@@ -173,7 +173,7 @@ fn the_conclusion_is_shown_before_it_is_closed() {
     w.give(old, "take", "先不要換", vec![]);
     let next = how(&takeover(&w.db, &old.to_string()).1);
     assert!(
-        next.contains("〔談完了〕") && !next.contains("再停下"),
+        next.contains("〔結束討論〕") && !next.contains("再停下"),
         "{next}"
     );
     w.approve(job);
@@ -257,7 +257,7 @@ fn the_conclusion_is_shown_before_it_is_closed() {
     assert!(out.status.success(), "{out:?}");
     let guide = how(&takeover(&copy, &job.to_string()).1);
     assert!(
-        guide.contains("記的是「可以，就這樣」：請他在面板按〔收掉〕"),
+        guide.contains("記的是「可以，就這樣」：請他在面板按〔接受結論〕"),
         "{guide}"
     );
     let kept = "SELECT said FROM conclusion_seen WHERE job_id = ?1 AND run = \
@@ -378,7 +378,7 @@ fn it_only_promises_the_ai_will_do_what_can_be_opened() {
     assert_eq!(listed(&w), want);
 
     register(&w, "tower");
-    let why = "專案 tower 沒登記檢查腳本，開不了改程式的工作（討論、量測這類照樣開得了）";
+    let why = "專案 tower 尚未登記檢查腳本，無法建立修改程式的工作（仍可建立討論、量測等工作）";
     let want = [
         &format!("- 排序改快（收掉之後先記進小事清單，還不會開工：{why}）"),
         &format!("- 過年再看（{stays}{why}）"),
@@ -411,7 +411,7 @@ fn it_only_promises_the_ai_will_do_what_can_be_opened() {
         "UPDATE projects SET check_state = NULL, check_found = NULL, check_at = NULL WHERE name = 'shop'",
         [],
     );
-    let shop = "- 店面的字（收掉之後等他決定：專案 shop 沒登記檢查腳本，";
+    let shop = "- 店面的字（收掉之後等他決定：專案 shop 尚未登記檢查腳本，";
     assert!(listed(&w)[2].starts_with(shop), "{:?}", listed(&w));
 
     // 他另外開成一件工作的，寫是哪件。
@@ -444,7 +444,7 @@ fn a_gate_shows_what_the_user_is_asked_to_look_at() {
     let review = part(&merge, "最近一次審查與檢查");
     assert!(review.contains("審了一輪，沒有剩下的問題。"), "{merge}");
     assert!(
-        part(&merge, "怎麼帶使用者談").contains("同意按〔合併〕，要改按〔退回去修〕"),
+        part(&merge, "怎麼帶使用者談").contains("同意按〔合併〕，要改按〔退回修改〕"),
         "{merge}"
     );
     // AI 讀過、沒有人分過類的：先教分好，那顆這時叫另一個名字。
@@ -452,7 +452,7 @@ fn a_gate_shows_what_the_user_is_asked_to_look_at() {
     w.all_heard(w.ids["merge"]);
     let how = part(&said("merge"), "怎麼帶使用者談").to_string();
     assert!(
-        how.contains("叫〔這幾句看過了，合併〕。同意按〔合併〕，要改按〔退回去修〕"),
+        how.contains("叫〔已檢視留言並合併〕。同意按〔合併〕，要改按〔退回修改〕"),
         "{how}"
     );
 }
@@ -509,16 +509,16 @@ fn the_guide_fits_what_the_panel_shows() {
     for (key, has, not) in [
         (
             "merge",
-            "那幾句不用了才按〔這幾句不用了，合併〕",
+            "那幾句不用了才按〔忽略留言並合併〕",
             "同意按〔合併〕",
         ),
-        ("no_reject_to", "同意按〔方向對，往下走〕", "〔改方向〕"),
+        ("no_reject_to", "同意按〔確認方向，繼續〕", "〔修改方向〕"),
         ("approve_plan", "那張卡才會出現", "同意按〔核准〕"),
-        ("lead_done", "按〔結束這件〕", "AI 正在做"),
-        ("child_cancelled", "按〔照樣做完剩下的〕", "再試一次"),
-        ("after_cancelled", "按〔照樣開始〕", "再試一次"),
+        ("lead_done", "按〔結束工作〕", "AI 正在做"),
+        ("child_cancelled", "按〔繼續其餘子工作〕", "再試一次"),
+        ("after_cancelled", "按〔仍要開始〕", "再試一次"),
         ("merge_unpressed", "同意按〔合併〕", "再試、退回"),
-        ("gate_unknown", "按〔讓它往下走〕", "照面板上"),
+        ("gate_unknown", "按〔放行〕", "照面板上"),
         ("merged", "這件併進別件了", "另開一件"),
         ("finished", "這件已經結束", "〔暫停〕"),
     ] {
@@ -558,15 +558,15 @@ fn the_guide_follows_words_merges_and_pauses() {
     for (key, has, not) in [
         (
             "merge_unpressed",
-            "要照做按〔送回去修〕，那幾句不用了才按〔這幾句不用了，合併〕",
-            "〔退回去修〕",
+            "要照做按〔送回修正〕，那幾句不用了才按〔忽略留言並合併〕",
+            "〔退回修改〕",
         ),
-        ("merge_outside", "按〔合併〕接著收尾", "〔退回去修〕"),
+        ("merge_outside", "按〔合併〕接著收尾", "〔退回修改〕"),
         ("merge_outside", "要改請另開一件", "這幾句不用了"),
-        ("lead_done", "那張卡才會出現", "〔結束這件〕"),
+        ("lead_done", "那張卡才會出現", "〔結束工作〕"),
         (
             "merge_other",
-            "請他先在〔對話〕說，開始這件之後再按〔送回去修〕",
+            "請他先在〔對話〕說，開始這件之後再按〔送回修正〕",
             "說，再按",
         ),
     ] {
@@ -616,20 +616,20 @@ fn the_same_button_is_called_what_the_card_calls_it() {
     for (key, has, not) in [
         (
             "n_broken",
-            "再試按〔放行重跑〕，要改按〔送回去修〕",
+            "再試按〔放行重跑〕，要改按〔送回修正〕",
             "這幾句不用了",
         ),
         (
             "n_broken_words",
-            "說的改按〔送回去修〕，那幾句不用了才按〔這幾句不用了，放行重跑〕",
+            "說的改按〔送回修正〕，那幾句不用了才按〔忽略留言並放行重跑〕",
             "〔重試〕",
         ),
-        ("n_broken_merged", "再試按〔放行重跑〕。", "〔送回去修〕"),
+        ("n_broken_merged", "再試按〔放行重跑〕。", "〔送回修正〕"),
         ("n_failed_words", "再試按〔重試〕", "這幾句不用了"),
-        ("n_bare_words", "才按〔這幾句不用了，重試〕", "〔送回去修〕"),
+        ("n_bare_words", "才按〔忽略留言並重試〕", "〔送回修正〕"),
         (
             "n_bare_unpressed",
-            "那幾句不用了才按〔這幾句不用了，合併〕",
+            "那幾句不用了才按〔忽略留言並合併〕",
             "要照做按",
         ),
         // 這幾件的表沒有寫程式那格（`decide::code_step` 認不到）：拿不走，照舊說不要直接改，也不再叫他先按暫停再複製。
@@ -645,9 +645,9 @@ fn the_same_button_is_called_what_the_card_calls_it() {
         (
             "no_reject_to",
             "打開「暫停」裡這張卡，到〔摘要〕按〔複製給編輯器的 AI〕",
-            "〔改方向〕",
+            "〔修改方向〕",
         ),
-        ("confirm_start", "先開始，再請他按〔改方向〕", "請他先按"),
+        ("confirm_start", "先開始，再請他按〔修改方向〕", "請他先按"),
     ] {
         let said = takeover(&w.db, &w.ids[key].to_string()).1;
         let how = part(&said, "怎麼帶使用者談");
@@ -661,13 +661,10 @@ fn the_same_button_is_called_what_the_card_calls_it() {
     for (key, has) in [
         (
             "n_broken_words",
-            "叫〔這幾句看過了，放行重跑〕。再試按〔放行重跑〕，要改按〔送回去修〕",
+            "叫〔已檢視留言並放行重跑〕。再試按〔放行重跑〕，要改按〔送回修正〕",
         ),
-        ("n_bare_words", "叫〔這幾句看過了，重試〕。再試按〔重試〕"),
-        (
-            "n_bare_unpressed",
-            "叫〔這幾句看過了，合併〕。同意按〔合併〕",
-        ),
+        ("n_bare_words", "叫〔已檢視留言並重試〕。再試按〔重試〕"),
+        ("n_bare_unpressed", "叫〔已檢視留言並合併〕。同意按〔合併〕"),
     ] {
         w.all_heard(w.ids[key]);
         let said = takeover(&w.db, &w.ids[key].to_string()).1;
@@ -696,7 +693,7 @@ fn new_criteria_are_shown_next_to_the_ones_they_replace() {
     let how = part(&said, "怎麼帶使用者談");
     // 核准過一次之後指令只收他本人，不能叫 AI 去跑。
     assert!(
-        how.contains("按〔改完成條件〕") && !how.contains("--set"),
+        how.contains("按〔修改完成條件〕") && !how.contains("--set"),
         "{how}"
     );
 }
@@ -842,37 +839,37 @@ when = [{ fact = "touches_ui", op = "eq", value = true }]
 
 /// 接手內容會提到的按鈕：名字、畫面程式裡畫出它的那一行、編號（分頁與不歸按鈕表管的是空的）。
 const BUTTONS: &[(&str, &str, &str, &str)] = &[
-    ("〔開始寫程式〕", "rows.js", "'B63', '開始寫程式'", "B63"),
+    ("〔開始實作〕", "rows.js", "'B63', '開始實作'", "B63"),
     (
-        "〔方向對，先做示意圖〕",
+        "〔確認方向，製作示意圖〕",
         "rows.js",
-        "? '方向對，先做示意圖'",
+        "? '確認方向，製作示意圖'",
         "B57",
     ),
     (
-        "〔方向對，開始寫計畫〕",
+        "〔確認方向，撰寫計畫〕",
         "rows.js",
-        "? '方向對，開始寫計畫'",
+        "? '確認方向，撰寫計畫'",
         "B57",
     ),
-    ("〔方向對，往下走〕", "rows.js", ": '方向對，往下走'", "B57"),
-    ("〔改方向〕", "views.js", "b('B58', '改方向'", "B58"),
+    ("〔確認方向，繼續〕", "rows.js", ": '確認方向，繼續'", "B57"),
+    ("〔修改方向〕", "views.js", "b('B58', '修改方向'", "B58"),
     ("〔開始〕", "views.js", "b('B57', '開始'", "B57"),
     ("〔核准〕", "views.js", "b('B14', '核准'", "B14"),
     ("〔退回重寫〕", "views.js", "b('B70', '退回重寫'", "B70"),
     ("〔退回重寫〕", "text.js", "back: '退回重寫'", "B96"),
-    ("〔收掉〕", "text.js", "ok: '收掉'", "B95"),
+    ("〔接受結論〕", "text.js", "ok: '接受結論'", "B95"),
     ("〔繼續〕", "views.js", "b('B38', '繼續'", "B38"),
     (
-        "〔示意圖可以，往下做〕",
+        "〔示意圖確認，繼續〕",
         "views.js",
-        "b('B17', '示意圖可以，往下做'",
+        "b('B17', '示意圖確認，繼續'",
         "B17",
     ),
-    ("〔送意見〕", "views.js", "b('B18', '送意見'", "B18"),
-    ("〔談完了〕", "text.js", "ok: '談完了'", "B19"),
-    ("〔回一句〕", "text.js", "back: '回一句'", "B20"),
-    ("〔可以〕", "text.js", "ok: '可以'", "B19"),
+    ("〔送出意見〕", "views.js", "b('B18', '送出意見'", "B18"),
+    ("〔結束討論〕", "text.js", "ok: '結束討論'", "B19"),
+    ("〔回覆〕", "text.js", "back: '回覆'", "B20"),
+    ("〔確認完成〕", "text.js", "ok: '確認完成'", "B19"),
     ("〔退回重做〕", "text.js", "back: '退回重做'", "B20"),
     (
         "〔合併〕",
@@ -880,58 +877,58 @@ const BUTTONS: &[(&str, &str, &str, &str)] = &[
         "b('B24', settleLabel(job, '合併')",
         "B24",
     ),
-    ("〔退回去修〕", "views.js", "b('B26', '退回去修'", "B26"),
-    ("〔送回去修〕", "views.js", "b('B77', '送回去修'", "B77"),
+    ("〔退回修改〕", "views.js", "b('B26', '退回修改'", "B26"),
+    ("〔送回修正〕", "views.js", "b('B77', '送回修正'", "B77"),
+    ("〔確認並推送〕", "views.js", "b('B73', '確認並推送'", "B73"),
+    ("〔退回修改〕", "views.js", "b('B77', '退回修改'", "B77"),
     (
-        "〔看過了，推上去〕",
+        "〔忽略行數上限〕",
         "views.js",
-        "b('B73', '看過了，推上去'",
-        "B73",
-    ),
-    ("〔退回重改〕", "views.js", "b('B77', '退回重改'", "B77"),
-    (
-        "〔這次照樣審完合併〕",
-        "views.js",
-        "b('B73', '這次照樣審完合併'",
+        "b('B73', '忽略行數上限'",
         "B73",
     ),
     ("〔放棄〕", "views.js", "b('B23', '放棄'", "B23"),
     ("〔暫停〕", "views.js", "b('B22', '暫停'", "B22"),
     (
-        "〔這幾句不用了，合併〕",
+        "〔忽略留言並合併〕",
         "text.js",
-        "`這幾句不用了，${label}`",
+        "`忽略留言並${label}`",
         "B24",
     ),
     (
-        "〔這幾句看過了，合併〕",
+        "〔已檢視留言並合併〕",
         "text.js",
-        "`這幾句看過了，${label}`",
+        "`已檢視留言並${label}`",
         "B24",
     ),
     (
-        "〔這幾句看過了，放行重跑〕",
+        "〔已檢視留言並放行重跑〕",
         "text.js",
-        "`這幾句看過了，${label}`",
+        "`已檢視留言並${label}`",
         "B21",
     ),
     (
-        "〔這幾句看過了，重試〕",
+        "〔已檢視留言並重試〕",
         "text.js",
-        "`這幾句看過了，${label}`",
+        "`已檢視留言並${label}`",
         "B21",
     ),
-    ("〔交回 wf〕", "views.js", "b('B22', '交回 wf'", "B22"),
-    ("〔讓它往下走〕", "views.js", "b('B73', '讓它往下走'", "B73"),
+    ("〔移交編輯器〕", "views.js", "b('B22', '移交編輯器'", "B22"),
+    ("〔放行〕", "views.js", "b('B73', '放行'", "B73"),
     (
-        "〔照樣做完剩下的〕",
+        "〔繼續其餘子工作〕",
         "views.js",
-        "b('B60', '照樣做完剩下的'",
+        "b('B60', '繼續其餘子工作'",
         "B60",
     ),
-    ("〔放棄整件〕", "views.js", "b('B23', '放棄整件'", "B23"),
-    ("〔照樣開始〕", "views.js", "b('B72', '照樣開始'", "B72"),
-    ("〔結束這件〕", "views.js", "b('B85', '結束這件'", "B85"),
+    (
+        "〔放棄整件工作〕",
+        "views.js",
+        "b('B23', '放棄整件工作'",
+        "B23",
+    ),
+    ("〔仍要開始〕", "views.js", "b('B72', '仍要開始'", "B72"),
+    ("〔結束工作〕", "views.js", "b('B85', '結束工作'", "B85"),
     ("〔對話〕", "views.js", "key: 'chat', label: '對話'", ""),
     ("〔摘要〕", "views.js", "key: 'sum', label: '摘要'", ""),
     (
@@ -941,23 +938,23 @@ const BUTTONS: &[(&str, &str, &str, &str)] = &[
         "",
     ),
     (
-        "〔改完成條件〕",
+        "〔修改完成條件〕",
         "views.js",
-        "job, 'B71', open ? '收起改完成條件' : '改完成條件'",
+        "job, 'B71', open ? '收起修改完成條件' : '修改完成條件'",
         "B71",
     ),
     ("〔重試〕", "views.js", "? '放行重跑' : '重試'", "B21"),
     ("〔放行重跑〕", "views.js", "? '放行重跑' : '重試'", "B21"),
     (
-        "〔這幾句不用了，放行重跑〕",
+        "〔忽略留言並放行重跑〕",
         "text.js",
-        "`這幾句不用了，${label}`",
+        "`忽略留言並${label}`",
         "B21",
     ),
     (
-        "〔這幾句不用了，重試〕",
+        "〔忽略留言並重試〕",
         "text.js",
-        "`這幾句不用了，${label}`",
+        "`忽略留言並${label}`",
         "B21",
     ),
 ];
@@ -1018,11 +1015,11 @@ fn every_button_the_guide_names_can_be_pressed_now() {
     assert!(wrong.is_empty(), "面板上現在按不下：\n{}", wrong.join("\n"));
     for want in [
         "〔合併〕",
-        "〔送回去修〕",
+        "〔送回修正〕",
         "〔重試〕",
-        "〔改完成條件〕",
+        "〔修改完成條件〕",
         "〔退回重寫〕",
-        "〔收掉〕",
+        "〔接受結論〕",
     ] {
         assert!(pressed.contains(want), "沒有一件叫他按{want}：{pressed:?}");
     }
@@ -1044,7 +1041,7 @@ fn the_guide_settles_first_when_a_merge_press_would_be_refused() {
     fail_the_merge(&w, failed);
     let first = "還有沒談定的，先跟他談定，談定之前要合的那顆按了不收；談定後，";
     for (job, press) in [
-        (gate, "同意按〔合併〕，要改按〔退回去修〕"),
+        (gate, "同意按〔合併〕，要改按〔退回修改〕"),
         (unpressed, "同意按〔合併〕"),
         (failed, "再試按〔重試〕"),
     ] {
@@ -1155,7 +1152,7 @@ fn a_merge_that_failed_points_at_a_way_that_exists() {
     w.exec(sql, [paused]);
     let chat = "只存筆記不會改，請他先在〔對話〕說，";
     let then =
-        "按〔重試〕（有的時候那顆叫〔放行重跑〕，看卡上寫哪個），再停到合併那關時按〔退回去修〕。";
+        "按〔重試〕（有的時候那顆叫〔放行重跑〕，看卡上寫哪個），再停到合併那關時按〔退回修改〕。";
     for (job, want) in [
         (failed, format!("{chat}{then}")),
         (paused, format!("{chat}開始這件之後{then}")),
@@ -1164,7 +1161,7 @@ fn a_merge_that_failed_points_at_a_way_that_exists() {
         let said = takeover(&w.db, &job.to_string()).1;
         let how = part(&said, "怎麼帶使用者談");
         assert!(how.trim_end().ends_with(&format!("- {want}")), "{how}");
-        assert!(!how.contains("〔送回去修〕"), "{how}");
+        assert!(!how.contains("〔送回修正〕"), "{how}");
     }
 }
 
@@ -1409,13 +1406,13 @@ fn saving_says_when_no_ai_will_follow_it() {
     let unread = "下次接手會先看到。";
     let mut unheard = Vec::new();
     for (key, want) in [
-        ("confirm_direction", gate("改方向")),
-        ("confirm_start", gate("改方向")),
-        ("mockup", gate("送意見")),
+        ("confirm_direction", gate("修改方向")),
+        ("confirm_start", gate("修改方向")),
+        ("mockup", gate("送出意見")),
         ("approve_plan", gate("退回重寫")),
         ("first_take", gate("退回重做")),
-        ("ci_files", gate("退回重改")),
-        ("merge", gate("退回去修")),
+        ("ci_files", gate("退回修改")),
+        ("merge", gate("退回修改")),
         ("conclusion", gate("退回重寫")),
         // 面板上沒有退回那顆，只有往下走與放棄。
         ("gate_unknown", format!("{chat}。")),
@@ -1427,7 +1424,7 @@ fn saving_says_when_no_ai_will_follow_it() {
         ),
         (
             "merge_other",
-            "只存筆記不會改，請他先在〔對話〕說，再按〔送回去修〕。".to_string(),
+            "只存筆記不會改，請他先在〔對話〕說，再按〔送回修正〕。".to_string(),
         ),
         ("merge_outside", over.clone()),
         ("wrap_up", over),
@@ -1643,7 +1640,7 @@ fn saving_warns_first_when_the_plan_will_not_stop() {
     grant(&w, reviewing, "through");
     pass(&w, reviewing);
     jobs.push((reviewing, written));
-    // 統籌工作勾著〔子線計畫審過就直接做〕，底下的這件自己沒有勾。
+    // 統籌工作勾著〔子工作計畫審查通過後直接執行〕，底下的這件自己沒有勾。
     let lead = w.open("lead", "門市庫存上線", LEAD, true);
     let kid = foreman::store::NewJob {
         snapshot: store_common::snapshot_of(PLAN_REVIEW, "審一次，交 `look_first`。"),
@@ -1790,15 +1787,15 @@ fn the_guide_lists_what_is_left_to_settle() {
     for (job, then) in [
         (
             wrap,
-            "補完之後：還有 1 件談定的事沒交代，補完之後就自己結束",
+            "補完之後：尚有 1 項已定案事項未交代，補齊後即自動結束",
         ),
         (
             later,
-            "補完之後：還有 1 件談定的事沒交代，補完之後拉回本週按開始就結束",
+            "補完之後：尚有 1 項已定案事項未交代，補齊後移回本週並按開始即可結束",
         ),
         (
             lead,
-            "補完之後：還有 1 件談定的事沒交代，補完之後再按一次〔結束這件〕",
+            "補完之後：尚有 1 項已定案事項未交代，補齊後再按一次〔結束工作〕",
         ),
     ] {
         let (code, all) = takeover(&w.db, &job.to_string());
@@ -1844,7 +1841,7 @@ fn settle_at_end_the_guide_says_why_the_hand_in_was_not_kept() {
     let how = part(&all, "怎麼帶使用者談");
     assert!(
         how.contains(&format!(
-            "最後一格的 AI 交的去處沒存進去：{why}。還有 1 件談定的事沒交代，補完之後就自己結束"
+            "最後一步的 AI 提交的去處未儲存：{why}。尚有 1 項已定案事項未交代，補齊後即自動結束"
         )),
         "{how}"
     );
@@ -1944,13 +1941,13 @@ fn settle_at_close_the_guide_says_closing_writes_it() {
     let went = part(&all, "談定的去了哪裡");
     assert!(
         went.contains("S1 庫存只顯示有或沒有（")
-            && went.contains("：結論那段有寫，按〔收掉〕就寫進去"),
+            && went.contains("：結論那段有寫，按〔接受結論〕就寫進去"),
         "{went}"
     );
-    let guide = "上面清單標「按〔收掉〕就寫進去」的不用補";
+    let guide = "上面清單標「按〔接受結論〕就寫進去」的不用補";
     assert_eq!(all.matches(guide).count(), 1, "{all}");
     assert!(
-        !all.contains("結論最後那段寫了其中"),
+        !all.contains("結論最後一段已寫明其中"),
         "不該另印整句進度：{all}"
     );
     let (_, all) = takeover(&w.db, &bare.to_string());

@@ -264,19 +264,19 @@ pub struct Now<'a> {
     pub no_copy: Option<&'static str>,
 }
 
-pub const MERGED: &str = "這件已經合併了。改選會另開一件工作去改。";
-pub const DONE: &str = "這件已經做完了。改選會另開一件工作去改。";
-pub const MERGING: &str = "正在合併，這時候改不了";
-pub const WRAPPED: &str = "這件已經收尾了。改選會另開一件工作去改。";
-pub const DROPPED: &str = "這件放棄了，要再做請按〔重新開啟〕";
+pub const MERGED: &str = "此工作已合併。變更選項將另建一件工作處理。";
+pub const DONE: &str = "此工作已完成。變更選項將另建一件工作處理。";
+pub const MERGING: &str = "正在合併，目前無法修改";
+pub const WRAPPED: &str = "此工作已收尾。變更選項將另建一件工作處理。";
+pub const DROPPED: &str = "此工作已放棄，如需繼續請按〔重新開啟〕";
 /// 合併後改選另開時，選項帶去向（先不做、暫停）不收：那是對原本那件的處置，合併後沒意義。
-pub const GOES_LATER: &str = "這個選項在合併後沒意義，不能選";
-pub const RESUME: &str = "先恢復再改";
-pub const CHILDREN: &str = "開出去的工作還在做，做完再改";
-pub const STUCK: &str = "先處理卡在上面的那件事再改";
-pub const GONE: &str = "步驟換過了，請直接在〔對話〕說";
-pub const OTHER: &str = "AI 正在等你答另一題，先答那題再改";
-pub const NEWER: &str = "這題 AI 後來又問了一次，改最新那筆";
+pub const GOES_LATER: &str = "此選項在合併後不適用，無法選擇";
+pub const RESUME: &str = "請先恢復工作再修改";
+pub const CHILDREN: &str = "子工作尚未完成，完成後再修改";
+pub const STUCK: &str = "請先處理此工作目前待處理的事項再修改";
+pub const GONE: &str = "步驟已變更，請直接在〔對話〕說明";
+pub const OTHER: &str = "AI 正在等待另一題的回答，請先回答該題再修改";
+pub const NEWER: &str = "此題 AI 之後又問了一次，請修改最新的那筆";
 
 /// 「同一句題目有較新、而且答了的一列」（表名要叫 `q`）：`superseded`、`for_order`、合併卡（`facts.rs` 的 `defaulted`）共用，
 /// 三處對「較新的列」說法才一致。不算還沒答的：現在這次執行還在等的那列由 `asked_again_now` 另外擋，

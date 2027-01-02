@@ -1,4 +1,4 @@
-// 新面板〔還沒開成工作的事〕怎麼分組、預設攤開哪一組、記一句送什麼。
+// 新面板〔尚未建立工作的事項〕怎麼分組、預設攤開哪一組、記一句送什麼。
 // 守不到：畫上畫面的樣子、按了送出與清單跟著變（web-check-work.mjs 守）、後端收不收（tests/store_notes.rs 守）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,7 +29,7 @@ test('預設攤開看板正選的那個專案；選全部、或那個專案沒�
   assert.deepEqual(noteGroupsOf({ notes: [note(1, 'vfa', 1), note(2, null, 2)] }, { project: '沒寫專案' }).filter((g) => g.open).map((g) => g.name), []);
 });
 
-test('〔帶我討論〕那句：照組帶 --project 或 --no-project，資料檔不在平常位置時帶 --db，引號包得住', () => {
+test('〔引導討論〕那句：照組帶 --project 或 --no-project，資料檔不在平常位置時帶 --db，引號包得住', () => {
   const groups = noteGroupsOf({ notes: [note(1, 'vfa', 1), note(2, 'vfa', 2), note(3, null, 3)] }, { project: null });
   assert.equal(talkLine(groups[0], null), '跑 foreman note discuss --project \'vfa\'，照它印的帶我把 vfa 還沒開成工作的 2 條一次看完');
   assert.equal(talkLine(groups[1], { exe: null, db: null }), `跑 foreman note discuss --no-project，照它印的帶我把 ${NO_PROJECT} 還沒開成工作的 1 條一次看完`);
@@ -54,14 +54,14 @@ test('記一句：沒寫字不送；選不分專案不帶 project，不然後端
   assert.deepEqual(noteInput('一句', ''), { text: '一句' });
 });
 
-test('放在哪個專案：〔新增工作〕的專案名單加不分專案；new_job 是 null 時只有不分專案', () => {
+test('所屬專案：〔新增工作〕的專案名單加不分專案；new_job 是 null 時只有不分專案', () => {
   const s = { new_job: { projects: [{ name: 'findmybook', why: null, line: null }, { name: 'vfa', why: '還不能開', line: null }], types: ['topic'], mainlines: [] } };
   assert.deepEqual(placesOf(s).map(([, t]) => t), ['findmybook', 'vfa', NO_PROJECT]);
   assert.deepEqual(placesOf({ new_job: null }).map(([, t]) => t), [NO_PROJECT]);
 });
 
-test('入口有〔還沒開成工作的事〕；每一份假資料的件數等於各組加總', async () => {
-  assert.ok(ENTRIES.some((e) => e.key === 'notes' && e.name === '還沒開成工作的事'));
+test('入口有〔尚未建立工作的事項〕；每一份假資料的件數等於各組加總', async () => {
+  assert.ok(ENTRIES.some((e) => e.key === 'notes' && e.name === '尚未建立工作的事項'));
   const dir = new URL('../fixtures/', import.meta.url);
   let seen = 0;
   for (const f of (await readdir(dir)).filter((x) => x.endsWith('.json'))) {

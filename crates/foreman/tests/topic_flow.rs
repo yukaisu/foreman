@@ -1,7 +1,7 @@
 //! 討論那份步驟表（`tables/topic.toml`）從開始走到收掉：AI 說看法 → 停下等你 → 回一句再說 → 談完了 → 結論 →
 //! 停下等你看過 → 退回重寫 → 收掉。
 //!
-//! 守的：來回那幾格，你說的每一句只交給 AI 一次、接的是同一段對話，寫結論那格再全部列一遍；在〔對話〕打一句等於按〔回一句〕；舊畫面按〔談完了〕不算；
+//! 守的：來回那幾格，你說的每一句只交給 AI 一次、接的是同一段對話，寫結論那格再全部列一遍；在〔對話〕打一句等於按〔回覆〕；舊畫面按〔結束討論〕不算；
 //! AI 複製專案進自己的資料夾、沒列改了哪些檔也不會停；寫好結論不會自己收，
 //! 退回的那句與寫結論途中才到的那句重寫時都讀得到、結論檔換成新的，舊的那版看過不算；全程沒有分支與 PR；專案沒登記的也開得了、暫停得了、放棄收得掉。
 //! 邊界：見 `take_common`（真的步驟表、提示詞、巡查、工人，假的只有 AI）。
@@ -50,7 +50,7 @@ fn a_discussion_goes_back_and_forth_and_ends_with_a_conclusion() {
     assert_eq!(rig.row(job)["ai"]["chat_mode"], "reply");
     let old = rig.row(job)["buttons"]["B19"]["check"].clone();
 
-    // 按〔回一句〕：同一段對話、那句只出現一次、上一輪交的檔放回來給它。
+    // 按〔回覆〕：同一段對話、那句只出現一次、上一輪交的檔放回來給它。
     let sent = rig.press(job, "B20", "take_comment", json!({"text": "只換排序呢"}));
     assert_eq!(sent["ok"], true, "{sent}");
     rig.until_look(job);
@@ -61,12 +61,12 @@ fn a_discussion_goes_back_and_forth_and_ends_with_a_conclusion() {
         "{second}"
     );
 
-    // 舊畫面按〔談完了〕：不算，還停在這關。
+    // 舊畫面按〔結束討論〕：不算，還停在這關。
     let stale = rig.press_seen(job, ("B19", "take_accept"), old, Value::Null);
     assert_eq!(stale["error"], "stale", "{stale}");
     rig.until_look(job);
 
-    // 在〔對話〕打一句，跟按〔回一句〕一樣；前面說過的不再帶一次。
+    // 在〔對話〕打一句，跟按〔回覆〕一樣；前面說過的不再帶一次。
     let said = rig.press(job, "B37", "chat_send", json!({"text": "先放著吧"}));
     assert_eq!(said["ok"], true, "{said}");
     rig.until_look(job);
@@ -74,7 +74,7 @@ fn a_discussion_goes_back_and_forth_and_ends_with_a_conclusion() {
     assert_eq!(third.matches("先放著吧").count(), 1, "{third}");
     assert!(!third.contains("只換排序呢"), "{third}");
 
-    // AI 交完才到的一句（還沒送到）：按〔談完了〕時一起帶給寫結論的那格。
+    // AI 交完才到的一句（還沒送到）：按〔結束討論〕時一起帶給寫結論的那格。
     let late = "記得寫為什麼";
     let say = |rig: &Rig, text: &str| {
         let (text, now) = (text.to_string(), cmd_job::now());

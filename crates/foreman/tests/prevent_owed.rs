@@ -108,7 +108,7 @@ fn no_mainline_is_listed_not_retried() {
     let listed = t.reader().prevent_failed().unwrap();
     assert_eq!(listed[0].job, job);
     let why = listed[0].why.clone().unwrap();
-    assert!(why.contains("認不出主線"), "{why}");
+    assert!(why.contains("無法辨識主線"), "{why}");
     t.now += 60 * 60 * 1000;
     assert_eq!(ask(&mut t), None, "過了一小時也不自己重試");
     // 補登專案那條、按〔再補答一次〕：開得出來，掛在那條。
@@ -197,7 +197,7 @@ fn failed_twice_stays_listed() {
     let again = ask(&mut t).expect("沒再問一次");
     t.drop_why(again, "不要補了");
     assert_eq!(state(&t, job).as_deref(), Some("failed"));
-    // 〔不用補〕才離開。
+    // 〔無需補答〕才離開。
     t.act(PreventWrite::Waive { job }).unwrap();
     assert_eq!(
         (t.owed(), t.answer(job).unwrap().how.as_str()),

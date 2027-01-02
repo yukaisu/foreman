@@ -82,7 +82,7 @@ test('從左欄點都停在最新那天；拿到內容才送看過，送的是�
   const [old, fresh] = ['2026-12-08', '2026-12-09'];
   show({ date: old, count: 1, seen: false, note: null });
   await open();
-  assert.match(text(), /拿不到這件的內容/);
+  assert.match(text(), /無法取得內容/);
   assert.deepEqual(seen(), [], '拿不到內容不送');
 
   panels = { [old]: { items: [item()] } };
@@ -115,7 +115,7 @@ test('切到還沒看過的別天：送的是那天，不是最新那天', async
   assert.deepEqual(seen(), [latest, before]);
 });
 
-test('上面那行：今天的還沒出只寫在最新那天；那天自己的另寫一行，有寫就不寫「這天沒有東西」', async () => {
+test('上面那行：今天的還沒出只寫在最新那天；那天自己的另寫一行，有寫就不寫「當日沒有內容」', async () => {
   const [latest, before] = ['2026-11-02', '2026-11-01'];
   panels = { [latest]: { items: [item()], note: '另有 3 則掃過但沒選。' }, [before]: { items: [], note: null } };
   show({ date: latest, count: 1, seen: true, note: '今天的還沒出。' });
@@ -124,17 +124,17 @@ test('上面那行：今天的還沒出只寫在最新那天；那天自己的�
   showTab(before);
   await wait();
   assert.doesNotMatch(text(), /還沒出|另有/);
-  assert.match(text(), /這天沒有東西/);
+  assert.match(text(), /當日沒有內容/);
 
   closePanel();
   show({ date: null, count: 0, seen: true, note: '找不到放每日整理的資料夾：/x。' });
   await open();
   assert.match(text(), /找不到放每日整理的資料夾：\/x。/);
-  assert.doesNotMatch(text(), /還沒有每日整理/);
+  assert.doesNotMatch(text(), /尚無每日整理/);
   closePanel();
   show(null);
   await open();
-  assert.match(text(), /還沒有每日整理。/);
+  assert.match(text(), /尚無每日整理。/);
 });
 
 test('那天的檔壞掉時不送看過：檔修好、同一頁再點左欄才送，黃點才消得掉', async () => {
@@ -143,7 +143,7 @@ test('那天的檔壞掉時不送看過：檔修好、同一頁再點左欄才�
   show({ date: day, count: 0, seen: true, note: null });
   await open();
   assert.match(text(), /讀不了/);
-  assert.doesNotMatch(text(), /這天沒有東西/);
+  assert.doesNotMatch(text(), /當日沒有內容/);
   assert.deepEqual(seen(), []);
   panels = { [day]: { items: [item()] } };
   view.snapshot.digest = { date: day, count: 1, seen: false, note: null };
@@ -165,7 +165,7 @@ test('反應鈕送的是按完要開還是關；〔現在就想試〕真的新�
   await open();
   reply = { ...OK, job: { id: 77, title: 'x', place: 'later' } };
   assert.deepEqual(await press('1-now'), { item: 1, reaction: 'now', on: true });
-  assert.match(text(), /已放到「以後」，按〔開始〕才會查/);
+  assert.match(text(), /已放到「延後」，按〔開始〕才會查/);
   // 加進那天已經開的那件：寫加進哪件，不寫成新開。
   panels = { [day]: { items: [item()] } };
   await open();

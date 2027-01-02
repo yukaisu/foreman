@@ -1,4 +1,4 @@
-//! 記下的事的三顆按鈕按下去做什麼：〔記下〕（B01 `note_add`）、〔劃掉〕（B48 `note_delete`）、〔拿回來〕（B48 `note_restore`）。
+//! 記下的事的三顆按鈕按下去做什麼：〔記下〕（B01 `note_add`）、〔移除〕（B48 `note_delete`）、〔取回〕（B48 `note_restore`）。
 //! 由 `web/press/outer.rs` 轉過來；收不收、寫什麼都在 `store/notes.rs`，這裡只讀送出的內容。
 //! 三顆都不屬於哪件工作：`job`、`version`、`check` 都是 null，是哪一條放在 `input.note`。
 
@@ -46,17 +46,17 @@ pub fn press(h: &Handle, action: &str, input: &Value) -> Result<i64, Bad> {
     let note = || {
         input["note"]
             .as_i64()
-            .ok_or(Bad::Sent("送出的內容沒寫是哪一條"))
+            .ok_or(Bad::Sent("送出內容缺少項目編號"))
     };
     let w = match action {
         "note_add" => {
             let Some(text) = input["text"].as_str() else {
-                return Err(Bad::Sent("送出的內容沒寫要記什麼"));
+                return Err(Bad::Sent("送出內容缺少要記錄的文字"));
             };
             let project = match &input["project"] {
                 Value::Null => None,
                 Value::String(p) => Some(p.clone()),
-                _ => return Err(Bad::Sent("送出的專案不是字串")),
+                _ => return Err(Bad::Sent("送出內容的專案格式錯誤")),
             };
             let text = text.to_string();
             NoteWrite::Add { text, project, by }
@@ -67,7 +67,7 @@ pub fn press(h: &Handle, action: &str, input: &Value) -> Result<i64, Bad> {
             by,
         },
         "note_restore" => NoteWrite::Restore { note: note()?, by },
-        _ => return Err(Bad::Sent("記下的事沒有這個動作")),
+        _ => return Err(Bad::Sent("記下的事不支援此動作")),
     };
     match h.note(w).map_err(Bad::Store)? {
         NoteDone::Done(id) => Ok(id),

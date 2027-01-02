@@ -87,7 +87,7 @@ fn check_opens_a_job_with_the_proof_line() {
     let bare = rig("check-bare");
     bare.done_with("甲", vec![seen("字被切掉")]);
     let why = refused(bare.check(bare.items()[0].id));
-    assert!(why.contains("還沒發布"), "{why}");
+    assert!(why.contains("尚未發布"), "{why}");
     assert_eq!(bare.items()[0].state, "open");
     the_plan_step_cannot_drop_the_proof_line();
 }
@@ -260,7 +260,7 @@ fn merged_away_says_the_code_of_the_other_job() {
     conn.execute(sql, [into]).unwrap();
     t.merge(job, into);
     let note = t.item(id).note.unwrap();
-    assert!(note.contains("併進工作 C903 了"), "{note}");
+    assert!(note.contains("已併入工作 C903"), "{note}");
 }
 
 /// 四種各一列（沒達到分「沒達到」「看不出來」兩列）：達到才結案，沒達到、那條被拿掉、放棄都回到等你決定並寫原因。
@@ -269,10 +269,10 @@ fn closes_only_when_proven() {
     let must = vec!["別的條件".to_string(), CHECK_MUST.to_string()];
     let rows: [(&str, &str); 5] = [
         ("proven", ""),
-        ("not_met", "沒有判那一條達到"),
-        ("cant_tell", "沒有判那一條達到"),
-        ("removed", "被拿掉了"),
-        ("dropped", "放棄了：先不做"),
+        ("not_met", "判定該條件未達成"),
+        ("cant_tell", "判定該條件未達成"),
+        ("removed", "已被移除"),
+        ("dropped", "已放棄：先不做"),
     ];
     for (how, why) in rows {
         let (t, id) = ready(&format!("close-{how}"));
@@ -345,7 +345,7 @@ fn project_rule_goes_through_a_small_fix() {
     );
     // 已經合進程式的沒有拿回來。
     let why = refused(t.back(id));
-    assert!(why.contains("另開一件工作"), "{why}");
+    assert!(why.contains("另建工作"), "{why}");
 }
 
 /// 每個專案都用得到的規則：按下就寫好，之後派的每一格題目都有那一句，含叫統籌工作的 AI 起來看的那種。
@@ -437,9 +437,9 @@ fn rule_is_one_short_line() {
     let long = "字".repeat(201);
     for at in [RuleAt::All, RuleAt::Project(None)] {
         for (text, why) in [
-            ("第一行\n第二行", "規則有換行，只收一行"),
-            (" \n ", "規則是空的，要寫一句"),
-            (&long, "規則有 201 個字，最多 200 字"),
+            ("第一行\n第二行", "規則須為單行"),
+            (" \n ", "請輸入規則內容"),
+            (&long, "規則共 201 字，上限 200 字"),
         ] {
             let told = refused(t.rule(id, text, at.clone()));
             assert!(told.contains(why), "{told}");
@@ -485,7 +485,7 @@ fn taking_back_returns_it() {
     open(&t);
     assert_eq!(t.reader().shared_rules().unwrap(), [] as [String; 0]);
     let job: JobId = t.check(id).unwrap().opened.unwrap();
-    assert!(refused(t.back(id)).contains("放棄那件工作就會回來"));
+    assert!(refused(t.back(id)).contains("放棄該工作後才會移回"));
     t.drop_why(job, "先不做");
     open(&t);
     // 沒從頭看過的那一版不收：別的分頁剛改過。

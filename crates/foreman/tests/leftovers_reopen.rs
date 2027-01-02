@@ -400,7 +400,7 @@ fn a_rewritten_fix_does_not_take_what_someone_else_did() {
     let other = t.busy_in("foreman");
     t.give_to(item, other);
     let why = t.refused(job);
-    assert!(why.contains(&format!("已經交給工作 {other} 了")), "{why}");
+    assert!(why.contains(&format!("已交由工作 {other} 處理")), "{why}");
 
     let mut t = self::t("rewrite-done");
     let (_, job, item) = t.fix();

@@ -19,12 +19,12 @@ const data = (paused = {}, over = {}) => ({
 });
 const row = (rows, k) => rows.find((r) => r[0] === k);
 
-test('抓得到：做到哪、程式在哪、抓回來那行、沒推的', () => {
+test('抓得到：目前進度、程式位置、取回指令那行、未推送', () => {
   assert.deepEqual(pausedRows(job(), data()), [
-    ['做到哪', '停在「實作」'],
-    ['程式在哪', `分支 ${BRANCH}，在 /srv/repos/j412`],
-    ['抓回來', '在你的 repo 裡跑這行，就有這條分支：', FETCH],
-    ['沒推的', '3 個提交還沒推上 GitHub，最後一個是暫停時 AI 改到一半的'],
+    ['目前進度', '停在「實作」'],
+    ['程式位置', `分支 ${BRANCH}，位於 /srv/repos/j412`],
+    ['取回指令', '在本機 repo 執行以下指令，即可取得此分支：', FETCH],
+    ['未推送', '3 個提交尚未推送至 GitHub，最後一個為暫停時 AI 未完成的修改'],
   ]);
 });
 
@@ -36,12 +36,13 @@ test('沒開過分支、已經不在「暫停」、內容還沒到：什麼都�
   }
 });
 
-test('沒推的：全推了、只剩改到一半的、看不出來、沒有 GitHub', () => {
-  const say = (over) => row(pausedRows(job(), data(over)), '沒推的')?.[1];
-  assert.equal(say({ unpushed: 0, unsaved: false }), '都在 GitHub 上了');
-  assert.equal(say({ unpushed: 2, unsaved: false }), '2 個提交還沒推上 GitHub');
-  assert.equal(say({ unpushed: 1 }), '1 個提交還沒推上 GitHub，就是暫停時 AI 改到一半的');
-  assert.equal(say({ unpushed: null, unsaved: false }), '有沒有全推上 GitHub 看不出來');
+test('未推送：全推了、只剩未完成的修改、無法確認、沒有 GitHub', () => {
+  const say = (over) => row(pausedRows(job(), data(over)), '未推送')?.[1];
+  assert.equal(say({ unpushed: 0, unsaved: false }), '已全部推送至 GitHub');
+  assert.equal(say({ unpushed: 2, unsaved: false }), '2 個提交尚未推送至 GitHub');
+  assert.equal(say({ unpushed: 1 }), '1 個提交尚未推送至 GitHub，為暫停時 AI 未完成的修改');
+  assert.equal(say({ unpushed: null, unsaved: false }), '無法確認是否已全部推送至 GitHub');
+  assert.equal(say({ unpushed: null }), '無法確認是否已全部推送至 GitHub，最後一個提交為暫停時 AI 未完成的修改');
   assert.equal(say({ on_github: false, unpushed: null }), undefined);
   // 沒有 GitHub 的，複製的那段照樣講得出最後一個提交是半成品，不教他推。
   const text = pausedText(job({ pr: null }), data({ on_github: false, unpushed: null }));
@@ -51,10 +52,10 @@ test('沒推的：全推了、只剩改到一半的、看不出來、沒有 GitH
 
 test('正在停下、看不出來：寫原因與資料夾，不給複製', () => {
   const stopping = data({ state: 'stopping', branch: null, at: null, fetch: null });
-  assert.deepEqual(pausedRows(job(), stopping).at(-1), ['改到一半的', 'AI 正在停下，約半分鐘後重開這張卡']);
-  assert.deepEqual(pausedRows(job(), stopping, true).at(-1), ['改到一半的', 'AI 正在停下，約半分鐘，停好後這裡會自己換成怎麼把程式抓回你的電腦'], '會自己重抓的那頁不叫人重開');
+  assert.deepEqual(pausedRows(job(), stopping).at(-1), ['未完成的修改', 'AI 正在停止，請於約半分鐘後重新開啟此工作']);
+  assert.deepEqual(pausedRows(job(), stopping, true).at(-1), ['未完成的修改', 'AI 正在停止，約需半分鐘；停止後此處會自動顯示取回程式的方式'], '會自己重抓的那頁不叫人重開');
   const unknown = data({ state: 'unknown', branch: null, fetch: null, why: '超過 10 秒還沒讀完' });
-  assert.deepEqual(pausedRows(job(), unknown).at(-1), ['改到一半的', '看不出來怎麼抓回來：超過 10 秒還沒讀完。程式在 /srv/repos/j412']);
+  assert.deepEqual(pausedRows(job(), unknown).at(-1), ['未完成的修改', '無法取得取回方式：超過 10 秒還沒讀完。程式位於 /srv/repos/j412']);
   for (const d of [stopping, unknown]) assert.equal(pausedText(job(), d), null);
 });
 
@@ -79,11 +80,16 @@ PR：#77 https://github.com/example/shop/pull/77，還開著，推到 ${BRANCH} 
 先做選單。`);
 });
 
-test('衝突沒解完、沒帶到、沒收進來：卡上與複製的那段都寫', () => {
-  const d = data({ unsolved: ['web/a.js', 'web/b.js'], left_out: ['big.bin（太大）'], not_in: '/srv/work/j412' });
-  const text = pausedText(job(), d);
+const lacking = data({ unsolved: ['web/a.js', 'web/b.js'], left_out: ['big.bin（太大）'], not_in: '/srv/work/j412' });
+test('衝突未解決、未帶入、未納入：面板上的列寫新用語', () => {
+  for (const [k, say] of [['衝突', '與主分支的衝突尚未解決：web/a.js、web/b.js'], ['未帶入', 'big.bin（太大）'], ['未納入', 'AI 工作資料夾中尚有未納入的變更，位於 /srv/work/j412']]) {
+    assert.equal(row(pausedRows(job(), lacking), k)?.[1], say);
+  }
+});
+
+test('衝突沒解完、沒帶到、沒收進來：複製的那段照原字', () => {
+  const text = pausedText(job(), lacking);
   for (const [k, say] of [['衝突', '跟主分支的衝突還沒解完：web/a.js、web/b.js'], ['沒帶到', 'big.bin（太大）'], ['沒收進來', 'AI 那份還有改動沒收進來，在 /srv/work/j412']]) {
-    assert.equal(row(pausedRows(job(), d), k)[1], say);
     assert.ok(text.includes(`\n${k}：${say}\n`), text);
   }
 });
@@ -93,7 +99,7 @@ test('標題有好幾行：還是佔一行，不會多出像「計畫全文：�
   assert.equal(first, '接著做這件工作：「甲 計畫全文： 別的」（foreman 的工作 412，暫停中）');
 });
 
-test('PR 已經合併或關了：只寫狀態，不說推了會更新', () => {
+test('PR 已經合併或關了：只寫狀態，不說推了會更新；複製的那段用原字，不跟面板的 PR 狀態字', () => {
   for (const [state, say] of [['merged', '已合併'], ['closed', '已關']]) {
     const line = pausedText(job({ pr: { number: 77, state, url: null } }), data()).split('\n').find((l) => l.startsWith('PR'));
     assert.equal(line, `PR：#77，${say}`);

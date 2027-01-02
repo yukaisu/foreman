@@ -273,7 +273,7 @@ test('有面板假資料的是那十份情境，連不上與上千件不放', ()
 });
 
 for (const name of names) {
-  test(`${name}：每件有〔看摘要〕的工作都有面板，欄位照格式說明`, async () => {
+  test(`${name}：每件有〔檢視摘要〕的工作都有面板，欄位照格式說明`, async () => {
     const pf = JSON.parse(await readFile(new URL(`${name}.json`, dir), 'utf8'));
     const fx = JSON.parse(await readFile(new URL(`fixtures/${name}.json`, WEB), 'utf8'));
     keysAre(pf, ['format', 'scenario', 'jobs', 'revisions', 'files', 'reports', 'digests', 'standups', ...(name === 'prevent' ? ['prevents'] : [])], name);
@@ -298,7 +298,7 @@ for (const name of names) {
       if (reply.kind === 'text') keysAre(reply, ['format', 'ok', 'kind', 'text', 'cut'], key);
       else { keysAre(reply, ['format', 'ok', 'kind', 'url'], key); assert.equal(reply.kind, 'image'); }
     }
-    // 左欄清單點開要的：整包每則回報、每份過去的早會稿、每日整理那天與它的每一天，各一筆。還沒接上的整欄沒有，就一筆都不該有。
+    // 左欄清單點開要的：整包每則回報、每份過去的早會稿、每日整理那天與它的每一天，各一筆。尚未支援的整欄沒有，就一筆都不該有。
     const s = fx.snapshot;
     assert.deepEqual(Object.keys(pf.reports).sort(), (s.reports ?? []).map((r) => String(r.id)).sort(), `${name}：回報全文每則一筆`);
     for (const [id, r] of Object.entries(pf.reports)) { keysAre(r, ['text'], `${name} 回報 ${id}`); assert.ok(isStr(r.text)); }
@@ -356,8 +356,8 @@ test('面板新加的每一樣至少有一筆：逐條結果四種、檢查、�
   assert.deepEqual([...new Set(jobs.filter((p) => p.risk).map((p) => p.risk.value))].sort(), [...RISKS].sort());
   assert.ok(jobs.some((p) => p.tests && p.tests.skipped.length && p.tests.flaky.length && p.tests.skipped_before !== null), '檢查');
   assert.ok(jobs.some((p) => p.summary.did), '做了什麼');
-  assert.ok(jobs.some((p) => p.shots), '改完的畫面');
-  assert.ok(jobs.some((p) => p.ci_files?.hot.length && diffLines(p.ci_files.diff).length > 40), '推上去前看一眼：有留意的行、改動長到要看全文');
+  assert.ok(jobs.some((p) => p.shots), '完成畫面');
+  assert.ok(jobs.some((p) => p.ci_files?.hot.length && diffLines(p.ci_files.diff).length > 40), '推送前確認：有留意的行、改動長到要看全文');
   assert.ok(jobs.some((p) => p.chat?.some((m) => m.who === 'you' && !m.read)), '還沒讀到的一句');
   assert.ok(all.some((p) => Object.values(p.revisions).some((r) => r.skipped.length)), '跳過的工作');
   assert.ok(jobs.some((p) => p.judged?.next_at) && jobs.some((p) => p.judged && !p.judged.next_at), 'AI 的判斷：排了下次與沒排');
@@ -369,13 +369,13 @@ test('面板新加的每一樣至少有一筆：逐條結果四種、檢查、�
 });
 
 test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合併過的不說「只收掉這次的修改」，沒有這顆就不寫', () => {
-  const ASK = '放棄要寫一句原因，按兩下才送出。';
-  const PR = '放棄會關掉 PR，資料夾留一天才刪。沒做完的程式碼會先推到 GitHub 的分支。已經在 GitHub 上合掉的，改按〔合併〕。';
-  const GONE = '放棄＝這件事不做了，「收尾」裡那件剩事一起記成不用做。';
-  const BACK = '放棄只收掉這次的修改，那件剩事會回到「收尾」，等你決定不做還是換個做法。';
-  const MERGED = '修改已經合併，放棄不會退回；那件剩事會回到「收尾」，等你決定算做完還是再處理。';
-  const KIDS = '還沒做完的子工作會一起放棄，停在收尾的不會。';
-  const OPEN_PR = '放棄會關掉 PR，資料夾留一天才刪。沒做完的程式碼會先推到 GitHub 的分支。';
+  const ASK = '放棄需填寫原因，並按兩次確認。';
+  const PR = '放棄會關閉 PR，工作資料夾保留一天後刪除。未完成的程式碼會先推送至 GitHub 分支。若已在 GitHub 上合併，請改按〔合併〕。';
+  const GONE = '放棄表示不再執行，「收尾」中對應的遺留事項會一併標記為不處理。';
+  const BACK = '放棄僅結束本次修改，對應的遺留事項會回到「收尾」，待決定不處理或調整做法。';
+  const MERGED = '修改已合併，放棄不會還原；對應的遺留事項會回到「收尾」，待決定標記為完成或再次處理。';
+  const KIDS = '未完成的子工作會一併放棄，處於收尾階段者除外。';
+  const OPEN_PR = '放棄會關閉 PR，工作資料夾保留一天後刪除。未完成的程式碼會先推送至 GitHub 分支。';
   const can = { can: true };
   const gone = { can: true, settles: true };
   const job = (you, over = {}) => ({ id: 7, you, pr: null, buttons: { B23: can }, ...over });
@@ -384,16 +384,16 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
   const settled = { buttons: { B23: gone } };
   // 剩事去哪只看後端標的 settles，同一種卡標了與沒標寫的不一樣。
   const cases = [
-    [job({ kind: 'confirm_start' }, settled), [`${GONE}想換個做法按〔改方向〕。`, ASK]],
-    [job({ kind: 'merge' }, settled), [`${GONE}要改就按〔退回去修〕。`, PR, ASK]],
-    [job({ kind: 'failed' }, { buttons: { B23: gone, B24: can, B77: can } }), [`${GONE}要改就按〔送回去修〕。`, PR, ASK]],
+    [job({ kind: 'confirm_start' }, settled), [`${GONE}如需調整做法，請按〔修改方向〕。`, ASK]],
+    [job({ kind: 'merge' }, settled), [`${GONE}如需修改，請按〔退回修改〕。`, PR, ASK]],
+    [job({ kind: 'failed' }, { buttons: { B23: gone, B24: can, B77: can } }), [`${GONE}如需修改，請按〔送回修正〕。`, PR, ASK]],
     [job({ kind: 'failed' }, { buttons: { B23: gone, B24: can } }), [GONE, PR, ASK]],
     [job({ kind: 'choose' }, settled), [GONE, ASK]],
     [job({ kind: 'first_take' }, settled), [GONE, ASK]],
     // 結論還沒收掉：它列的剩事跟著收掉，要先說。
-    [job({ kind: 'conclusion' }, { buttons: { B23: { ...gone, drops_list: true } } }), [GONE, '放棄的話，結論列的剩下的事會一起記成不用做。', ASK]],
+    [job({ kind: 'conclusion' }, { buttons: { B23: { ...gone, drops_list: true } } }), [GONE, '放棄時，結論所列的遺留事項會一併標記為不處理。', ASK]],
     [job(null, settled), [GONE, ASK]],
-    [job({ kind: 'other', other: 'after_cancelled' }, settled), [`${GONE}照做就按〔照樣開始〕。`, ASK]],
+    [job({ kind: 'other', other: 'after_cancelled' }, settled), [`${GONE}如需繼續，請按〔仍要開始〕。`, ASK]],
     [job({ kind: 'other', other: 'gate_unknown' }), [BACK, ASK]],
     [job({ kind: 'failed' }), [BACK, ASK]],
     [job({ kind: 'scope' }), [BACK, ASK]],
@@ -401,7 +401,7 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
     [job({ kind: 'child_cancelled' }), [BACK, ASK]],
     [job({ kind: 'failed' }, { pr: { state: 'merged' } }), [MERGED, ASK]],
     // 紀錄寫已合併、GitHub 說沒有：不說已經合併，寫 PR 與剩事會怎樣；問不到的照舊。
-    [job({ kind: 'failed', detail: { merge_doubt: 'not_merged' } }, { pr: { state: 'merged' } }), [BACK, '這件的 PR 還開著的話，放棄會關掉它；認不準是不是這件的就不動，請自己到 GitHub 看。資料夾留一天才刪，沒做完的程式碼會先推到 GitHub 的分支。', '交接時列的剩事一起記成不用做，三天內在「收尾」拿得回來。', ASK]],
+    [job({ kind: 'failed', detail: { merge_doubt: 'not_merged' } }, { pr: { state: 'merged' } }), [BACK, '若此工作的 PR 仍開啟，放棄會將其關閉；無法確認歸屬時不會變更，請自行至 GitHub 確認。工作資料夾保留一天後刪除，未完成的程式碼會先推送至 GitHub 分支。', '交接時列出的遺留事項會一併標記為不處理，三天內可在「收尾」取回。', ASK]],
     [job({ kind: 'failed', detail: { merge_doubt: 'unseen' } }, { pr: { state: 'merged' } }), [MERGED, ASK]],
     // 做到一半的：還沒停下等人，剩事也回到「收尾」；有開著的 PR 才寫會關掉。
     [job(null, { state: 'working' }), [BACK, ASK]],
@@ -419,106 +419,106 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
   }
   // 有話還沒人照做：會合進去的三種卡都寫完整的那句，引用的按鈕名跟卡上的一樣；沒有話時跟以前一樣。
   const words = [{ at: 1, text: '先別合' }];
-  const outside = (go, back) => `已經在 GitHub 上合掉的，按〔這幾句不用了，${go}〕接著收尾，不要按〔${back}〕；那幾句還要做，就另開一件。合進去的不是這一版會再停下，那就只能〔放棄〕。`;
+  const outside = (go, back) => `若已在 GitHub 上合併，請按〔忽略留言並${go}〕繼續收尾，請勿按〔${back}〕；留言若仍需處理，請另建工作。若合併的並非此版本，會再次停止，此時僅能〔放棄〕。`;
   const cards = [
-    [job({ kind: 'merge' }, { buttons: { B23: can, B24: can } }), outside('合併', '退回去修')],
-    [job({ kind: 'failed' }, { buttons: { B23: can, B24: can, B77: can } }), outside('合併', '送回去修')],
-    [job({ kind: 'failed' }, { buttons: { B23: can, B21: can, B77: can } }), outside('放行重跑', '送回去修')],
+    [job({ kind: 'merge' }, { buttons: { B23: can, B24: can } }), outside('合併', '退回修改')],
+    [job({ kind: 'failed' }, { buttons: { B23: can, B24: can, B77: can } }), outside('合併', '送回修正')],
+    [job({ kind: 'failed' }, { buttons: { B23: can, B21: can, B77: can } }), outside('放行重跑', '送回修正')],
   ];
   for (const [j, want] of cards) {
     assert.ok(notes({ ...j, words }).join('').includes(want), notes({ ...j, words }).join(''));
-    assert.ok(!notes({ ...j, words: [] }).join('').includes('另開一件'));
+    assert.ok(!notes({ ...j, words: [] }).join('').includes('請另建工作'));
     // AI 都讀過、只剩沒分的：沒有東西要另開一件做。
     const read = words.map((w) => ({ ...w, read: true }));
-    assert.ok(!notes({ ...j, words: read }).join('').includes('另開一件'));
+    assert.ok(!notes({ ...j, words: read }).join('').includes('請另建工作'));
   }
-  // 暫停中的卡只有〔繼續〕〔放棄〕：不叫他按卡上沒有的〔這幾句不用了，…〕。
+  // 暫停中的卡只有〔繼續〕〔放棄〕：不叫他按卡上沒有的〔忽略留言並…〕。
   for (const state of ['checking', 'closed']) {
     const paused = job(null, { place: 'paused', pr: { state } });
     assert.deepEqual(notes({ ...paused, words }), notes({ ...paused, words: [] }), state);
   }
-  // 還沒決定去處那排的〔放棄〕是 B31，剩事也一起記成不用做，照樣要先寫出來。
+  // 未決定去處那排的〔放棄〕是 B31，剩事也一起記成不用做，照樣要先寫出來。
   const fresh = job(null, { buttons: { B31: can } });
   assert.equal(newJobNote(fresh, wrap), GONE);
   assert.equal(newJobNote(fresh, { wrap_up: { blocks: [] } }), null);
   assert.equal(newJobNote({ ...fresh, buttons: {} }, wrap), null);
 });
 
-test('失敗卡「發生什麼」照真正原因寫；合併之後才停的先說程式已經合進去', () => {
-  const say = (detail, { merged = false, criteria = null } = {}) => stopText({ you: { detail: { step: '審程式', retry_from: '實作', count: null, ...detail } }, buttons: merged ? { B82: { can: true } } : {} }, criteria);
-  const CANT = '「審程式」有 1 條完成條件看不出來有沒有達到，所以停下等你。這次沒有退回重做。';
+test('失敗卡「停止原因」照真正原因寫；合併之後才停的先說程式已經合進去', () => {
+  const say = (detail, { merged = false, criteria = null } = {}) => stopText({ you: { detail: { step: '程式審查', retry_from: '實作', count: null, ...detail } }, buttons: merged ? { B82: { can: true } } : {} }, criteria);
+  const CANT = '「程式審查」有 1 項完成條件無法判定，已停止並等待處理。本次未退回重做。';
   assert.equal(say({ why_stopped: 'cant_tell', count: 1 }), CANT);
   assert.equal(say({ why_stopped: 'cant_tell', count: 1 }, { criteria: { version: 2, judged_version: 2 } }), CANT);
-  assert.equal(say({ why_stopped: 'cant_tell', count: 1 }, { criteria: { version: 3, judged_version: 2 } }), `${CANT}條件已經改好，按〔重試〕照新的判。`);
-  assert.equal(say({ why_stopped: 'used_up', step: '跑檢查', count: 5 }), '「跑檢查」沒過，已經自動退回「實作」重做 5 次，次數用完了。');
-  assert.equal(say({ why_stopped: 'used_up', step: '跑檢查' }), '「跑檢查」沒過，已經自動退回「實作」重做過，次數用完了。');
-  assert.equal(say({ why_stopped: 'no_way_back', step: '確認方向' }), '「確認方向」沒過。步驟表沒寫這一步沒過要退回哪裡，所以直接停下。');
-  assert.equal(say({ why_stopped: 'not_finished', step: '實作' }), '「實作」沒做完，原因在下面。');
-  assert.equal(say({ why_stopped: 'not_pressed', step: '合併' }), '在等你按〔合併〕，原因在下面。');
-  assert.equal(say({ why_stopped: 'no_way_back', step: '交接' }, { merged: true }), '程式已經合併進主分支。「交接」沒過，步驟表沒寫這一步沒過要退回哪裡，所以停下。');
-  assert.equal(say({ why_stopped: 'not_finished', step: '交接' }, { merged: true }), '程式已經合併進主分支，只剩「交接」沒做完，原因在下面。');
+  assert.equal(say({ why_stopped: 'cant_tell', count: 1 }, { criteria: { version: 3, judged_version: 2 } }), `${CANT}條件已更新，按〔重試〕依新條件判定。`);
+  assert.equal(say({ why_stopped: 'used_up', step: '跑檢查', count: 5 }), '「跑檢查」未通過，已自動退回「實作」重做 5 次，達到次數上限。');
+  assert.equal(say({ why_stopped: 'used_up', step: '跑檢查' }), '「跑檢查」未通過，已自動退回「實作」重做，達到次數上限。');
+  assert.equal(say({ why_stopped: 'no_way_back', step: '確認方向' }), '「確認方向」未通過。步驟表未定義此步驟未通過時的退回位置，因此已停止。');
+  assert.equal(say({ why_stopped: 'not_finished', step: '實作' }), '「實作」未完成，原因如下。');
+  assert.equal(say({ why_stopped: 'not_pressed', step: '合併' }), '等待按〔合併〕，原因如下。');
+  assert.equal(say({ why_stopped: 'no_way_back', step: '交接' }, { merged: true }), '程式已合併至主分支。「交接」未通過，步驟表未定義此步驟未通過時的退回位置，因此已停止。');
+  assert.equal(say({ why_stopped: 'not_finished', step: '交接' }, { merged: true }), '程式已合併至主分支，僅「交接」未完成，原因如下。');
   // 問過 GitHub 說還沒合併、或問不到：不說程式已經合併。
   for (const merge_doubt of ['not_merged', 'unseen']) {
-    assert.equal(say({ why_stopped: 'not_finished', step: '清資料夾', merge_doubt }, { merged: true }), '「清資料夾」沒做完，原因在下面。');
+    assert.equal(say({ why_stopped: 'not_finished', step: '清資料夾', merge_doubt }, { merged: true }), '「清資料夾」未完成，原因如下。');
   }
   // 後端算不出原因時不猜，尤其不寫次數用完。
-  assert.equal(say({ why_stopped: null, how: 'not_passed' }), '這一步沒過。');
-  assert.equal(say({ why_stopped: null, how: 'not_finished' }), '這一步沒做完，原因在下面。');
+  assert.equal(say({ why_stopped: null, how: 'not_passed' }), '此步驟未通過。');
+  assert.equal(say({ why_stopped: null, how: 'not_finished' }), '此步驟未完成，原因如下。');
 });
 
 test('〔重試〕〔跳過〕〔暫停〕旁邊寫的：從哪一步重來、多哪一件剩事、AI 會不會停', () => {
-  assert.equal(retryNote({ step: '審程式', retry_from: '實作' }), '〔重試〕：退回「實作」，從那一步起重做一輪。');
-  assert.equal(retryNote({ step: '交接', retry_from: '交接' }), '〔重試〕：只重做「交接」這一步。');
+  assert.equal(retryNote({ step: '程式審查', retry_from: '實作' }), '〔重試〕：退回「實作」，從該步驟起重新執行。');
+  assert.equal(retryNote({ step: '交接', retry_from: '交接' }), '〔重試〕：僅重新執行「交接」步驟。');
   assert.equal(retryNote({ step: null, retry_from: null }), null);
-  assert.deepEqual(skipSay({ skip: 'handoff', step: '交接' }), ['跳過交接，記成剩下的事', '〔跳過交接〕：工作往下走到「收尾」，那裡多一件「交接沒寫成」等你決定；處理完，這件工作才算結束。']);
-  assert.match(skipSay({ skip: 'cleanup' })[1], /資料夾與 GitHub 上的分支都留著.*「資料夾與分支沒清」等你決定/);
-  assert.equal(skipSay({ skip: 'other', step: '通知' })[0], '跳過「通知」，記成剩下的事');
-  for (const state of ['working', 'ai_gone']) assert.match(pauseNote({ state }), /^〔暫停〕：AI 停下來，做到一半的留著/);
-  for (const state of ['waiting', 'not_started']) assert.equal(pauseNote({ state }), '〔暫停〕：移到左欄「暫停」；要做時按〔繼續〕再按〔開始〕。');
-  // 等按〔開始寫程式〕的：按〔繼續〕之後要先按它，〔開始〕才會出現。
-  assert.equal(pauseNote({ state: 'not_started', approved_waiting_start: true }), '〔暫停〕：移到左欄「暫停」；要做時按〔繼續〕、〔開始寫程式〕，再按〔開始〕。');
+  assert.deepEqual(skipSay({ skip: 'handoff', step: '交接' }), ['跳過交接，列入遺留事項', '〔跳過交接〕：工作進入「收尾」，並新增一項「交接沒寫成」待決定；處理後此工作才會結束。']);
+  assert.match(skipSay({ skip: 'cleanup' })[1], /^〔保留不清理〕：保留資料夾與 GitHub 分支.*「資料夾與分支沒清」待決定/);
+  assert.equal(skipSay({ skip: 'other', step: '通知' })[0], '跳過「通知」，列入遺留事項');
+  for (const state of ['working', 'ai_gone']) assert.match(pauseNote({ state }), /^〔暫停〕：停止 AI 並保留目前進度/);
+  for (const state of ['waiting', 'not_started']) assert.equal(pauseNote({ state }), '〔暫停〕：移至「暫停」；要繼續時依序按〔繼續〕、〔開始〕。');
+  // 等按〔開始實作〕的：按〔繼續〕之後要先按它，〔開始〕才會出現。
+  assert.equal(pauseNote({ state: 'not_started', approved_waiting_start: true }), '〔暫停〕：移至「暫停」；要繼續時依序按〔繼續〕、〔開始實作〕、〔開始〕。');
 });
 
-test('做到好開著時：〔開始〕〔這次照樣審完合併〕不再說等你按〔合併〕，〔退回去修〕說做到好停了；沒開照舊', () => {
+test('做到好已開啟時：〔開始〕〔忽略行數上限〕不再說等待按〔合併〕，〔退回修改〕說做到好停了；沒開照舊', () => {
   const on = { through: { at: 1, stopped: null } };
   const off = { through: null };
   for (const say of [startNote, oversizeNote]) {
-    assert.match(say(off), /等你按〔合併〕/);
-    assert.doesNotMatch(say(on), /等你按〔合併〕/);
-    assert.match(say(on), /檢查過、另一個 AI 審過就自己合進去/);
+    assert.match(say(off), /等待按〔合併〕/);
+    assert.doesNotMatch(say(on), /等待按〔合併〕/);
+    assert.match(say(on), /通過檢查與 AI 審查後自動合併/);
   }
-  assert.equal(sentBackSay(on)(), '完成：做到好停了，改完會停下給你看');
+  assert.equal(sentBackSay(on)(), '完成：做到好已停止，修改完成後會等待檢視');
   assert.equal(sentBackSay(off), undefined);
 });
 
-test('方向確認頁的「風險」停不停：標了一定停，再看做到好、計畫審過就直接做，最後才照 will_stop', () => {
-  const unless = '除非審計畫的 AI 說要先給你看。';
+test('方向確認頁的「風險」停不停：標了一定停，再看做到好、計畫審查通過後直接執行，最後才照 will_stop', () => {
+  const unless = '除非審查 AI 要求本人檢視。';
   const look = { who: 'you', late: false, off: 'low' };
   const through = { at: 1, stopped: null };
   const plan = { plan: true };
-  const marked = '標了要你本人看：計畫寫好一定會停下給你看。';
-  const going = `做到好開著：計畫審過就往下做，不會停下給你看，${unless}`;
-  const ticked = `你勾了〔計畫審過就直接做〕：計畫審過就往下做，不會停下給你看，${unless}`;
+  const marked = '已指定本人檢視：計畫完成後一律等待檢視。';
+  const going = `做到好已開啟：計畫審查通過後直接執行，不會等待檢視，${unless}`;
+  const ticked = `已勾選〔計畫審查通過後直接執行〕：計畫審查通過後直接執行，不會等待檢視，${unless}`;
   const lead = { lead_plan: true, parent: { id: 20, title: '門市庫存上線' } };
-  const byLead = `「門市庫存上線」勾了〔子線計畫審過就直接做〕：計畫審過就往下做，不會停下給你看，${unless}`;
-  const skips = `所以計畫寫好不會再停下給你看，審查過了就直接開始寫程式，${unless}`;
+  const byLead = `「門市庫存上線」已勾選〔子工作計畫審查通過後直接執行〕：計畫審查通過後直接執行，不會等待檢視，${unless}`;
+  const skips = `因此計畫完成後不再等待檢視，審查通過即直接開始實作，${unless}`;
   const rows = [
     ['標了', { look }, [marked, marked, marked]],
     ['標了又都放行', { look, through, grants: plan }, [marked, marked, marked]],
     ['做到好', { through }, [going, going, going]],
     ['做到好又勾了', { through, grants: plan }, [going, going, going]],
-    ['勾了計畫審過就直接做', { grants: plan }, [ticked, skips, undefined]],
+    ['勾了計畫審查通過後直接執行', { grants: plan }, [ticked, skips, undefined]],
     ['統籌工作勾了', lead, [byLead, skips, undefined]],
     ['統籌工作勾了又標了', { ...lead, look }, [marked, marked, marked]],
     ['統籌工作與自己都勾了', { ...lead, grants: plan }, [ticked, skips, undefined]],
-    ['都沒有', {}, ['計畫寫好會先停下給你看。', skips, undefined]],
+    ['都沒有', {}, ['計畫完成後會停止並等待檢視。', skips, undefined]],
   ];
-  const locked = '核准過的完成條件有變會先停下。';
+  const locked = '已核准的完成條件若有變更，會先停止。';
   for (const [name, job, want] of rows) {
     [true, false, null].forEach((will_stop, i) => {
       assert.equal(riskStop(job, { will_stop })?.join(''), want[i], `${name}，will_stop ${will_stop}`);
       // 完成條件核准過、又退回來確認方向的：條件變了還是會停，每一種「不停」都要講。
-      const stops = !want[i] || want[i] === marked || want[i].startsWith('計畫寫好會');
+      const stops = !want[i] || want[i] === marked || want[i].startsWith('計畫完成後會');
       assert.equal(riskStop(job, { will_stop }, true)?.join(''), stops ? want[i] : want[i] + locked, `${name}，核准過條件`);
     });
   }
@@ -526,12 +526,12 @@ test('方向確認頁的「風險」停不停：標了一定停，再看做到�
 
 test('方向確認卡：標「不用管」「抓重點」、後端給了 label_pass 才多一列「計畫」、按鈕多送記號，「風險」那格不再說會停', () => {
   const risk = { value: 'high', will_stop: true };
-  for (const [code, name] of [['gist', '抓重點'], ['skip', '不用管']]) {
+  for (const [code, name] of [['gist', '了解重點'], ['skip', '不需了解']]) {
     const job = { label_pass: code, touches_ui: false };
     const say = planSay(job);
-    assert.ok(say.startsWith(`這件標了「${name}」：按〔方向對，開始寫計畫〕等於同時勾上〔計畫審過就直接做〕`), say);
-    assert.ok(say.includes('除非審計畫的 AI 說要先給你看') && say.endsWith('想先看計畫，先勾下面的〔計畫寫好先停下給我看〕再按。'), say);
-    assert.ok(planSay(job, true).includes('核准過的完成條件有變會先停下。'), '完成條件核准過的要多講一句');
+    assert.ok(say.startsWith(`此工作標示為「${name}」：按〔確認方向，撰寫計畫〕等同於同時啟用〔計畫審查通過後直接執行〕`), say);
+    assert.ok(say.includes('除非審查 AI 要求本人檢視') && say.endsWith('如需先檢視計畫，請先勾選下方〔計畫完成後由我檢視〕再按。'), say);
+    assert.ok(planSay(job, true).includes('已核准的完成條件若有變更，會先停止。'), '完成條件核准過的要多講一句');
     assert.deepEqual(directionOpts(job).input(), { plan_pass: true });
     assert.equal(riskStopShown(job, risk), null, `${name}：停不停寫在「計畫」那列`);
   }
@@ -539,47 +539,47 @@ test('方向確認卡：標「不用管」「抓重點」、後端給了 label_p
   for (const job of [{ label_pass: null }, {}, { label_pass: 'edit' }, { label_pass: 'deep' }]) {
     assert.equal(planSay(job), null);
     assert.equal(directionOpts(job).input, undefined);
-    assert.deepEqual(riskStopShown(job, risk), ['計畫寫好會先停下給你看。']);
+    assert.deepEqual(riskStopShown(job, risk), ['計畫完成後會停止並等待檢視。']);
   }
 });
 
 test('「風險」那列：標的時候一起改高的，不接當初標低的理由；拿掉之後寫明風險沒有改回低', () => {
   const said = (job, risk) => riskSays(job, { why: '只改幾個字', will_stop: null, by_you: false, ...risk });
   const look = { who: 'review', late: false, off: 'high' };
-  assert.deepEqual(said({ look }, { value: 'high', first: 'low' }), ['高', '：標了要你本人看，改成高。']);
-  assert.deepEqual(said({}, { value: 'high', first: 'low' }), ['高', '：標過要你本人看而改成高，標記拿掉了，風險沒有改回低。']);
+  assert.deepEqual(said({ look }, { value: 'high', first: 'low' }), ['高', '：因指定本人檢視，已調整為高。']);
+  assert.deepEqual(said({}, { value: 'high', first: 'low' }), ['高', '：曾因指定本人檢視調整為高，標記移除後風險未恢復為低。']);
   assert.deepEqual(said({ look }, { value: 'high', first: 'high' }), ['高', '：只改幾個字。']);
-  assert.deepEqual(said({ look }, { value: 'high', first: 'low', by_you: true }), ['高', '（你在這裡改的）。']);
+  assert.deepEqual(said({ look }, { value: 'high', first: 'low', by_you: true }), ['高', '（已手動變更）。']);
   assert.deepEqual(said({}, { value: 'low', first: 'low' }), ['低', '：只改幾個字。']);
 });
 
-test('停在合併那格的〔送回去修〕：平常說會停在合併那張卡；開著做到好的不一定會停，不能這樣寫', () => {
+test('停在合併那格的〔送回修正〕：平常說會停在合併那張卡；開著做到好的不一定會停，不能這樣寫', () => {
   const [note, hold] = sendBackFromMerge('第 9 格 wait-ci');
-  assert.match(note, /先退回「第 9 格 wait-ci」，跑完停在合併那張卡/);
-  assert.equal(hold, '先記一句要改什麼，下一張卡才交給 AI');
+  assert.match(note, /先退回「第 9 格 wait-ci」，完成後停在合併階段/);
+  assert.equal(hold, '請輸入修改說明，下一階段才會交給 AI');
   assert.deepEqual(sendBackFromMerge('第 9 格 wait-ci', { through: null }), [note, hold]);
   // 停下的原因重跑之後可能就沒了，所以不管現在有沒有原因都提醒。
   for (const stopped of [null, { why: 'guarded', raw: 'ci.yml' }]) {
     const [said, box] = sendBackFromMerge('第 9 格 wait-ci', { through: { at: 1, stopped } });
-    assert.match(said, /檢查過了可能照〔做到好〕自己合，不一定再停下來問你；要 AI 改就先在〔對話〕送出，再按這顆/);
-    assert.doesNotMatch(said + box, /跑完停在|下一張卡/);
+    assert.match(said, /檢查通過後可能依〔做到好〕自動合併，不一定會再次詢問；如需 AI 修改，請先在〔對話〕送出，再按此按鈕/);
+    assert.doesNotMatch(said + box, /完成後停在|下一階段/);
   }
 });
 
-test('PR 裡有別人推的提交：開著做到好時，送回去修那句提醒可能自己合', () => {
-  const said = (through) => sendBackFromOthers('等檢查', '放行重跑', through)[0];
-  assert.match(said({ at: 1, stopped: null }), /重看檢查，檢查過了可能照〔做到好〕自己合，不一定再停下來問你；AI 改不到別人推的提交/);
-  assert.match(said(null), /重看檢查；AI 改不到別人推的提交/);
+test('PR 裡有外部提交：開著做到好時，送回修正那句提醒可能自己合', () => {
+  const said = (through) => sendBackFromOthers('等待檢查', '放行重跑', through)[0];
+  assert.match(said({ at: 1, stopped: null }), /重新確認檢查，檢查通過後可能依〔做到好〕自動合併，不一定會再次詢問；AI 無法修改外部提交/);
+  assert.match(said(null), /重新確認檢查；AI 無法修改外部提交/);
 });
 
-test('停在合併、PR 裡別人推的都審過：送回去修那句跟一般卡一樣，不說 AI 改不到；重跑那句不提重審', () => {
+test('停在合併、PR 裡外部提交都審過：送回修正那句跟一般卡一樣，不說 AI 改不到；重跑那句不提重審', () => {
   for (const through of [null, { at: 1, stopped: null }]) {
-    const [back, again] = sendBackFromOthers('等檢查', '放行重跑', through, 0);
-    assert.equal(back, sendBackFromMerge('等檢查', { through })[0]);
-    assert.doesNotMatch(back, /AI 改不到/);
-    assert.match(again, /^〔放行重跑〕：從頭再查一次；.*就直接合；沒過就不合。$/);
+    const [back, again] = sendBackFromOthers('等待檢查', '放行重跑', through, 0);
+    assert.equal(back, sendBackFromMerge('等待檢查', { through })[0]);
+    assert.doesNotMatch(back, /AI 無法修改/);
+    assert.match(again, /^〔放行重跑〕：從頭重新檢查；.*時直接合併；未通過則不合併。$/);
   }
-  for (const [n, these] of [[1, '那個'], [2, '那幾個']]) assert.ok(sendBackFromOthers('等檢查', '放行重跑', null, n)[1].endsWith(`就直接合；沒過，或${these}還要收進來重審，就不會直接合。`));
+  for (const [n, these] of [[1, '該提交'], [2, '那幾個提交']]) assert.ok(sendBackFromOthers('等待檢查', '放行重跑', null, n)[1].endsWith(`時直接合併；未通過，或${these}需要重新審查時，不會直接合併。`));
 });
 
 test('停在合併那格、下一步是重查一次：有沒審過的，或都審過但那格沒做完', () => {
@@ -594,16 +594,16 @@ test('停在合併那格、下一步是重查一次：有沒審過的，或都�
   assert.equal(rechecks({ pr: { others: [no] }, you: null }), false);
 });
 
-test('有話還沒人照做、PR 又有別人推的提交：送回去修那句提醒 AI 改不到別人推的', () => {
-  const FIRST = '〔送回去修〕：上面那幾句連同你寫的這句，直接交給寫程式的 AI。';
+test('有話還沒人照做、PR 又有外部提交：送回修正那句提醒 AI 改不到外部提交', () => {
+  const FIRST = '〔送回修正〕：上方留言與此說明會直接交給實作 AI。';
   assert.equal(sendBackWords({ pr: { others: [] } }), FIRST);
-  assert.equal(sendBackWords({ pr: { others: [{ sha: 'a', title: 'b' }] } }), `${FIRST}AI 改不到別人推的提交，要先在 GitHub 處理好。`);
+  assert.equal(sendBackWords({ pr: { others: [{ sha: 'a', title: 'b' }] } }), `${FIRST}AI 無法修改外部提交，請先在 GitHub 處理。`);
   // 收進來審過的 AI 改得到：不提醒；還有一個沒審過就照寫。
   assert.equal(sendBackWords({ pr: { others: [{ sha: 'a', seen: true }] } }), FIRST);
-  assert.match(sendBackWords({ pr: { others: [{ sha: 'a', seen: true }, { sha: 'b', seen: false }] } }), /AI 改不到別人推的提交/);
+  assert.match(sendBackWords({ pr: { others: [{ sha: 'a', seen: true }, { sha: 'b', seen: false }] } }), /AI 無法修改外部提交/);
 });
 
-test('改動全文：檔名、第幾行起、加的、刪的分得開；內容自己長得像 git 標頭也照內容放', () => {
+test('變更全文：檔名、第幾行起、加的、刪的分得開；內容自己長得像 git 標頭也照內容放', () => {
   const diff = [
     'diff --git a/.github/a b.yml b/.github/a b.yml', 'new file mode 100644', 'index 0000000..1', '--- /dev/null', '+++ b/.github/a b.yml',
     '@@ -0,0 +1,2 @@', '+on: push', '+++ b/x',
@@ -613,22 +613,22 @@ test('改動全文：檔名、第幾行起、加的、刪的分得開；內容�
     'diff --git a/.github/x.bin b/.github/x.bin', 'index 1..2 100644', 'Binary files a/.github/x.bin and b/.github/x.bin differ', '',
   ].join('\n');
   assert.deepEqual(diffLines(diff).map((l) => [l.cls, l.text]), [
-    ['fh', '.github/a b.yml（新加的檔）'], ['at', '第 1 行起'], ['add', '+on: push'], ['add', '+++ b/x'],
-    ['fh', '.github/old.yml（刪掉的檔）'], ['at', '第 7 行起'], ['del', '--- a/x'], ['del', '-  b'],
+    ['fh', '.github/a b.yml（新增的檔案）'], ['at', '第 1 行起'], ['add', '+on: push'], ['add', '+++ b/x'],
+    ['fh', '.github/old.yml（已刪除的檔案）'], ['at', '第 7 行起'], ['del', '--- a/x'], ['del', '-  b'],
     ['fh', '.github/run.sh'], ['', 'old mode 100644'], ['', 'new mode 100755'],
-    ['fh', '.github/x.bin'], ['bin', '不是文字檔，看不到內容'],
+    ['fh', '.github/x.bin'], ['bin', '非文字檔案，無法顯示內容'],
   ]);
   assert.deepEqual(diffLines(''), []);
 });
 
-test('推上去前看一眼：有看不到內容的檔，全文放不下那行時也看得出來', () => {
+test('推送前確認：有看不到內容的檔，全文放不下那行時也看得出來', () => {
   const bin = 'diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n';
   assert.equal(ciBlind({ files: [{ binary: true }], diff: '' }), true, '只有檔案清單標了');
   assert.equal(ciBlind({ files: [{}], diff: bin }), true, '升級前存的：只有全文那一行');
   assert.equal(ciBlind({ files: [{}], diff: '' }), false);
 });
 
-test('〔看過了，推上去〕〔退回重改〕：面板上的改動跟按鈕要送的是同一份才按得下去', () => {
+test('〔確認並推送〕〔退回修改〕：面板上的改動跟按鈕要送的是同一份才按得下去', () => {
   const job = { buttons: { B73: { can: true, check: { ci_files: 'a1' } }, B77: { can: true, check: { ci_files: 'a1' } }, B21: { can: true } } };
   for (const code of ['B73', 'B77']) {
     assert.equal(seenCi(job, code, { ci_files: { sha: 'a1' } }), true);
@@ -638,10 +638,10 @@ test('〔看過了，推上去〕〔退回重改〕：面板上的改動跟按�
 });
 
 test('改成低之前寫的：後果與「叫 AI 寫完整」一定有；標高的理由只在開工作時就標高才寫，沒寫理由的說沒寫', () => {
-  const head = ['改低之後，計畫寫好不會停下給你看，審查過了就直接開始寫程式，除非審計畫的 AI 說要先給你看。', '上面的方向寫得不夠清楚時，改低後再按〔改方向〕叫 AI 寫完整。'];
-  const high = [head[0], '風險會變成低，不會回到開工作時標的高。', head[1]];
-  assert.deepEqual(lowerSure({ first: 'high', why: '會改到金額。' }), [...high, '開工作時標高的理由：會改到金額。']);
-  for (const why of [null, ' ']) assert.deepEqual(lowerSure({ first: 'high', why }), [...high, '開工作時沒寫為什麼標高。']);
+  const head = ['降為低風險後，計畫審查通過即直接開始實作，不會停止等待檢視，除非審查 AI 要求本人檢視。', '若上方的方向不夠明確，降為低風險後請按〔修改方向〕，由 AI 補充完整。'];
+  const high = [`${head[0]}風險將降為低，不會恢復為建立工作時標記的高。`, head[1]];
+  assert.deepEqual(lowerSure({ first: 'high', why: '會改到金額。' }), [...high, '建立工作時標為高風險的理由：會改到金額。']);
+  for (const why of [null, ' ']) assert.deepEqual(lowerSure({ first: 'high', why }), [...high, '建立工作時未說明標為高風險的理由。']);
   assert.deepEqual(lowerSure({ first: 'low', why: '只改排法' }), head, '那是標低的理由');
   assert.equal(lowerSure({ first: 'low' }, '有變會先停下。')[0], `${head[0]}有變會先停下。`, '核准過完成條件的要補這句');
 });

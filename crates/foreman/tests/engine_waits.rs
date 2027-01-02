@@ -105,7 +105,7 @@ fn it_goes_on_by_itself_when_the_day_comes() {
     assert!(t.running(job));
 }
 
-/// 開關關著：條件到了只記時間，之後幾輪什麼都不寫；打開的下一輪就開始。使用者按〔不再等待〕不看開關。
+/// 開關關著：條件到了只記時間，之後幾輪什麼都不寫；打開的下一輪就開始。使用者按〔結束等待〕不看開關。
 #[test]
 fn switched_off_it_only_notes_the_time() {
     let t = t("ewaits_off");

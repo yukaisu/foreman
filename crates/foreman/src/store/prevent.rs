@@ -42,7 +42,7 @@ pub fn rule_must(text: &str) -> String {
     format!("專案最上層的 `CLAUDE.md` 有這一句，一字不差：『{text}』")
 }
 
-const CAME_BACK: &str = "做過之後又發生";
+const CAME_BACK: &str = "處理後再次發生";
 
 /// 規則寫到哪。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,7 +214,7 @@ pub(super) fn save(
 ) -> Result<(), StoreError> {
     let Some(said) = said else {
         return Err(StoreError::Db(format!(
-            "工作 {job} 第 {run} 次執行說過了，卻沒回答以後怎麼防：不收"
+            "工作 {job} 第 {run} 次執行回報通過，卻未回答預防措施：不予接受"
         )));
     };
     if said.not_asked || said.gave_up {
@@ -223,7 +223,7 @@ pub(super) fn save(
     let (of, how) = if is_ask(table) {
         let sql = "SELECT job_id FROM prevent_owed WHERE ask_job = ?1";
         let of: Option<JobId> = tx.query_row(sql, [job], |r| r.get(0)).optional()?;
-        // 補答到一半你按了〔不用補〕這類：那件已經不欠了，答案沒有地方放。
+        // 補答到一半你按了〔無需補答〕這類：那件已經不欠了，答案沒有地方放。
         let Some(of) = of else { return Ok(()) };
         (of, "asked")
     } else {
@@ -309,7 +309,7 @@ pub(super) fn ended(
     settle_became(tx, now, job, state, into)?;
     // 補答那件自己被收掉（你放棄了它）：原本那件列成補不到，不然永遠停在「補答中」。
     tx.execute(
-        "UPDATE prevent_owed SET state = 'failed', why = '補答的那件工作被放棄了' \
+        "UPDATE prevent_owed SET state = 'failed', why = '補答工作已放棄' \
          WHERE ask_job = ?1 AND state = 'running'",
         [job],
     )?;
@@ -370,7 +370,7 @@ pub(in crate::store) fn open_ask(
     let sub = super::subproject::inherited(&tx, job, &project, leads)?;
     let new = NewJob {
         project,
-        title: format!("補問以後怎麼防：{title}"),
+        title: format!("補問預防措施：{title}"),
         snapshot,
         given: BTreeMap::new(),
         after: Vec::new(),
@@ -380,7 +380,7 @@ pub(in crate::store) fn open_ask(
         stream,
         by: By::Program,
         brief: Brief {
-            purpose: Words::new("這件工作結束了，還沒回答以後怎麼防同樣的錯：補上。"),
+            purpose: Words::new("此工作已結束，尚未回答如何預防同樣的錯誤：請補答。"),
             came_from: Some(job),
             sub,
             ..Brief::default()
@@ -390,7 +390,7 @@ pub(in crate::store) fn open_ask(
         // 認不出主線不會自己好：記成補不到、列進「沒補答到」，不每 10 分鐘重試。
         // 拿掉這段 tests/prevent_owed.rs 的 `no_mainline_is_listed_not_retried` 會紅。
         Err(e @ StoreError::NoMainline { .. }) => {
-            let why = format!("認不出主線，開不了補答：{e}");
+            let why = format!("無法辨識主線，無法建立補答：{e}");
             tx.execute(
                 "UPDATE prevent_owed SET state = 'failed', why = ?1, at = ?2 WHERE job_id = ?3",
                 params![why, now, job],
@@ -424,15 +424,15 @@ pub(super) fn ask_stuck(
             why: Why::Failed { reason } | Why::Broken { reason, .. },
             ..
         } => reason,
-        Status::WaitingYou { .. } => "它停下來等人".to_string(),
+        Status::WaitingYou { .. } => "已停止，等待處理".to_string(),
         _ => return Ok(None),
     };
     tx.execute(
         "UPDATE prevent_owed SET state = 'failed', why = ?1 WHERE ask_job = ?2",
         params![why, job],
     )?;
-    let reason = Words::new(&format!("補不到，列進「避免再犯」的沒補答到：{why}"));
-    let reason = reason.ok_or_else(|| StoreError::Db("原因是空的".to_string()))?;
+    let reason = Words::new(&format!("無法補答，已列入「避免再犯」的未補答：{why}"));
+    let reason = reason.ok_or_else(|| StoreError::Db("原因為空".to_string()))?;
     let gone = plan_move(tx, now, &row, &Move::Drop { reason });
     checked(tx, now, job, Actor::Program, &row, gone).map(Some)
 }
@@ -616,12 +616,15 @@ fn settle_became(
             (_, Some(into)) => {
                 let code = crate::store::codes::code_of(tx, into)?;
                 let into = crate::store::codes::label(into, code.as_deref());
-                Err(format!("併進工作 {into} 了，那件不一定做這個"))
+                Err(format!("已併入工作 {into}，該工作不一定處理此項"))
             }
             _ => {
                 let sql = "SELECT dropped_reason FROM jobs WHERE id = ?1";
                 let why: Option<String> = tx.query_row(sql, [job], |r| r.get(0))?;
-                Err(format!("放棄了：{}", why.as_deref().unwrap_or("沒寫原因")))
+                Err(format!(
+                    "已放棄：{}",
+                    why.as_deref().unwrap_or("未說明原因")
+                ))
             }
         };
         match proven {
@@ -647,7 +650,7 @@ fn proof_of(
 ) -> Result<Result<String, String>, StoreError> {
     let has = |items: &[String]| items.iter().any(|i| same(must, i));
     if !(state.criteria.locked.as_ref()).is_some_and(|l| has(&l.items)) {
-        return Ok(Err("做完了，但一定要有的那條完成條件被拿掉了".to_string()));
+        return Ok(Err("已完成，但必要的完成條件已被移除".to_string()));
     }
     // 歷史從頭走一遍：每一版條件的全文、審程式那格進過的每一次。換過步驟表就跟著換表。
     let sql = "SELECT note FROM history WHERE job_id = ?1 ORDER BY seq";
@@ -714,13 +717,13 @@ fn proof_of(
         return Ok(match check {
             Some((_, c)) if c.verdict == Met::Met => Ok(c.evidence.clone()),
             Some((_, c)) => Err(format!(
-                "做完了，但審程式的 AI 沒有判那一條達到：{}",
+                "已完成，但審查 AI 判定該條件未達成：{}",
                 c.evidence
             )),
-            None => Err("做完了，但審程式的 AI 判的時候還沒有那一條".to_string()),
+            None => Err("已完成，但審查 AI 判定時尚無該條件".to_string()),
         });
     }
-    Ok(Err("做完了，但沒有審程式的 AI 判過那一條".to_string()))
+    Ok(Err("已完成，但該條件未經審查 AI 判定".to_string()))
 }
 
 /// 審程式的格子：交審查、又逐條判完成條件的。審計畫那格不判條件，交接那格不交審查。
@@ -789,7 +792,7 @@ pub(in crate::store) fn write(
         PreventWrite::No { item, rev, why } => {
             let i = to_decide(&tx, *item, *rev)?;
             let Some(why) = Words::new(why).filter(|w| count(w.as_str()) > 0) else {
-                return no("不要的話一定要寫理由，之後才查得到");
+                return no("選擇不採用時必須填寫理由，以便日後查詢");
             };
             let set = "state = 'no', text = ?2, rule_at = NULL, project = NULL";
             decide(&tx, now, act, i.id, set, &[&why.as_str()])?;
@@ -799,11 +802,11 @@ pub(in crate::store) fn write(
             let i = picked_item(&tx, *item, *rev)?;
             match (i.state.as_str(), i.rule_at.as_deref()) {
                 ("no", _) | ("rule", Some("all")) => {}
-                ("open", _) => return no("它本來就在等你決定"),
-                ("job", _) => return no("還在做：放棄那件工作就會回來"),
-                _ => return no("已經合進程式了，要拿掉就另開一件工作"),
+                ("open", _) => return no("此項原本就在等待你決定"),
+                ("job", _) => return no("進行中：放棄該工作後才會移回"),
+                _ => return no("已合併進程式，如需移除請另建工作"),
             }
-            reopen_item(&tx, now, i.id, "你拿回來重新決定", false)?;
+            reopen_item(&tx, now, i.id, "已取回重新決定", false)?;
             one(i, None)
         }
         PreventWrite::Merge { from, into } => one(merge_items(&tx, now, act, *from, *into)?, None),
@@ -904,7 +907,7 @@ fn failed(tx: &Transaction, job: JobId) -> Result<String, StoreError> {
         None => {
             let code = crate::store::codes::code_of(tx, job)?;
             let name = crate::store::codes::label(job, code.as_deref());
-            no(format!("工作 {name} 現在不在「沒補答到」裡"))
+            no(format!("工作 {name} 目前不在「未補答」中"))
         }
     }
 }
@@ -912,7 +915,7 @@ fn failed(tx: &Transaction, job: JobId) -> Result<String, StoreError> {
 fn to_decide(tx: &Transaction, id: i64, rev: Option<i64>) -> Result<Item, StoreError> {
     let i = picked_item(tx, id, rev)?;
     if i.state != "open" {
-        return no(format!("第 {id} 筆已經決定過了；要改先拿回來"));
+        return no(format!("第 {id} 筆已決定；如需修改請先取回"));
     }
     Ok(i)
 }
@@ -952,12 +955,12 @@ fn project_for(tx: &Transaction, id: i64, picked: Option<&str>) -> Result<String
                 .collect::<Result<Vec<String>, _>>()?;
             match all.as_slice() {
                 [one] => one.clone(),
-                _ => return no("這一筆不是只在一個專案發生的，要選做在哪個專案"),
+                _ => return no("此項不只發生在單一專案，請選擇要在哪個專案處理"),
             }
         }
     };
     if probe::read(tx, &name)?.is_none() {
-        return no(format!("專案 {name} 還沒登記，開不了工作"));
+        return no(format!("專案 {name} 尚未登記，無法建立工作"));
     }
     Ok(name)
 }
@@ -971,14 +974,14 @@ fn open_check(
 ) -> Result<JobId, StoreError> {
     let last = last_seen(tx, i.id)?;
     let about = format!(
-        "從「避免再犯」開的，同一種事發生過 {} 次。最近一次：{}。以後哪裡會再犯：{}。建議：{}。\
-         完成條件一定要有這一條，一字不差：{CHECK_MUST}",
+        "由「避免再犯」建立，同類問題已發生 {} 次。最近一次：{}。日後可能再犯之處：{}。建議：{}。\
+         完成條件必須包含這一條，一字不差：{CHECK_MUST}",
         last.times,
         tidy(&last.happened),
         tidy(&last.again),
         tidy(&last.proposal),
     );
-    let purpose = format!("以後再發生「{}」時，檢查會先紅，不用等人發現。", i.title);
+    let purpose = format!("日後再發生「{}」時，檢查會先失敗，無須等人發現。", i.title);
     open(
         tx,
         now,
@@ -999,9 +1002,9 @@ fn open_rule(
     by: By,
 ) -> Result<JobId, StoreError> {
     let last = last_seen(tx, i.id)?;
-    let purpose = format!("專案最上層的 CLAUDE.md 多這一句規則，一字不差：{text}");
+    let purpose = format!("在專案最上層的 CLAUDE.md 新增這一句規則，一字不差：{text}");
     let about = format!(
-        "從「避免再犯」開的：{}。只加這一句，放在最相關的那一節；沒有 CLAUDE.md 就建一份。句子不要改寫。",
+        "由「避免再犯」建立：{}。只新增這一句，放在最相關的章節；若無 CLAUDE.md 則新建一份。請勿改寫句子。",
         tidy(&last.happened),
     );
     let must = rule_must(text);
@@ -1052,10 +1055,10 @@ fn open(
     must: &str,
 ) -> Result<JobId, StoreError> {
     if let Some(why) = problem(&[must.to_string()]) {
-        return no(format!("開不了工作：{why}"));
+        return no(format!("無法建立工作：{why}"));
     }
     let Some(snapshot) = current_table(tx, table)? else {
-        return no(format!("步驟表 {table} 還沒發布，開不了工作"));
+        return no(format!("步驟表 {table} 尚未發布，無法建立工作"));
     };
     let frozen = snapshot::thaw(&snapshot.fingerprint, snapshot.body.as_bytes())
         .map_err(StoreError::BadSnapshot)?;
@@ -1082,7 +1085,7 @@ fn open(
         // 認不出主線照原種類往上丟：指令印得出怎麼補（`cmd_prevent` 多教 `--mainline`），網頁回原因；交易沒寫完，整筆不寫。
         // 拿掉 `NoMainline` 這一種 tests/cli_prevent.rs 的 `no_mainline_says_how_to_pick_one` 會紅。
         Err(e @ (StoreError::Db(_) | StoreError::Io(_) | StoreError::NoMainline { .. })) => Err(e),
-        Err(e) => no(format!("開不了工作：{e}")),
+        Err(e) => no(format!("無法建立工作：{e}")),
         Ok(id) => Ok(id),
     }
 }

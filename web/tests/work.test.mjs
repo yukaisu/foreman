@@ -26,60 +26,60 @@ for (const f of (await readdir(dir)).filter((x) => x.endsWith('.json'))) {
   if (Array.isArray(fx.snapshot?.jobs)) fixtures.push([f, fx]);
 }
 
-// 工作停在任何一種關卡等使用者，一定要算需要你處理。按〔開始〕與〔合併〕點名：漏掉的話工作會停著沒人知道。
-test('停在關卡等使用者的，每一種都算需要你處理', () => {
+// 工作停在任何一種關卡等使用者，一定要算需要處理。按〔開始〕與〔合併〕點名：漏掉的話工作會停著沒人知道。
+test('停在關卡等使用者的，每一種都算需要處理', () => {
   assert.ok('confirm_start' in KIND_LABEL && 'merge' in KIND_LABEL);
   for (const kind of [...Object.keys(KIND_LABEL), 'brand_new_gate']) {
     const m = model(job({ state: kind === 'failed' ? 'failed' : 'needs_you', you: you(kind), progress: { track: 'work', at: 4 } }));
     assert.equal(m.need, 1, kind);
-    assert.equal(m.cards[0].val, KIND_LABEL[kind] ?? '等你處理', kind);
+    assert.equal(m.cards[0].val, KIND_LABEL[kind] ?? '待確認', kind);
   }
-  for (const [kind, word] of [['confirm_start', '等你開始'], ['merge', '合併']]) assert.deepEqual(said(st({ state: 'needs_you', you: you(kind) })), ['need', `需要你處理・${word}`]);
+  for (const [kind, word] of [['confirm_start', '等待開始'], ['merge', '合併']]) assert.deepEqual(said(st({ state: 'needs_you', you: you(kind) })), ['need', `需要處理・${word}`]);
 });
 
-test('每種狀態算成什麼、卡上寫什麼、你要做的寫什麼', () => {
+test('每種狀態算成什麼、卡上寫什麼、待辦事項寫什麼', () => {
   const none = '目前不需要處理';
   const day = now + 48 * HOUR;
   const rows = [
-    [{ place: 'later', state: 'failed', you: you('unreadable') }, 'need', '需要你處理・讀不出來', '這條讀不出來'],
+    [{ place: 'later', state: 'failed', you: you('unreadable') }, 'need', '需要處理・無法讀取', '無法讀取此工作'],
     [{ place: 'done', state: null }, 'done', '已結束', none],
     [{ place: 'dropped', state: null }, 'done', '已結束', none],
     [{ state: 'finished' }, 'done', '已結束', none],
-    [{ place: 'paused', state: null }, 'paused', '暫停', '想繼續就按〔繼續〕'],
-    [{ place: 'undecided', state: null }, 'wait', '等你通知・還沒決定要不要做', '決定要不要做'],
-    [{ place: 'later', state: null }, 'wait', '等你通知・以後再做', '想做的時候移回本週'],
-    [{ state: 'needs_you', you: you('approve_plan') }, 'need', '需要你處理・核准計畫', '計畫寫好了，等你核准'],
-    [{ state: 'not_started' }, 'wait', '等你通知・按開始', '按開始，AI 才會動手'],
-    [{ state: 'not_started', approved_waiting_start: true }, 'wait', '等你通知・按開始寫程式', '按開始寫程式，AI 才會動手'],
-    [{ state: 'snoozed', you: you('merge'), snooze: { until: day } }, 'wait', '等到某日・12/11', '做完了，等你決定要不要合併'],
-    [{ state: 'snoozed', you: you('merge'), snooze: { on_news: true } }, 'wait', '等你通知・有新動靜', '做完了，等你決定要不要合併'],
-    [{ state: 'waiting' }, 'run', '馬上接著走', none],
-    [{ state: 'waiting', waits_for: { jobs: [{ id: 12, title: '乙' }], until: day, leftovers: null } }, 'wait', '等另一件・#12', none],
-    [{ state: 'waiting', waits_for: { jobs: [{ id: 12 }, { id: 13 }, { id: 14 }], until: null } }, 'wait', '等另一件・#12 等 3 件', none],
-    [{ state: 'waiting', waits_for: { jobs: [], until: day } }, 'wait', '等到某日・12/11', none],
-    [{ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: 2 } }, 'wait', '等你通知・剩 2 件事沒處理', '處理剩下的 2 件事'],
-    [{ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: -1 } }, 'wait', '等你通知・看過剩下的事', '看過剩下的事再核准'],
-    [{ state: 'waiting', version: 21, waits_for: { jobs: [], until: null, leftovers: null, settled: { left: 1, talking: 0, first: '庫存只顯示有或沒有' } } }, 'need', '需要你處理・1 件談定的事還沒交代（庫存只顯示有或沒有）', '在編輯器貼「接手 1」'],
-    [{ state: 'waiting', version: 21, waits_for: { jobs: [], until: null, leftovers: null, settled: { left: 0, talking: 1, first: '首頁要不要放庫存' } } }, 'need', '需要你處理・還有 1 件還在談（首頁要不要放庫存）', '在編輯器貼「接手 1」；硬要結束，在終端機下 foreman job approve 1 --seen 21'],
-    [{ state: 'ai_gone' }, 'run', 'AI 沒在跑', '按重新開始'],
+    [{ place: 'paused', state: null }, 'paused', '暫停', '按〔繼續〕即可繼續'],
+    [{ place: 'undecided', state: null }, 'wait', '等待通知・尚未決定是否執行', '決定是否執行'],
+    [{ place: 'later', state: null }, 'wait', '等待通知・已延後', '移回本週即可執行'],
+    [{ state: 'needs_you', you: you('approve_plan') }, 'need', '需要處理・核准計畫', '計畫已完成，等待核准'],
+    [{ state: 'not_started' }, 'wait', '等待通知・待開始', '按〔開始〕後 AI 才會執行'],
+    [{ state: 'not_started', approved_waiting_start: true }, 'wait', '等待通知・待開始實作', '按〔開始實作〕後 AI 才會執行'],
+    [{ state: 'snoozed', you: you('merge'), snooze: { until: day } }, 'wait', '指定日期・12/11', '已完成，等待決定是否合併'],
+    [{ state: 'snoozed', you: you('merge'), snooze: { on_news: true } }, 'wait', '等待通知・有新進展', '已完成，等待決定是否合併'],
+    [{ state: 'waiting' }, 'run', '即將繼續', none],
+    [{ state: 'waiting', waits_for: { jobs: [{ id: 12, title: '乙' }], until: day, leftovers: null } }, 'wait', '前置工作・#12', none],
+    [{ state: 'waiting', waits_for: { jobs: [{ id: 12 }, { id: 13 }, { id: 14 }], until: null } }, 'wait', '前置工作・#12 等 3 件', none],
+    [{ state: 'waiting', waits_for: { jobs: [], until: day } }, 'wait', '指定日期・12/11', none],
+    [{ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: 2 } }, 'wait', '等待通知・2 項遺留事項待處理', '處理 2 項遺留事項'],
+    [{ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: -1 } }, 'wait', '等待通知・檢視遺留事項', '檢視遺留事項後核准'],
+    [{ state: 'waiting', version: 21, waits_for: { jobs: [], until: null, leftovers: null, settled: { left: 1, talking: 0, first: '庫存只顯示有或沒有' } } }, 'need', '需要處理・尚有 1 項已定案事項未交代（庫存只顯示有或沒有）', '請在編輯器貼上「接手 1」'],
+    [{ state: 'waiting', version: 21, waits_for: { jobs: [], until: null, leftovers: null, settled: { left: 0, talking: 1, first: '首頁要不要放庫存' } } }, 'need', '需要處理・尚有 1 項仍在討論（首頁要不要放庫存）', '請在編輯器貼上「接手 1」；若要強制結束，請在終端機執行 foreman job approve 1 --seen 21'],
+    [{ state: 'ai_gone' }, 'run', 'AI 已停止', '按〔重新開始〕'],
     [{ state: 'working' }, 'run', 'AI 執行中', none],
-    // 認得的等法都對不上的：沒給現在時間不判，照舊馬上接著走（停多久的判法見下一支）。
-    [{ state: 'constructor' }, 'run', '馬上接著走', none],
-    [{ state: 'needs_you', you: null }, 'run', '馬上接著走', none],
+    // 認得的等法都對不上的：沒給現在時間不判，照舊即將繼續（停多久的判法見下一支）。
+    [{ state: 'constructor' }, 'run', '即將繼續', none],
+    [{ state: 'needs_you', you: null }, 'run', '即將繼續', none],
   ];
   const at = new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'numeric', day: 'numeric' }).format(day);
   for (const [o, kind, text, todo] of rows) {
     const s = st(o);
     assert.deepEqual([...said(s), s.todo], [kind, text.replace('12/11', at), todo], JSON.stringify(o));
   }
-  assert.equal(st({ state: 'ai_gone' }, { stalled: true }).todo, '等控制程式恢復');
+  assert.equal(st({ state: 'ai_gone' }, { stalled: true }).todo, '等待系統恢復');
 });
 
-// 停下後另一個 AI 還在查原因：卡在執行中那區、會轉圈，接最晚幾點有結果；不出「需要你處理」，也不寫停了幾天。
-test('另一個 AI 在查停下的原因：執行中、轉圈、寫最晚幾點有結果，不算需要你處理', () => {
+// 停下後另一個 AI 還在查原因：卡在執行中那區、會轉圈，接預計最晚幾點產生結果；不出「需要處理」，也不寫停了幾天。
+test('AI 正在調查停止原因：執行中、轉圈、寫預計最晚幾點產生結果，不算需要處理', () => {
   const checkup = (due_at) => you('failed', { since: now - 30 * HOUR, detail: { how: 'not_finished', raw: '逾時', checkup: { state: 'checking', due_at } } });
   const s = st({ state: 'checking', you: checkup(now + HOUR / 4), ai: { running: false, last_output_at: now - 30 * HOUR } }, { now });
-  assert.deepEqual([s.kind, s.spin, s.say, s.val, s.todo, s.halt ?? null], ['run', true, '另一個 AI 在查停下的原因', '最晚 10:15 有結果', '目前不需要處理', null]);
+  assert.deepEqual([s.kind, s.spin, s.say, s.val, s.todo, s.halt ?? null], ['run', true, 'AI 正在調查停止原因', '預計最晚 10:15 產生結果', '目前不需要處理', null]);
   // 後端沒給最晚幾點：只寫在查。
   assert.equal(st({ state: 'checking', you: checkup(null) }, { now }).val, null);
   const m = model(job({ state: 'checking', you: checkup(now + HOUR) }));
@@ -92,10 +92,10 @@ test('沒叫 AI 的十三種原因：六種要人處理，六種會自己好，�
   for (const [why, you] of Object.entries(todo)) {
     const s = st({ ai: { blocked: { why, raw: '在 …/skills/review 找不到那段' } } });
     assert.equal(s.val, '在 …/skills/review 找不到那段', why);
-    const want = [`目前不需要處理`, `要你處理：${BLOCKED_LABEL[why]}`, '看下面的原因'][you];
+    const want = [`目前不需要處理`, `需要處理：${BLOCKED_LABEL[why]}`, '請見下方原因'][you];
     assert.deepEqual([s.kind, s.say, s.spin, s.todo], ['run', BLOCKED_LABEL[why], undefined, want], why);
   }
-  assert.equal(st({ ai: { blocked: { why: 'toString' } } }).todo, '看下面的原因');
+  assert.equal(st({ ai: { blocked: { why: 'toString' } } }).todo, '請見下方原因');
   assert.equal(st({ ai: { blocked: { why: 'busy' } } }).val, null, '沒給原文就只寫哪一種');
 });
 
@@ -131,7 +131,7 @@ test('每份假資料：沒結束的每件剛好出現一次（指揮線在那�
     assert.equal(leadsShown(m, pick()).length, leads.length, f);
     const wrap = wrapOf(s);
     const left = wrap ? wrap.count - wrap.jobs.size : 0;
-    // 原本首頁不算開好沒人動過的（要不要做、按開始）、看不出在等什麼的與停在收尾談定的事還差交代的，其他一件不能多、不能少。
+    // 原本首頁不算開好沒人動過的（要不要做、按開始）、無法判定等待原因的與停在收尾定案事項還差交代的，其他一件不能多、不能少。
     const untouched = [...m.cards, ...m.leads].filter((c) => ['decide', 'start', 'odd', 'settled'].includes(c.ask)).length;
     // 剩事不在頁尾了：要你、自己沒有卡、也沒算在來源卡上的算在〔收尾〕（扣掉做完的結果那部分）。
     const inWrap = wrapCountOf(wrap, leftOnBoard(m)) - (wrap?.done.length ?? 0);
@@ -156,7 +156,7 @@ test('指揮線不出卡，在自己那排；停下等你時算進需要你處�
   assert.deepEqual([m.need, m.open], [1, 3]);
   const asks = model({ ...team[0], state: 'needs_you', you: you('all_done') }, ...team.slice(1));
   assert.ok(!asks.cards.some((c) => c.id === 9));
-  assert.deepEqual([asks.leads[0].kind, asks.leads[0].age?.text, asks.need, asks.open], ['need', '已等 1 小時', 2, 3]);
+  assert.deepEqual([asks.leads[0].kind, asks.leads[0].age?.text, asks.need, asks.open], ['need', '已等待 1 小時', 2, 3]);
   // 只有指揮線的專案照樣列在上面那排，件數 0。
   assert.deepEqual(model(job({ ...team[0], project: 'vfa' })).projects, [{ name: 'vfa', n: 0 }]);
 });
@@ -178,20 +178,20 @@ test('指揮線不管在走、停著、暫停、等待都在那排，不出卡�
 test('指揮線的狀態字：沒有 AI 在跑寫等底下的工作做完；AI 在跑、被擋、不見了各寫各的', () => {
   const lead = (o) => st({ kind: 'umbrella', ...o });
   const ai = (o) => ({ running: false, doing: null, blocked: null, step: { kind: 'ai', action: null, since: null }, ...o });
-  assert.deepEqual([...said(lead({ ai: ai() })), lead({ ai: ai() }).spin, lead({ ai: ai() }).off, lead({ ai: ai() }).todo], ['run', '等底下的工作做完', undefined, undefined, '目前不需要處理']);
+  assert.deepEqual([...said(lead({ ai: ai() })), lead({ ai: ai() }).spin, lead({ ai: ai() }).off, lead({ ai: ai() }).todo], ['run', '等待子工作完成', undefined, undefined, '目前不需要處理']);
   assert.deepEqual(said(lead({ ai: ai({ running: true }) })), ['run', 'AI 執行中']);
-  assert.deepEqual(said(lead({ ai: null })), ['run', '馬上接著走'], '不知道停在哪一步的不算認得的等法');
+  assert.deepEqual(said(lead({ ai: null })), ['run', '即將繼續'], '不知道停在哪一步的不算認得的等法');
   assert.deepEqual(said(lead({ ai: ai({ blocked: { why: 'quota' } }) })), ['run', BLOCKED_LABEL.quota]);
-  assert.deepEqual(said(lead({ state: 'ai_gone', ai: ai() })), ['run', 'AI 沒在跑']);
-  assert.deepEqual(said(st({ ai: ai() })), ['run', '馬上接著走'], '一般工作停在 AI 那格、AI 卻不在，不算認得的等法');
+  assert.deepEqual(said(lead({ state: 'ai_gone', ai: ai() })), ['run', 'AI 已停止']);
+  assert.deepEqual(said(st({ ai: ai() })), ['run', '即將繼續'], '一般工作停在 AI 那格、AI 卻不在，不算認得的等法');
   // 「卡在哪裡」寫「無」，不是當成停住。
   assert.equal(detailOf(job({ kind: 'umbrella', ai: ai() }), { now, tz }).rows.find((r) => r.key === 'stuck')?.text, '無');
 });
 
 test('指揮線底下幾件那句：做完、放棄分開寫，一件都沒有另外講', () => {
-  assert.equal(kidsLine({ total: 4, done: 1, cancelled: 0 }), '底下 4 件，做完 1 件');
-  assert.equal(kidsLine({ total: 3, done: 1, cancelled: 1 }), '底下 3 件，做完 1 件，放棄 1 件');
-  assert.equal(kidsLine({ total: 0, done: 0, cancelled: 0 }), '底下還沒有工作');
+  assert.equal(kidsLine({ total: 4, done: 1, cancelled: 0 }), '子工作 4 件，已完成 1 件');
+  assert.equal(kidsLine({ total: 3, done: 1, cancelled: 1 }), '子工作 3 件，已完成 1 件，已放棄 1 件');
+  assert.equal(kidsLine({ total: 0, done: 0, cancelled: 0 }), '尚無子工作');
   assert.deepEqual(model({ ...team[0], children: null }).leads[0].kids, { total: 0, done: 0, cancelled: 0 });
   assert.deepEqual(model({ ...team[0], children: { done: 2, cancelled: 1, total: 3 } }).leads[0].kids, { total: 3, done: 2, cancelled: 1 });
 });
@@ -251,7 +251,7 @@ test('搜尋清單：編號完全相同的第一，再來沒結束的照欄，�
   const f = findOf(m, '搜尋');
   // 定目標欄的等待中不能排在做出來欄的執行中前面：只照欄排會排錯。
   assert.deepEqual(f.rows.map((r) => r.id), [7, 2, 3, 1, 4, 5, 6]);
-  assert.deepEqual(f.rows.map((r) => r.status), ['指揮線・AI 執行中', '做出來・AI 執行中', '看結果・需要你處理', '等待中・等到某日 12/13', '暫停', '已結束・12/8 做完', '已結束・12/1 放棄']);
+  assert.deepEqual(f.rows.map((r) => r.status), ['指揮線・AI 執行中', '開發執行・AI 執行中', '驗收・需要處理', '等待中・指定日期 12/13', '暫停', '已結束・12/8 已完成', '已結束・12/1 放棄']);
   assert.deepEqual([f.more, f.query, f.rows[0].mark], [0, '搜尋', [0, 2]]);
   assert.deepEqual(findOf(m, '#6').rows.map((r) => r.id), [6], '打編號把已結束的那件排第一');
   assert.deepEqual(findOf(m, '5').rows.map((r) => r.id)[0], 5, '編號完全相同的排在最前');
@@ -260,8 +260,8 @@ test('搜尋清單：編號完全相同的第一，再來沒結束的照欄，�
 test('搜尋清單：只對到已結束的、併進別件的、指揮線結束後用上一層的名字；名稱沒對到不畫底色', () => {
   const m = model(ended({ id: 20, code: 'C709', title: '結果看得到還有幾本', place_since: now }), ended({ id: 21, place: 'dropped', place_since: now, merged_into: { id: 20, title: '甲' } }),
     ended({ id: 22, title: '丁', parent: { id: 90, title: '門市改版' } }));
-  assert.deepEqual(findOf(m, 'c709').rows.map((r) => [r.code, r.status, r.mark]), [['C709', '已結束・12/9 做完', null]]);
-  assert.equal(findOf(m, '#21').rows[0].status, '已結束・併進「甲」');
+  assert.deepEqual(findOf(m, 'c709').rows.map((r) => [r.code, r.status, r.mark]), [['C709', '已結束・12/9 已完成', null]]);
+  assert.equal(findOf(m, '#21').rows[0].status, '已結束・併入「甲」');
   assert.deepEqual(findOf(m, '門市').rows.map((r) => r.id), [22]);
   assert.deepEqual(findOf(m, '看得到').rows[0].mark, [2, 5]);
 });
@@ -279,7 +279,7 @@ test('搜尋清單：找不到回空的列；空白、沒資料回 null；超過
 test('搜尋清單的狀態跟卡片寫的一樣：很久沒動靜的寫停了幾天；轉小寫長度會變的名稱不畫底色', () => {
   const old = { changed_at: now - 5 * 24 * HOUR, place_since: now - 5 * 24 * HOUR };
   const m = model(job({ id: 7, title: '停很久', ...old }), job({ id: 8, title: '停很久沒跑', state: 'ai_gone', ...old }), job({ id: 9, title: 'İstanbul x' }));
-  assert.deepEqual(findOf(m, '停很久').rows.map((r) => r.status), ['做出來・停了 5 天，沒有進展', '做出來・AI 沒在跑，停了 5 天']);
+  assert.deepEqual(findOf(m, '停很久').rows.map((r) => r.status), ['開發執行・已 5 天無進展', '開發執行・AI 已停止，已持續 5 天']);
   assert.equal(findOf(m, 'x').rows[0].mark, null);
 });
 
@@ -312,7 +312,7 @@ test('需要處理的排最前、等越久越前；七天以上標最重', () =>
   const need = (id, hours) => job({ id, state: 'needs_you', you: you('merge', { since: now - hours * HOUR }) });
   const m = model(job({ id: 1 }), need(5, 2), need(3, 24 * 8), need(4, 24 * 3), job({ id: 6, state: 'needs_you', you: you('merge', { since: null }) }));
   assert.deepEqual(m.cards.map((c) => c.id), [3, 4, 5, 6, 1]);
-  assert.deepEqual(m.cards.map((c) => c.age && [c.age.text, c.age.level]), [['已等 8 天', 3], ['已等 3 天', 2], ['已等 2 小時', 1], null, null]);
+  assert.deepEqual(m.cards.map((c) => c.age && [c.age.text, c.age.level]), [['已等待 8 天', 3], ['已等待 3 天', 2], ['已等待 2 小時', 1], null, null]);
 });
 
 test('做到好：開著、停下來、沒按過，帶到卡片上的各不一樣', () => {
@@ -332,7 +332,7 @@ test('已結束照結束時間新的在上；本週做完的看最後有變的�
     job({ id: 3, place: 'dropped', state: null, place_since: now - 5 * HOUR, dropped_reason: '不需要了' }),
     job({ id: 4, place: 'dropped', state: null, place_since: null, merged_into: { id: 1, title: '甲' }, dropped_reason: '併進：甲' }),
   );
-  assert.deepEqual(m.ended.map((e) => [e.id, e.out]), [[2, '沒有寫結論'], [3, '放棄：不需要了'], [1, '做好了'], [4, '併進「甲」']]);
+  assert.deepEqual(m.ended.map((e) => [e.id, e.out]), [[2, '未填寫結論'], [3, '放棄：不需要了'], [1, '做好了'], [4, '併入「甲」']]);
 });
 
 const detail = (o) => detailOf(job(o), { now, tz });
@@ -341,17 +341,17 @@ test('右側說明：沒有的整列不出現，補了資料照補的寫', () =>
   const need = { state: 'needs_you', you: you('approve_plan') };
   for (const card of [undefined, null]) {
     const d = detail({ ...need, card });
-    assert.deepEqual(rowsOf(d), { todo: '計畫寫好了，等你核准' });
+    assert.deepEqual(rowsOf(d), { todo: '計畫已完成，等待核准' });
     assert.deepEqual([d.type, d.change, d.note, d.incomplete, d.from], [null, null, null, false, null]);
   }
   const card = { type: 'fix', name: '短名', change: '變快', origin: '起', progress: '進', stuck: '卡', todo: '做', after: '後', note: '註', incomplete: true };
   const d = detail({ ...need, card });
-  assert.deepEqual(d.rows.map((r) => [r.label, r.text]), [['起因', '起'], ['目前進度', '進'], ['卡在哪裡', '卡'], ['你要做的', '做'], ['完成之後', '後']]);
+  assert.deepEqual(d.rows.map((r) => [r.label, r.text]), [['起因', '起'], ['目前進度', '進'], ['阻礙', '卡'], ['待辦事項', '做'], ['完成後', '後']]);
   assert.deepEqual([d.name, d.change, d.type, d.note, d.incomplete], ['短名', '變快', 'fix', '註', true]);
   assert.deepEqual(rowsOf(detail({ ai: { doing: '正在改測試' } })), { progress: '正在改測試', stuck: '無', todo: '目前不需要處理' });
-  assert.deepEqual(rowsOf(detail({ state: 'not_started' })), { stuck: '等你通知・按開始', todo: '按開始，AI 才會動手' });
-  assert.equal(rowsOf(detail({ state: 'waiting', waits_for: { jobs: [{ id: 2, title: '乙' }] } })).stuck, '等「乙」做完。');
-  assert.equal(rowsOf(detail({ state: 'ai_gone' })).stuck, 'AI 沒在跑');
+  assert.deepEqual(rowsOf(detail({ state: 'not_started' })), { stuck: '等待通知・待開始', todo: '按〔開始〕後 AI 才會執行' });
+  assert.equal(rowsOf(detail({ state: 'waiting', waits_for: { jobs: [{ id: 2, title: '乙' }] } })).stuck, '等待「乙」完成。');
+  assert.equal(rowsOf(detail({ state: 'ai_gone' })).stuck, 'AI 已停止');
   assert.equal(rowsOf(detail({ place: 'paused', state: null })).stuck, '暫停');
   const over = detail({ state: 'finished', delivered: '做好了' });
   assert.deepEqual(rowsOf(over), { out: '做好了' });
@@ -362,13 +362,13 @@ test('最上面的提醒：每則全文不截字，按鈕沒開、連不上也�
   const alerts = (o, v = {}) => alertsOf({ transport: 'up', now, snapshot: { ...base, ...o }, ...v }, tz);
   assert.deepEqual(alerts({ buttons_open: true, buttons_off_raw: null }), []);
   const long = '備份沒做成，'.repeat(34); // 200 字以上
-  const late = { raw: '避免再犯有 6 筆等你決定，最久的放了 9 天', since: now - 9 * 24 * HOUR, link: 'prevent.html' };
+  const late = { raw: '避免再犯有 6 筆待決定，最久已等待 9 天', since: now - 9 * 24 * HOUR, link: 'prevent.html' };
   const got = alerts({ buttons_open: true, buttons_off_raw: null, health: [{ raw: long, since: now }, late] }, { versionChanged: true });
   assert.deepEqual(got.map((l) => l.kind), ['health', 'health']);
   assert.ok(got[0].text.startsWith(long), '原文整段都要在，不截字');
   assert.deepEqual([got[1].text, got[1].link], [late.raw, 'prevent.html']);
   assert.match(alerts({})[0].bold, /按鈕/);
-  assert.match(alerts({}, { transport: 'down' })[0].bold, /^連不上，資料停在/);
+  assert.match(alerts({}, { transport: 'down' })[0].bold, /^連線中斷，資料更新至/);
   assert.deepEqual(alertsOf({ transport: 'down', now, snapshot: null, error: { kind: 'unreachable' } }, tz), []);
   assert.equal(noticeCount({ revisions: [{ id: 1 }], reports: [{ id: 1, job: null, seen: false }, { id: 2, job: null, seen: true }] }), 2);
   assert.equal(noticeCount(null), 0);
@@ -380,11 +380,11 @@ test('頁尾額度：5 小時在 7 天前、80% 以上才寫重算、停了寫�
   const [a] = quotaOf([acct()], now, tz);
   assert.deepEqual(a, { name: 'me@example.com', spans: [{ label: '5 小時', used: 79, reset: null }, { label: '7 天', used: 67, reset: null }], stop: null, stale: null });
   const [b] = quotaOf([acct({ usage: [{ span: 'five_hour', used: 80, resets_at: at }, { span: 'other', used: 1, resets_at: null }] })], now, tz);
-  assert.deepEqual(b.spans.map((u) => [u.label, u.reset]), [['5 小時', '12:00 重算'], ['other', null]]);
-  assert.equal(quotaOf([acct({ stopped: { since: now, until: at, raw: 'x' } })], now, tz)[0].stop, '停到 12:00');
-  assert.equal(quotaOf([acct({ stopped: { since: now, until: null, raw: 'x' } })], now, tz)[0].stop, '停著，等你看');
+  assert.deepEqual(b.spans.map((u) => [u.label, u.reset]), [['5 小時', '12:00 重置'], ['other', null]]);
+  assert.equal(quotaOf([acct({ stopped: { since: now, until: at, raw: 'x' } })], now, tz)[0].stop, '暫停至 12:00');
+  assert.equal(quotaOf([acct({ stopped: { since: now, until: null, raw: 'x' } })], now, tz)[0].stop, '已暫停，待檢視');
   assert.equal(quotaOf([acct({ read_at: now - 59 * 60_000 })], now, tz)[0].stale, null);
-  assert.equal(quotaOf([acct({ read_at: now - 2 * HOUR })], now, tz)[0].stale, '2 小時前讀到');
+  assert.equal(quotaOf([acct({ read_at: now - 2 * HOUR })], now, tz)[0].stale, '2 小時前更新');
   assert.deepEqual(quotaOf([acct({ account: 3 }), null], now, tz), []);
   assert.deepEqual(quotaOf(undefined, now, tz), []);
 });
@@ -420,12 +420,12 @@ const wrapped = (items, ...jobs) => {
   return leftOf(wrapOf(s));
 };
 const ending = (o = {}) => job({ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: 2 }, ...o });
-test('剩下的事有要你決定的，來源那件算需要你處理；全是 AI 會做的照舊等著', () => {
+test('遺留事項有要你決定的，來源那件算需要處理；全是 AI 會做的照舊等著', () => {
   const see = (left, j = ending()) => { const s = statusOf(j, { tz, left: left.get(j.id) }); return [...said(s), s.todo, s.left ?? 0]; };
   const one = { from: { id: 1 }, what: '示意圖要不要換' };
-  assert.deepEqual(see(wrapped([one], ending())), ['need', '需要你處理・剩 1 件事要你決定', '決定：示意圖要不要換', 1]);
-  assert.deepEqual(see(wrapped([one, { ...one, what: '乙' }], ending())), ['need', '需要你處理・剩 2 件事要你決定', '決定剩下的 2 件事', 2]);
-  const waiting = ['wait', '等你通知・剩 2 件事沒處理', '處理剩下的 2 件事', 0];
+  assert.deepEqual(see(wrapped([one], ending())), ['need', '需要處理・1 項遺留事項待決定', '決定：示意圖要不要換', 1]);
+  assert.deepEqual(see(wrapped([one, { ...one, what: '乙' }], ending())), ['need', '需要處理・2 項遺留事項待決定', '決定 2 項遺留事項', 2]);
+  const waiting = ['wait', '等待通知・2 項遺留事項待處理', '處理 2 項遺留事項', 0];
   assert.deepEqual(see(wrapped([{ ...one, you: false }], ending())), waiting);
   // 變成的那件工作自己有卡；放棄了的又回到使用者手上。
   const became = (o) => wrapped([{ ...one, job: { id: 2 } }], ending(), job({ id: 2, ...o }));
@@ -442,19 +442,19 @@ test('剩下的事有要你決定的，來源那件算需要你處理；全是 A
 test('停在收尾、談定的事還差交代或還在談：需要你處理，寫差幾件、第一條、要貼哪一句；只剩還在談的才寫硬要結束那行', () => {
   const settled = (o, more = {}) => job({ state: 'waiting', code: 'C1090', version: 21, ai: { running: false, step: { kind: 'wrap_up', action: null, since: null } }, waits_for: { jobs: [], until: null, leftovers: null, settled: { left: 0, talking: 0, first: '庫存只顯示有或沒有', ...o } }, ...more });
   const see = (j) => { const s = statusOf(j, { tz }); return [...said(s), s.todo]; };
-  const paste = '在編輯器貼「接手 C1090」';
-  const hard = '；硬要結束，在終端機下 foreman job approve C1090 --seen 21';
-  assert.deepEqual(see(settled({ left: 1 })), ['need', '需要你處理・1 件談定的事還沒交代（庫存只顯示有或沒有）', paste]);
-  assert.deepEqual(see(settled({ left: 3, talking: 2 })), ['need', '需要你處理・3 件談定的事還沒交代（庫存只顯示有或沒有…）', paste], '兩種都有時寫沒交代那句、不寫硬結束');
-  assert.deepEqual(see(settled({ talking: 1 })), ['need', '需要你處理・還有 1 件還在談（庫存只顯示有或沒有）', paste + hard]);
-  assert.deepEqual(see(settled({ talking: 2 })), ['need', '需要你處理・還有 2 件還在談（庫存只顯示有或沒有…）', paste + hard]);
+  const paste = '請在編輯器貼上「接手 C1090」';
+  const hard = '；若要強制結束，請在終端機執行 foreman job approve C1090 --seen 21';
+  assert.deepEqual(see(settled({ left: 1 })), ['need', '需要處理・尚有 1 項已定案事項未交代（庫存只顯示有或沒有）', paste]);
+  assert.deepEqual(see(settled({ left: 3, talking: 2 })), ['need', '需要處理・尚有 3 項已定案事項未交代（庫存只顯示有或沒有…）', paste], '兩種都有時寫沒交代那句、不寫硬結束');
+  assert.deepEqual(see(settled({ talking: 1 })), ['need', '需要處理・尚有 1 項仍在討論（庫存只顯示有或沒有）', paste + hard]);
+  assert.deepEqual(see(settled({ talking: 2 })), ['need', '需要處理・尚有 2 項仍在討論（庫存只顯示有或沒有…）', paste + hard]);
   // 還沒編到編號的用內部數字，兩處一樣。
   for (const code of [null, '', '  ']) {
-    assert.equal(statusOf(settled({ talking: 1 }, { id: 7, code }), { tz }).todo, '在編輯器貼「接手 7」；硬要結束，在終端機下 foreman job approve 7 --seen 21', JSON.stringify(code));
+    assert.equal(statusOf(settled({ talking: 1 }, { id: 7, code }), { tz }).todo, '請在編輯器貼上「接手 7」；若要強制結束，請在終端機執行 foreman job approve 7 --seen 21', JSON.stringify(code));
   }
   // 卡片、件數、右側說明都照這一句。
   const m = modelOf({ jobs: [settled({ left: 1 })] }, { now, tz });
-  assert.deepEqual([m.need, m.cards[0].kind, m.cards[0].ask, m.cards[0].val], [1, 'need', 'settled', '1 件談定的事還沒交代（庫存只顯示有或沒有）']);
+  assert.deepEqual([m.need, m.cards[0].kind, m.cards[0].ask, m.cards[0].val], [1, 'need', 'settled', '尚有 1 項已定案事項未交代（庫存只顯示有或沒有）']);
   assert.equal(detailOf(settled({ left: 1 }), { now, tz }).rows.at(-1).text, paste);
 });
 
@@ -490,15 +490,15 @@ test('同站連結只收新面板、避免再犯與原本的首頁', () => {
   for (const v of ['//evil.com', '../', './work.html', './index.html/x', './index.htmlx', './prevent.htmlx', './prevent/', './?a=<b>', '/api/home', 'javascript:alert(1)', './\n', null]) assert.ok(!okHere(v), String(v));
 });
 
-test('設了等待的先看等待，不寫成暫停；條件到了還沒開始寫被什麼擋著', () => {
+test('設了等待的先看等待，不寫成暫停；條件已達成未開始寫被什麼擋著', () => {
   const w = (o) => ({ place: 'paused', state: 'waiting', card: { wait: { kind: 'outside', what: 'DevOps', until: null, job: null, held_by: null, ...o } } });
   const day = now + 48 * HOUR;
   const rows = [
-    [w({}), '等待外部・DevOps'], [w({ kind: 'notice', what: '主管看過' }), '等你通知・主管看過'], [w({ kind: 'date', until: day }), '等到某日・12/11'], [w({ kind: 'job', job: { id: 12, title: '乙' } }), '等另一件・#12'],
-    [w({ held_by: 'pace' }), '條件到了・等每天額度'], [w({ held_by: 'pace_turn' }), '條件到了・排隊中'], [w({ held_by: 'pace_unknown' }), '條件到了・讀不到用量'], [w({ held_by: 'switch' }), '條件到了・等你按開始'],
+    [w({}), '等待外部・DevOps'], [w({ kind: 'notice', what: '主管看過' }), '等待通知・主管看過'], [w({ kind: 'date', until: day }), '指定日期・12/11'], [w({ kind: 'job', job: { id: 12, title: '乙' } }), '前置工作・#12'],
+    [w({ held_by: 'pace' }), '條件已達成・等待每日額度'], [w({ held_by: 'pace_turn' }), '條件已達成・排隊中'], [w({ held_by: 'pace_unknown' }), '條件已達成・無法讀取用量'], [w({ held_by: 'switch' }), '條件已達成・等待手動開始'],
   ];
   for (const [o, text] of rows) assert.deepEqual(said(st(o)), ['wait', text]);
-  // 停著等你答題時設的等待，去處與狀態都不動：一樣算等待中，不能還留在需要你處理。
+  // 停著等你答題時設的等待，去處與狀態都不動：一樣算等待中，不能還留在需要處理。
   assert.equal(st({ ...w({}), place: 'this_week', state: 'needs_you', you: you('choose') }).kind, 'wait');
   assert.equal(detailOf(job({ card: { came_from: { id: 9, title: '丙' } } }), { now, tz }).from.id, 9);
 });
@@ -565,12 +565,12 @@ test('judge：剩下的事要你決定的卡，帶了那筆才是新的，跟卡
 const born = now - 2 * HOUR;
 const fresh = (o = {}) => job({ moved_from: null, created_at: born, place_since: born, ...o });
 test('開好沒人動過的：沒看過算新的，看過回等待中；動過的、搬來的、缺欄位的照舊等待中', () => {
-  const kinds = [[{ place: 'undecided', state: null }, 'decide', '需要你處理・要不要做'], [{ state: 'not_started' }, 'start', '需要你處理・按開始']];
+  const kinds = [[{ place: 'undecided', state: null }, 'decide', '需要處理・是否執行'], [{ state: 'not_started' }, 'start', '需要處理・待開始']];
   for (const [o, ask, text] of kinds) {
     const s = st({ ...fresh(), ...o });
     assert.deepEqual([...said(s), s.ask], ['need', text, ask], ask);
     const m = model(fresh(o));
-    assert.deepEqual([m.cards[0].turn, m.cards[0].age?.text, m.need], ['new', '已等 2 小時', 1], ask);
+    assert.deepEqual([m.cards[0].turn, m.cards[0].age?.text, m.need], ['new', '已等待 2 小時', 1], ask);
     assert.equal(st({ ...fresh(), ...o, seen_at: born + 1 }).kind, 'wait', `${ask} 看過`);
     assert.equal(statusOf(fresh(o), { tz, all: now }).kind, 'wait', `${ask} 按過全部看過`);
     assert.equal(statusOf(fresh({ ...o, seen_at: now }), { tz, fresh: new Set([1]) }).kind, 'need', `${ask} 點開時留著的`);
@@ -585,8 +585,8 @@ test('開好沒人動過的：沒看過算新的，看過回等待中；動過�
 
 test('按一下就好只有合併、按開始、全部結束三種；其他每一種都要花時間想', () => {
   assert.deepEqual(QUICK, ['merge', 'confirm_start', 'all_done', 'start']);
-  for (const kind of Object.keys(KIND_LABEL)) assert.equal(effort(kind), ['merge', 'confirm_start', 'all_done'].includes(kind) ? '按一下就好' : '要花時間想', kind);
-  for (const kind of ['decide', 'left', null, 'toString', 'brand_new_gate']) assert.equal(effort(kind), '要花時間想', String(kind));
+  for (const kind of Object.keys(KIND_LABEL)) assert.equal(effort(kind), ['merge', 'confirm_start', 'all_done'].includes(kind) ? '可快速處理' : '需花時間評估', kind);
+  for (const kind of ['decide', 'left', null, 'toString', 'brand_new_gate']) assert.equal(effort(kind), '需花時間評估', String(kind));
   assert.equal(model(asked({ seen_at: now })).cards[0].ask, 'merge');
 });
 
@@ -595,100 +595,100 @@ test('AI 在跑的多久沒動靜：剛剛、幾分鐘、幾小時，滿一天�
   const step = { kind: 'ai', action: null, since: null };
   const at = (gap, o = {}) => statusOf(job({ changed_at: now - 99 * 24 * HOUR, ai: { running: true, last_output_at: now - gap, run_started_at: null, doing: null, blocked: null, step }, ...o }), { tz, now });
   const show = (s) => [s.moved ?? null, s.halt ?? null, s.spin ?? false];
-  assert.deepEqual(show(at(59_000)), ['剛剛還有動靜', null, true]);
-  assert.deepEqual(show(at(MIN)), ['1 分鐘前還有動靜', null, true]);
-  assert.deepEqual(show(at(59 * MIN)), ['59 分鐘前還有動靜', null, true]);
-  assert.deepEqual(show(at(60 * MIN)), ['1 小時前還有動靜', null, true]);
-  assert.deepEqual(show(at(24 * HOUR - MIN)), ['23 小時前還有動靜', null, true]);
+  assert.deepEqual(show(at(59_000)), ['剛剛仍有活動', null, true]);
+  assert.deepEqual(show(at(MIN)), ['1 分鐘前仍有活動', null, true]);
+  assert.deepEqual(show(at(59 * MIN)), ['59 分鐘前仍有活動', null, true]);
+  assert.deepEqual(show(at(60 * MIN)), ['1 小時前仍有活動', null, true]);
+  assert.deepEqual(show(at(24 * HOUR - MIN)), ['23 小時前仍有活動', null, true]);
   assert.deepEqual(show(at(24 * HOUR)), [null, 1, false]);
   assert.deepEqual(show(at(50 * HOUR)), [null, 2, false]);
   // 這輪開始、工作狀態變的時間也算：程式自己等外面的結果時沒有 AI 輸出。
-  assert.deepEqual(show(at(50 * HOUR, { changed_at: now - 5 * MIN })), ['5 分鐘前還有動靜', null, true]);
-  assert.deepEqual(show(at(50 * HOUR, { ai: { running: true, last_output_at: null, run_started_at: now - 2 * HOUR, blocked: null, step } })), ['2 小時前還有動靜', null, true]);
+  assert.deepEqual(show(at(50 * HOUR, { changed_at: now - 5 * MIN })), ['5 分鐘前仍有活動', null, true]);
+  assert.deepEqual(show(at(50 * HOUR, { ai: { running: true, last_output_at: null, run_started_at: now - 2 * HOUR, blocked: null, step } })), ['2 小時前仍有活動', null, true]);
   // 沒在跑的原因留著，後面才接停了幾天。
   const quota = at(72 * HOUR, { ai: { running: null, last_output_at: now - 72 * HOUR, blocked: { why: 'quota' } } });
   assert.deepEqual([quota.say, quota.off, quota.halt], [BLOCKED_LABEL.quota, true, 3]);
-  assert.equal(rowsOf(detailOf(job({ changed_at: now - 72 * HOUR, ai: { running: null, last_output_at: null, blocked: { why: 'quota' } } }), { now, tz })).stuck, `${BLOCKED_LABEL.quota}，停了 3 天`);
-  assert.equal(rowsOf(detailOf(job({ changed_at: now - 72 * HOUR }), { now, tz })).stuck, '停了 3 天，沒有進展');
+  assert.equal(rowsOf(detailOf(job({ changed_at: now - 72 * HOUR, ai: { running: null, last_output_at: null, blocked: { why: 'quota' } } }), { now, tz })).stuck, `${BLOCKED_LABEL.quota}，已持續 3 天`);
+  assert.equal(rowsOf(detailOf(job({ changed_at: now - 72 * HOUR }), { now, tz })).stuck, '已 3 天無進展');
   // 重試中寫哪一步一直回錯，不算停了；等底下的工作做完的指揮線、沒給現在時間的，都不寫。
   const retry = at(72 * HOUR, { ai: { running: true, last_output_at: now - 72 * HOUR, blocked: null, retry: { action: 'merge', attempt: 3 }, step: { kind: 'program', action: 'merge', since: null } } });
-  assert.deepEqual([...show(retry), retry.say], [null, null, false, '合併・一直回錯']);
+  assert.deepEqual([...show(retry), retry.say], [null, null, false, '合併・持續發生錯誤']);
   assert.deepEqual(show(at(72 * HOUR, { kind: 'umbrella', children: { total: 3, done: 1, cancelled: 0 } })), [null, null, true]);
   assert.deepEqual(show(statusOf(job({ changed_at: now - 72 * HOUR }), { tz })), [null, null, true]);
   assert.deepEqual(show(statusOf(job({ changed_at: null, ai: { running: true, step } }), { tz, now })), [null, null, true]);
   // 卡片只放字與天數。
   const c = modelOf({ jobs: [job({ changed_at: now - 3 * MIN })] }, { now, tz }).cards[0];
-  assert.deepEqual([c.moved, c.halt], ['3 分鐘前還有動靜', null]);
+  assert.deepEqual([c.moved, c.halt], ['3 分鐘前仍有活動', null]);
 });
 
-// 認得的等法列完、剩下的停 10 分鐘就標看不出在等什麼（格式說明「`ai`」的 `step`）。
-test('控制程式在做的步驟寫步驟名；重試中寫哪步一直回錯；等底下的寫等底下；其他停滿 10 分鐘算看不出在等什麼', () => {
+// 認得的等法列完、剩下的停 10 分鐘就標無法判定等待原因（格式說明「`ai`」的 `step`）。
+test('控制程式在做的步驟寫步驟名；重試中寫哪步一直回錯；等底下的寫等底下；其他停滿 10 分鐘算無法判定等待原因', () => {
   const MIN = 60_000;
   const prog = (action, o = {}) => ({ running: true, doing: null, blocked: null, retry: null, step: { kind: 'program', action, since: null }, ...o });
   const at = (o, more = {}) => statusOf(job(o), { tz, now, ...more });
-  assert.deepEqual([...said(at({ ai: prog('wait_ci') })), at({ ai: prog('wait_ci') }).spin], ['run', '等 GitHub 跑自動檢查', true]);
-  assert.deepEqual(said(at({ ai: prog('brand_new') })), ['run', '控制程式在做：brand_new'], '面板還沒取名的動作');
+  assert.deepEqual([...said(at({ ai: prog('wait_ci') })), at({ ai: prog('wait_ci') }).spin], ['run', '等待 GitHub 自動檢查', true]);
+  assert.deepEqual(said(at({ ai: prog('brand_new') })), ['run', '系統執行中：brand_new'], '面板還沒取名的動作');
   assert.equal(at({ ai: prog('wait_ci'), changed_at: now - 80 * MIN }).moved, undefined, '控制程式的步驟不寫多久前還有動靜');
   // 控制程式那格還沒跑起來（running 不是 true）不算在做，照停多久判。
-  for (const running of [false, null]) assert.deepEqual(said(at({ ai: prog('wait_ci', { running }), changed_at: now - 11 * MIN })), ['need', '需要你處理・看不出在等什麼'], String(running));
+  for (const running of [false, null]) assert.deepEqual(said(at({ ai: prog('wait_ci', { running }), changed_at: now - 11 * MIN })), ['need', '需要處理・無法判定等待原因'], String(running));
   const retry = at({ ai: prog('push_branch', { retry: { action: 'push_branch', attempt: 3, next_at: now + MIN } }) });
-  assert.deepEqual([...said(retry), retry.off, retry.todo], ['run', '推分支到 GitHub・一直回錯', true, '目前不需要處理']);
+  assert.deepEqual([...said(retry), retry.off, retry.todo], ['run', '推送分支至 GitHub・持續發生錯誤', true, '目前不需要處理']);
   assert.deepEqual(said(at({ ai: prog('merge', { retry: { action: 'merge', attempt: 'x' } }) })), ['run', '合併中'], '重試的形狀不對當沒在重試');
-  assert.deepEqual(said(at({ ai: { running: false, blocked: null, step: { kind: 'children', action: null, since: null } }, changed_at: now - 99 * HOUR })), ['run', '等底下的工作做完']);
+  assert.deepEqual(said(at({ ai: { running: false, blocked: null, step: { kind: 'children', action: null, since: null } }, changed_at: now - 99 * HOUR })), ['run', '等待子工作完成']);
 
   const stuck = (o, gap) => at({ changed_at: now - gap, ...o });
   const rows = [
-    [{ state: 'waiting' }, 9 * MIN, '馬上接著走'],
-    [{ state: 'waiting' }, 11 * MIN, '看不出在等什麼'],
-    [{ state: 'waiting', ai: { running: false, step: { kind: 'wrap_up', action: null, since: null } } }, 99 * HOUR, '收尾還有事沒談定'],
-    [{ state: 'waiting', ai: { running: false, step: { kind: 'start', action: null, since: now - 5 * MIN } } }, 30 * MIN, '馬上接著走'],
-    [{ state: 'waiting', ai: { running: false, step: { kind: 'start', action: null, since: now - 11 * MIN } } }, 30 * MIN, '看不出在等什麼'],
-    [{ ai: { running: null, blocked: null, step: { kind: 'ai', action: null, since: null } } }, 11 * MIN, '看不出在等什麼'],
-    [{ ai: { running: true, blocked: null, step: null } }, 11 * MIN, '看不出在等什麼'],
-    [{ state: 'constructor' }, 11 * MIN, '看不出在等什麼'],
-    [{ state: 'needs_you', you: null }, 11 * MIN, '看不出在等什麼'],
+    [{ state: 'waiting' }, 9 * MIN, '即將繼續'],
+    [{ state: 'waiting' }, 11 * MIN, '無法判定等待原因'],
+    [{ state: 'waiting', ai: { running: false, step: { kind: 'wrap_up', action: null, since: null } } }, 99 * HOUR, '收尾尚有未定案事項'],
+    [{ state: 'waiting', ai: { running: false, step: { kind: 'start', action: null, since: now - 5 * MIN } } }, 30 * MIN, '即將繼續'],
+    [{ state: 'waiting', ai: { running: false, step: { kind: 'start', action: null, since: now - 11 * MIN } } }, 30 * MIN, '無法判定等待原因'],
+    [{ ai: { running: null, blocked: null, step: { kind: 'ai', action: null, since: null } } }, 11 * MIN, '無法判定等待原因'],
+    [{ ai: { running: true, blocked: null, step: null } }, 11 * MIN, '無法判定等待原因'],
+    [{ state: 'constructor' }, 11 * MIN, '無法判定等待原因'],
+    [{ state: 'needs_you', you: null }, 11 * MIN, '無法判定等待原因'],
   ];
   for (const [o, gap, want] of rows) {
     const s = stuck(o, gap);
     assert.equal(s.val ?? s.say, want, `${JSON.stringify(o)} ${gap / MIN} 分鐘`);
   }
   const odd = stuck({ state: 'waiting' }, 25 * MIN);
-  assert.deepEqual([odd.kind, odd.odd, odd.since, odd.todo, odd.ask], ['need', true, now - 25 * MIN, '按〔到編輯器處理〕，把這件交給編輯器裡的 AI 查', 'odd']);
-  assert.equal(at({ state: 'waiting', changed_at: null }).val, '看不出在等什麼', '沒有時間可比的也算');
-  assert.match(rowsOf(detailOf(job({ state: 'waiting', changed_at: null }), { now, tz })).stuck, /^已經不知道多久沒往下走。/);
+  assert.deepEqual([odd.kind, odd.odd, odd.since, odd.todo, odd.ask], ['need', true, now - 25 * MIN, '請按〔到編輯器處理〕，交由編輯器中的 AI 調查', 'odd']);
+  assert.equal(at({ state: 'waiting', changed_at: null }).val, '無法判定等待原因', '沒有時間可比的也算');
+  assert.match(rowsOf(detailOf(job({ state: 'waiting', changed_at: null }), { now, tz })).stuck, /^已有一段時間未繼續執行。/);
   const wrap = at({ state: 'waiting', ai: { running: false, step: { kind: 'wrap_up', action: null, since: null } }, changed_at: now - 99 * HOUR });
-  assert.deepEqual([wrap.kind, wrap.todo], ['wait', '到〔收尾〕把還沒談定的事交代完']);
+  assert.deepEqual([wrap.kind, wrap.todo], ['wait', '請至〔收尾〕完成未定案事項']);
   // 控制程式整個停住時不標，寫等它恢復。
-  assert.deepEqual(said(statusOf(job({ state: 'waiting', changed_at: now - 25 * MIN }), { tz, now, stalled: true })), ['run', '等控制程式恢復']);
+  assert.deepEqual(said(statusOf(job({ state: 'waiting', changed_at: now - 25 * MIN }), { tz, now, stalled: true })), ['run', '等待系統恢復']);
 });
 
-test('看不出在等什麼算進需要你處理、從停住那刻算已等多久；點開看過退到看過還沒回，計時不歸零', () => {
+test('無法判定等待原因算進需要你處理、從停住那刻算已等多久；點開看過退到看過還沒回，計時不歸零', () => {
   const MIN = 60_000;
   const gone = job({ id: 5, state: 'waiting', changed_at: now - 25 * MIN });
   const m = model(gone);
-  assert.deepEqual([m.need, m.cards[0].turn, m.cards[0].since, m.cards[0].age?.text], [1, 'new', now - 25 * MIN, '已等 25 分鐘']);
+  assert.deepEqual([m.need, m.cards[0].turn, m.cards[0].since, m.cards[0].age?.text], [1, 'new', now - 25 * MIN, '已等待 25 分鐘']);
   const seen = model({ ...gone, seen_at: now - MIN });
   assert.deepEqual([seen.need, seen.seen, seen.cards[0].since], [0, 1, now - 25 * MIN]);
   assert.equal(model(job({ id: 5, state: 'waiting', changed_at: now - 9 * MIN })).need, 0);
 });
 
-test('右側說明：看不出在等什麼寫為什麼算異常、你要做的；控制程式的步驟寫開始多久；重試中照原本首頁那句', () => {
+test('右側說明：無法判定等待原因寫為什麼算異常、你要做的；控制程式的步驟寫開始多久；重試中照原本首頁那句', () => {
   const MIN = 60_000;
   const odd = rowsOf(detailOf(job({ state: 'waiting', changed_at: now - 25 * MIN, card: { stuck: 'AI 寫的舊句子', todo: 'AI 寫的舊待辦' } }), { now, tz }));
-  assert.equal(odd.stuck, '已經 25 分鐘沒往下走。不是在等你、等額度、等電腦、等 GitHub，也不是在等別件工作，照理說幾秒內就會接著走，可能是控制程式漏接了這件。');
-  assert.equal(odd.todo, '按〔到編輯器處理〕，把這件交給編輯器裡的 AI 查');
+  assert.equal(odd.stuck, '已 25 分鐘未繼續執行。並非等待核准、額度、電腦、GitHub 或其他工作，應在數秒內繼續，可能是系統遺漏了此工作。');
+  assert.equal(odd.todo, '請按〔到編輯器處理〕，交由編輯器中的 AI 調查');
   const started = now - 12 * MIN;
   const hm = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(started);
   const prog = rowsOf(detailOf(job({ ai: { running: true, blocked: null, run_started_at: started, step: { kind: 'program', action: 'wait_ci', since: null } }, card: { stuck: '無' } }), { now, tz }));
-  assert.equal(prog.stuck, `等 GitHub 跑自動檢查，${hm} 開始，已經 12 分鐘`);
+  assert.equal(prog.stuck, `等待 GitHub 自動檢查，${hm} 開始，已進行 12 分鐘`);
   const retry = rowsOf(detailOf(job({ ai: { running: true, blocked: null, retry: { action: 'push_branch', attempt: 3, next_at: now + 5 * MIN, after_you: null }, step: { kind: 'program', action: 'push_branch', since: null } } }), { now, tz }));
-  assert.match(retry.stuck, /^推分支到 GitHub 時一直回錯：已經試了 3 次，.* 再試一次。$/);
+  assert.match(retry.stuck, /^推送分支至 GitHub 時持續發生錯誤：已重試 3 次，將於 .* 再次重試。$/);
 });
 
-test('截止日照台北日期算：剩 3 天以內、今天、過了才算快到期；不存在的日期與格式不對的不畫', () => {
+test('截止日照台北日期算：剩餘 3 天以內、今日、已逾期才算即將到期；不存在的日期與格式不對的不畫', () => {
   const of = (due) => dueOf(due, now, tz); // now 是台北 2026-12-09 10:00
   assert.deepEqual(['2026-12-13', '2026-12-12', '2026-12-10', '2026-12-09', '2026-12-07'].map((d) => [of(d).days, of(d).soon, of(d).text]), [
-    [4, false, '剩 4 天（12/13）'], [3, true, '剩 3 天（12/12）'], [1, true, '剩 1 天（12/10）'], [0, true, '今天到期（12/9）'], [-2, true, '過了 2 天（12/7）'],
+    [4, false, '剩餘 4 天（12/13）'], [3, true, '剩餘 3 天（12/12）'], [1, true, '剩餘 1 天（12/10）'], [0, true, '今日到期（12/9）'], [-2, true, '已逾期 2 天（12/7）'],
   ]);
   // 台北晚上 11:59 與過了午夜 00:01（UTC 還是同一天）差一天。
   const at = (h, m) => dueOf('2026-12-12', Date.UTC(2026, 11, 9, h, m), tz).days;
@@ -712,12 +712,12 @@ test('同一組裡截止日近的在前、過了的最前、沒寫的在後；�
   ]);
 });
 
-test('後面幾件在等它：不是正整數的當 0；說明的截止日列三種寫法，兩樣都沒有、結束的工作不寫', () => {
+test('依賴此工作的件數：不是正整數的當 0；說明的截止日列三種寫法，兩樣都沒有、結束的工作不寫', () => {
   assert.deepEqual([2, 0, -1, 1.5, '2', null, undefined].map((behind) => model(job({ card: { behind } })).cards[0].behind), [2, 0, 0, 0, 0, 0, 0]);
   const row = (card, o = {}) => rowsOf(detail({ card, ...o })).due;
-  assert.equal(row({ due: '2026-12-17', behind: 2 }), '剩 8 天（12/17）・後面 2 件在等它');
-  assert.equal(row({ due: '2026-12-17', behind: 0 }), '剩 8 天（12/17）');
-  assert.equal(row({ due: null, behind: 1 }), '沒填・後面 1 件在等它');
+  assert.equal(row({ due: '2026-12-17', behind: 2 }), '剩餘 8 天（12/17）・2 件工作依賴此工作');
+  assert.equal(row({ due: '2026-12-17', behind: 0 }), '剩餘 8 天（12/17）');
+  assert.equal(row({ due: null, behind: 1 }), '未設定・1 件工作依賴此工作');
   assert.equal(row({ due: null, behind: 0 }), undefined);
   assert.equal(row({ due: '2026-12-17', behind: 2 }, { place: 'done', state: null }), undefined);
 });

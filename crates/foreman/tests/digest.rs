@@ -507,7 +507,7 @@ fn an_item_becomes_one_job_under_later() {
     // 不回 `failed`：畫面會寫成「照步驟表算出來做不了」。
     assert_eq!(
         (&reply["error"], &reply["raw"]),
-        (&json!("server"), &json!("討論的步驟表還沒發布"))
+        (&json!("server"), &json!("討論的步驟表尚未發布"))
     );
     p.publish_topic();
     let reply = p.to_job(TODAY, "a");
@@ -585,7 +585,7 @@ fn a_failed_open_leaves_nothing_and_can_be_retried() {
         assert_eq!(reply["error"], "server", "{reply}");
         let raw = reply["raw"].as_str().unwrap();
         assert!(
-            raw.starts_with("反應記下了，但工作沒開成：") && raw.ends_with("請按〔變成工作〕"),
+            raw.starts_with("已記錄反應，但未能建立工作：") && raw.ends_with("請按〔變成工作〕"),
             "{raw}"
         );
         assert_eq!(p.jobs(), 0, "留下半件");
@@ -621,11 +621,11 @@ fn no_mainline_does_not_send_you_to_a_button_that_fails_too() {
         olds: Vec::new(),
     };
     p.w.h.set_mainline(line).unwrap();
-    let why = "專案「foreman」還沒對到主線";
+    let why = "專案「foreman」尚未對應主線";
     let reply = p.now(TODAY, "a", true);
     assert_eq!(
         reply["raw"],
-        json!(format!("反應記下了，但工作沒開成：{why}"))
+        json!(format!("已記錄反應，但未能建立工作：{why}"))
     );
     let reply = p.to_job(TODAY, "a");
     assert_eq!(reply["raw"], json!(why));
@@ -721,7 +721,7 @@ fn without_the_folder_nothing_is_wired() {
         p.to_job(TODAY, "a"),
         p.press("B49", "digest_seen", json!({"date": TODAY})),
     ] {
-        assert_eq!(reply["raw"], "每日整理還沒接上", "{reply}");
+        assert_eq!(reply["raw"], "每日整理尚未支援", "{reply}");
     }
     assert_eq!((p.jobs(), p.desk.log().as_str()), (0, ""));
 }
@@ -824,7 +824,7 @@ fn reopening_one_from_the_digest_never_makes_two() {
     assert_ne!(second, first);
     let before = store_common::dump(&p.w.db);
     let got = reopen(first);
-    let want = format!("已經另外開成工作 {second}");
+    let want = format!("該項目已另建為工作 {second}");
     assert!(
         matches!(&got, Reopening::Refused(why) if why.contains(&want)),
         "{got:?}"
@@ -844,7 +844,7 @@ fn reopening_one_from_the_digest_never_makes_two() {
     give_up(third);
     let fourth = id(p.to_job(TODAY, "a"));
     let got = reopen(third);
-    let want = format!("已經另外開成工作 {fourth}");
+    let want = format!("該項目已另建為工作 {fourth}");
     assert!(
         matches!(&got, Reopening::Refused(why) if why.contains(&want)),
         "{got:?}"

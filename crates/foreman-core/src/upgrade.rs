@@ -585,7 +585,7 @@ fn status_words(status: &Status, name: &dyn Fn(&usize) -> String) -> String {
                 Why::Gate => "關卡".to_string(),
                 Why::WrapUp => "收尾，等剩下的事處理完".to_string(),
                 Why::Failed { reason } => format!("不過：{reason}"),
-                Why::Broken { reason, .. } => format!("沒做完：{reason}"),
+                Why::Broken { reason, .. } => format!("未完成：{reason}"),
                 Why::MissingFact { fact } => format!("缺資料 {fact}"),
                 Why::ChildCancelled { count } => format!("子工作有 {count} 件被取消"),
                 Why::AfterCancelled { count, .. } => format!("要等的有 {count} 件被取消"),
@@ -609,7 +609,7 @@ pub enum Ended {
     Applied,
     /// AI 判照舊做完。
     Kept,
-    /// 你在核准前按〔判錯了，退回〕留在舊版。
+    /// 你在核准前按〔判定有誤，退回〕留在舊版。
     KeptByYou,
     /// AI 拿不準、沒選做法，照舊版走。
     Unsure,

@@ -1,6 +1,6 @@
 // 總表的一列怎麼畫。資料怎麼變句子在 text.js、能不能按在 rules.js、分到哪組在 board.js、按了怎麼送在 act.js，這裡只把結果放上畫面。
 // 會改東西的按鈕照 pressable 畫成能按或停用，按了經 act.js 的 press() 送出，結果字照 resultFor() 寫在那一列與那件的面板底部；
-// 只在畫面上動的（LOCAL_ONLY）照樣能按：〔看摘要〕打開右側面板、〔⋯〕在列下攤開、攤開收起。
+// 只在畫面上動的（LOCAL_ONLY）照樣能按：〔檢視摘要〕打開右側面板、〔⋯〕在列下攤開、攤開收起。
 // 面板裡的按鈕也用這裡的 button()、checkbox()：rs.below 是原因框這類按第一下才跳出來、浮在按鈕排旁邊的東西。
 import { h, fill, icon, okLink } from './dom.js';
 import { fromLeftover, kindOf, slotOf } from './board.js';
@@ -14,7 +14,7 @@ import { NOT_YET } from './topbar.js';
 import { quizArea, quizOf } from './quiz.js';
 
 // 〔重新開始〕只回報：畫面出現它時，控制程式已經在請那個 AI 收、收掉自動重派同一步（格式說明 B34 那列）。
-export const RESTART_OK = '完成：控制程式已經在收它，收掉了會自動重派同一步；收不掉會停在「失敗了」等你按〔重試〕';
+export const RESTART_OK = '完成：系統正在結束原執行程序，結束後自動重新執行同一步驟；若無法結束，會停在「執行失敗」，請按〔重試〕';
 
 // 格式外的值不讓整張總表畫不出來：陣列只留物件、查表只認自己的鍵。
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -97,7 +97,7 @@ function reasonBox(me, label) {
   const key = reasonKey(me);
   return h('div', { class: 'reason' },
     h('input', {
-      class: 'fld', type: 'text', 'aria-label': `${label}的原因`, placeholder: '寫一句原因，寫了才送得出去', value: draft(key), 'data-draft': key,
+      class: 'fld', type: 'text', 'aria-label': `${label}的原因`, placeholder: '請輸入原因（必填）', value: draft(key), 'data-draft': key,
       on: { input: (e) => setDraft(key, e.target.value), keydown: (e) => isEnter(e) && !e.repeat && press(me) },
     }),
     h('button', { class: 'btn ghost sm', type: 'button', on: { click: () => disarm(me) } }, '取消'));
@@ -112,7 +112,7 @@ const noHold = { keydown: (e) => { if (e.repeat && e.key === 'Enter') e.preventD
 //   會改東西的：action 動作名（那顆有好幾個動作時必給）、variant 同一顆的哪個選擇（兩次確認照它分）、key 同一顆好幾個選項時分開、
 //   input 送出的 input（函式回 null 不送）、reason 先出原因框、scope 頁面層結果字的鍵、list 代替 job.buttons 查能不能按與 check、
 //   draftKeys 成功後清掉的打字格、onOk 成功後再做的事、okText(reply, input) 成功時取代「完成」的那句、
-//   local 不送出改做這件事（例如〔晚點提醒〕攤開選項）。
+//   local 不送出改做這件事（例如〔稍後提醒〕攤開選項）。
 export function button(ctx, rs, job, code, label, opts = {}) {
   const list = opts.list ?? (job ? job.buttons ?? {} : ctx.snapshot.buttons ?? {});
   const attrs = { class: `btn sm ${opts.cls ?? 'ghost'}`, type: 'button', 'data-button': code, ...(opts.attrs ?? {}) };
@@ -133,7 +133,7 @@ export function button(ctx, rs, job, code, label, opts = {}) {
   const armed = state.can && isArmed(me);
   if (armed && opts.reason) {
     const box = reasonBox(me, typeof label === 'string' ? label : '');
-    // 「先寫一句原因再送」寫在浮著的框裡：寫在按鈕下面會多一行，整排往上移。
+    // 「請輸入原因」寫在浮著的框裡：寫在按鈕下面會多一行，整排往上移。
     if (rs.res.textContent === NEED_REASON) {
       const room = rs.res.dataset.room ?? null;
       delete rs.res.dataset.room;
@@ -167,7 +167,7 @@ function cancelOff(me) {
 }
 
 // 授權的勾選框：勾不勾照後端給的；按了先彈回原樣再送 {on: 相反}，成功後照回來的那件重畫。
-// opts.sure：勾上收不回的那格（B25）給的一句話；勾上要按兩下，第一下之後旁邊出紅色〔確定勾上？〕與這句，取消勾照舊一下。
+// opts.sure：勾上收不回的那格（B25）給的一句話；勾上要按兩下，第一下之後旁邊出紅色〔確定啟用？〕與這句，取消勾照舊一下。
 // opts.off：反過來，取消勾才要按兩下的（B76）：{word 紅色那顆的字, sure 每行一句, wait 現在還不能取消勾的原因}。
 //   等第二下時再點勾選框是收起，旁邊多一顆〔取消〕；只有紅色那顆會送出。
 export function checkbox(ctx, rs, job, code, label, checked, opts = {}) {
@@ -175,7 +175,7 @@ export function checkbox(ctx, rs, job, code, label, checked, opts = {}) {
   const state = pressable({ up: ctx.up, snapshot: ctx.snapshot, button: list[code] });
   if (state === null) return null;
   const off = checked === true ? opts.off : undefined;
-  const me = meOf(job, code, list, { ...opts, variant: off ? off.word : !opts.sure ? undefined : checked === true ? '取消勾' : '勾上', input: { on: checked !== true } });
+  const me = meOf(job, code, list, { ...opts, variant: off ? off.word : !opts.sure ? undefined : checked === true ? '取消勾' : '啟用', input: { on: checked !== true } });
   // opts.wait：現在還不能勾上的原因（面板上還是上一版的字）；取消勾不擋，off 另外給的才擋。
   const wait = state.can ? (checked === true ? off?.wait : opts.wait) ?? null : null;
   if (wait) rs.whys.add(wait);
@@ -188,7 +188,7 @@ export function checkbox(ctx, rs, job, code, label, checked, opts = {}) {
   const el = h('label', { class: 'chk' }, input, label);
   if (noteWhy(rs, el, state)) input.title = el.title;
   if (!(off ?? opts).sure || !state.can || wait || !isArmed(me)) return el;
-  const word = off ? off.word : '勾上';
+  const word = off ? off.word : '啟用';
   // data-option：跟勾選框分得開，重畫後焦點才找得回這一顆。
   return h('div', { class: 'r over' }, el, h('div', { class: 'pop' },
     h('button', { class: 'btn sm confirm', type: 'button', 'data-button': code, 'data-option': word, on: { click: () => press(me), ...noHold } }, confirmLabel(me, word)),
@@ -267,9 +267,9 @@ function progress(job, slot) {
   const notYet = slot === 'not_started';
   const tone = done ? 'd' : job.state === 'failed' || job.state === 'ai_gone' ? 'f' : slot === 'you' || slot === 'snoozed' ? 'w' : '';
   const cells = names.map((_, i) => h('i', { class: done ? null : i < at ? 'on' : i === at && !notYet ? 'cur' : null }));
-  const label = done ? '做完' : notYet ? null : names[at];
+  const label = done ? '已完成' : notYet ? null : names[at];
   return h('span', { class: 'pg', title: names.join('・') },
-    h('span', { class: `p5${tone ? ' ' + tone : ''}${p.track === 'topic' ? ' t' : ''}`, role: 'img', 'aria-label': done ? '都走完' : notYet ? '還沒開始' : `走到：${names[at]}` }, cells),
+    h('span', { class: `p5${tone ? ' ' + tone : ''}${p.track === 'topic' ? ' t' : ''}`, role: 'img', 'aria-label': done ? '都走完' : notYet ? '未開始' : `走到：${names[at]}` }, cells),
     label ? h('span', { class: 'pn' }, label) : null);
 }
 
@@ -300,11 +300,11 @@ function goalAndProgress(ctx, rs, job, slot) {
   return [sel, pg ?? (sel ? h('span', { class: 'pg', 'aria-hidden': 'true' }) : null), kids];
 }
 
-// 〔附 1 題〕：打開或收起列下（面板裡是按鈕上面）那題；作答那塊見 quiz.js 的 quizArea。
+// 〔顯示題目〕：打開或收起列下（面板裡是按鈕上面）那題；作答那塊見 quiz.js 的 quizArea。
 export function quizToggle(ctx, rs, job) {
   const k = `quiz:${job.id}`;
   const on = ctx.isOpen(k);
-  return button(ctx, rs, job, 'B28', on ? '收起題目' : '附 1 題', { cls: 'line', attrs: { 'aria-expanded': String(on) }, local: () => ctx.toggle(k) });
+  return button(ctx, rs, job, 'B28', on ? '收起題目' : '顯示題目', { cls: 'line', attrs: { 'aria-expanded': String(on) }, local: () => ctx.toggle(k) });
 }
 
 export function prBadge(job) {
@@ -316,16 +316,16 @@ export function prTag(job, p, text) {
   const attrs = { class: `pr ${p.cls}`, title: p.title };
   return okLink(job.pr?.url) ? h('a', { ...attrs, href: job.pr.url }, text) : h('span', attrs, text);
 }
-// 跟著時間走的字：「等了 3 小時」「40 分鐘沒動」。算不出來回 null（不畫那一格）。
+// 跟著時間走的字：「已等待 3 小時」「40 分鐘沒動」。算不出來回 null（不畫那一格）。
 function agoTag(kind, from, now) {
   const text = AGO[kind](from, now);
   return text === null ? null : h('span', { class: 'n', 'data-ago': from, 'data-ago-kind': kind }, text);
 }
 
-// 授權膠囊：滑過說它是你哪時勾的、會怎樣（勾選框名稱照畫面上的〔計畫審過就直接做〕〔檢查過了就自己合〕）。
+// 授權膠囊：滑過說它是你哪時勾的、會怎樣（勾選框名稱照畫面上的〔計畫審查通過後直接執行〕〔檢查通過後自動合併〕）。
 export const GRANT_TIP = {
   plan: planTip,
-  merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你；你在〔對話〕說的話還沒有 AI 照做、或沒有人看過談定了沒時會先停下',
+  merge: '你勾過「檢查通過後自動合併」：檢查都通過就自動合併，不再問你；你在〔對話〕說的話還沒有 AI 照做、或沒有人看過談定了沒時會先停下',
 };
 function grantPills(job) {
   const g = job.grants ?? {};
@@ -364,7 +364,7 @@ export const retryOf = (job) => {
 // 第二行那一句。
 export function sentence(job, slot, ctx) {
   const title = job.title ?? '';
-  if (slot === 'snoozed') return `${title ? `${title}，` : ''}等你（${snoozeText(job.snooze, ctx.tz)}）`;
+  if (slot === 'snoozed') return `${title ? `${title}，` : ''}需要處理（${snoozeText(job.snooze, ctx.tz)}）`;
   if (slot === 'you') return title;
   if (job.state === 'ai_gone') return `上次在做：${job.ai?.doing ?? title}`;
   // 停下了、另一個 AI 還在查原因（查完要你決定才會移到等你組）。
@@ -374,7 +374,7 @@ export function sentence(job, slot, ctx) {
   // 控制程式自己那格一直回錯、正在重試：寫做哪件事卡住、試了幾次、下次幾點（格式說明「### `ai`」的 `retry`）。
   if (slot === 'working' && retryOf(job)) return retrySentence(job.ai.retry, ctx.now, ctx.tz);
   if (slot === 'waiting') return waitsText(job.waits_for, ctx.tz, job.card?.wait);
-  if (slot === 'not_started') return job.approved_waiting_start === true ? '計畫已經核准，要你按〔開始寫程式〕才動手。' : '';
+  if (slot === 'not_started') return job.approved_waiting_start === true ? '計畫已經核准，要你按〔開始實作〕才動手。' : '';
   if (slot === 'finished') return '';
   // 統籌工作：件數在旁邊的小條，標題已經在第一行，都不重寫。
   if (kidsBar(job)) return job.ai?.doing ?? '';
@@ -388,21 +388,21 @@ export function sentence(job, slot, ctx) {
 function rightSide(job, slot, ctx, rs) {
   const bits = [];
   if (slot === 'you' || slot === 'snoozed') bits.push(agoTag('waited', job.you?.since, ctx.now));
-  else if (job.state === 'ai_gone') bits.push(h('span', { class: 'red' }, 'AI 沒在跑'));
+  else if (job.state === 'ai_gone') bits.push(h('span', { class: 'red' }, 'AI 已停止'));
   else if (slot === 'working' || slot === 'not_started') {
     bits.push(...grantPills(job));
-    // 被擋住時還沒叫 AI，「幾分鐘沒動」沒有意義，換成〔等額度〕／〔沒起 AI〕。
+    // 被擋住時還沒叫 AI，「幾分鐘沒動」沒有意義，換成〔等待額度〕／〔AI 未啟動〕。
     const blocked = slot === 'working' ? job.ai?.blocked : null;
     if (blocked && typeof blocked === 'object') bits.push(h('span', { class: 'auth hold', 'data-blocked': blocked.why ?? '' }, blockedLabel(blocked.why)));
     // 重試中：程式一直在動，「幾分鐘沒動」沒有意義，換成〔重試中・第 N 次〕。
     else if (slot === 'working' && retryOf(job)) bits.push(h('span', { class: 'auth retry' }, `重試中・第 ${job.ai.retry.attempt} 次`));
-    // 另一個 AI 在查停下的原因：做事的 AI 本來就停了，「幾分鐘沒動」沒有意義，換成最晚幾點有結果。
+    // AI 正在調查停止原因：做事的 AI 本來就停了，「幾分鐘沒動」沒有意義，換成預計最晚幾點產生結果。
     else if (job.state === 'checking') bits.push(checkingDue(job, ctx.now, ctx.tz));
     else if (slot === 'working') bits.push(agoTag('idle', idleFrom(job.ai), ctx.now));
-    if (job.approved_waiting_start === true) bits.push('等你按開始');
+    if (job.approved_waiting_start === true) bits.push('等待手動開始');
   }
   const moreKey = `more:${job.id}`;
-  const more = button(ctx, rs, job, 'B36', null, { attrs: { class: 'more', 'aria-label': '更多：對話、補模型', 'aria-expanded': String(ctx.isOpen(moreKey)) }, onClick: () => ctx.toggle(moreKey) });
+  const more = button(ctx, rs, job, 'B36', null, { attrs: { class: 'more', 'aria-label': '更多：對話、補充模型', 'aria-expanded': String(ctx.isOpen(moreKey)) }, onClick: () => ctx.toggle(moreKey) });
   if (more) more.append(icon('dots', 'more-ic'));
   return h('span', { class: 'right' },
     bits.filter(Boolean).map((b) => (typeof b === 'string' ? h('span', { class: 'n' }, b) : b)),
@@ -422,7 +422,7 @@ export function factInputs(job, ctx, rs) {
     if (!raw) return null;
     if (!isInt) return { value: raw };
     if (!/^-?\d+$/.test(raw)) {
-      tell(rs, '只收整數，例如 3', key);
+      tell(rs, '請輸入整數，例如 3', key);
       return null;
     }
     return { value: Number(raw) };
@@ -430,30 +430,30 @@ export function factInputs(job, ctx, rs) {
   const send = button(ctx, rs, job, 'B59', '送出', { cls: '', input: value, draftKeys: [key] });
   if (!send) return [];
   const field = h('input', {
-    class: 'fld', type: 'text', inputmode: isInt ? 'numeric' : null, 'aria-label': `要你補的${d.fact ?? '資料'}`,
-    placeholder: isInt ? '只收數字' : '打一個字或一句', value: draft(key), 'data-draft': key, disabled: send.disabled,
+    class: 'fld', type: 'text', inputmode: isInt ? 'numeric' : null, 'aria-label': `需補充的${d.fact ?? '資料'}`,
+    placeholder: isInt ? '請輸入數字' : '請輸入內容', value: draft(key), 'data-draft': key, disabled: send.disabled,
     on: { input: (e) => setDraft(key, e.target.value), keydown: (e) => isEnter(e) && send.click() },
   });
   return [field, send];
 }
 
-// 等你的各類按鈕（不含〔看摘要〕〔晚點提醒〕）。
+// 等你的各類按鈕（不含〔檢視摘要〕〔稍後提醒〕）。
 function youButtons(job, ctx, rs, open) {
   switch (kindOf(job)) {
     case 'choose':
       return objects(askedQuestion(job)?.options).map((o) =>
-        button(ctx, rs, job, 'B12', o.recommended ? [o.text, h('em', {}, '建議')] : o.text, { cls: o.recommended ? 'rec' : 'line', key: o.key, input: { key: o.key }, okText: () => `完成：你選了「${o.text}」`, attrs: { 'data-option': o.key } }));
+        button(ctx, rs, job, 'B12', o.recommended ? [o.text, h('em', {}, '建議')] : o.text, { cls: o.recommended ? 'rec' : 'line', key: o.key, input: { key: o.key }, okText: () => `完成：已選擇「${o.text}」`, attrs: { 'data-option': o.key } }));
     case 'missing_fact':
       return factInputs(job, ctx, rs);
     case 'report':
-      return [button(ctx, rs, job, 'B27', '看完了', { cls: '', action: 'report_seen' }), quizToggle(ctx, rs, job)];
+      return [button(ctx, rs, job, 'B27', '標示已讀', { cls: '', action: 'report_seen' }), quizToggle(ctx, rs, job)];
     case 'by_hand': {
       const items = handItems(job);
       if (items.length > 1) {
         const key = `list:${job.id}`;
-        return [button(ctx, rs, job, 'B30', open(key) ? '收起清單' : `攤開清單（${items.length} 件）`, { always: true, attrs: { 'aria-expanded': String(open(key)) }, onClick: () => ctx.toggle(key) })];
+        return [button(ctx, rs, job, 'B30', open(key) ? '收起清單' : `展開清單（${items.length} 件）`, { always: true, attrs: { 'aria-expanded': String(open(key)) }, onClick: () => ctx.toggle(key) })];
       }
-      return [button(ctx, rs, job, 'B29', '做好了', { cls: '', input: { n: items[0]?.n ?? null } })];
+      return [button(ctx, rs, job, 'B29', '標示完成', { cls: '', input: { n: items[0]?.n ?? null } })];
     }
     default:
       return [];
@@ -461,21 +461,21 @@ function youButtons(job, ctx, rs, open) {
 }
 
 export function directionLabel(job) {
-  return job.touches_ui === true ? '方向對，先做示意圖' : job.touches_ui === false ? '方向對，開始寫計畫' : '方向對，往下走';
+  return job.touches_ui === true ? '確認方向，製作示意圖' : job.touches_ui === false ? '確認方向，撰寫計畫' : '確認方向，繼續';
 }
 
-// 要你親手做的清單：每件一小列，做好的綠勾；每件的〔做好了〕送那件的 n。
+// 要你親手做的清單：每件一小列，做好的綠勾；每件的〔標示完成〕送那件的 n。
 export function byHandList(job, ctx, rs) {
   return h('div', { class: 'exp' }, handItems(job).map((it) =>
     h('div', { class: `xi${it.done ? ' ok' : ''}` },
       it.done ? icon('done', 'done') : icon('todo', 'todo'),
       h('div', {},
-        h('div', { class: 'l2' }, h('span', { class: 'tx' }, it.text), it.done ? h('span', { class: 'n' }, '做好了') : button(ctx, rs, job, 'B29', '做好了', { cls: '', key: String(it.n), input: { n: it.n }, attrs: { 'data-item': it.n } }))))));
+        h('div', { class: 'l2' }, h('span', { class: 'tx' }, it.text), it.done ? h('span', { class: 'n' }, '標示完成') : button(ctx, rs, job, 'B29', '標示完成', { cls: '', key: String(it.n), input: { n: it.n }, attrs: { 'data-item': it.n } }))))));
 }
 
-// 〔晚點提醒〕攤開：幾個時間，晚點提醒中的多〔拿回來〕。不擋住 AI 的（合併、看回報、要你親手做）多「有新動靜再說」：
+// 〔稍後提醒〕攤開：幾個時間，晚點提醒中的多〔取回〕。不擋住 AI 的（合併、看回報、要你親手做）多「有新動靜再說」：
 // 擋住 AI 的照格式說明只收時間（後端也擋），不然 AI 一直停著、這件又不會再變，就永遠回不來。
-// fromChange：從晚點提醒那件的〔改時間〕打開（〔拿回來〕已經在旁邊，不重複放）；onSet：選好時間成功後再做的事。
+// fromChange：從晚點提醒那件的〔變更時間〕打開（〔取回〕已經在旁邊，不重複放）；onSet：選好時間成功後再做的事。
 export function snoozeArea(job, ctx, rs, { fromChange = false, onSet = null } = {}) {
   const onNews = job.you?.blocks_ai === false;
   const close = () => ctx.isOpen(`snooze:${job.id}`) && ctx.toggle(`snooze:${job.id}`);
@@ -484,21 +484,21 @@ export function snoozeArea(job, ctx, rs, { fromChange = false, onSet = null } = 
       cls: 'line', action: 'snooze_set', key: `t${i}`, input: { until: c.until, on_news: c.on_news },
       okText: () => `完成：${snoozeText({ until: c.until, on_news: c.on_news }, ctx.tz)}`, onOk: () => { close(); onSet?.(); },
     }));
-  const back = job.state === 'snoozed' && !fromChange ? button(ctx, rs, job, 'B11', '拿回來', { cls: '', action: 'snooze_clear', key: 'clear', okText: () => '完成：拿回來了', onOk: close }) : null;
-  return h('div', { class: 'exp pick' }, h('span', { class: 'n' }, '晚點提醒到：'), picks, back);
+  const back = job.state === 'snoozed' && !fromChange ? button(ctx, rs, job, 'B11', '取回', { cls: '', action: 'snooze_clear', key: 'clear', okText: () => '完成：已取回', onOk: close }) : null;
+  return h('div', { class: 'exp pick' }, h('span', { class: 'n' }, '稍後提醒時間：'), picks, back);
 }
 
-// 〔⋯〕攤開：〔對話〕打開面板的對話分頁；還沒指定模型的多〔補模型〕（下拉＋〔送出〕）。
+// 〔⋯〕攤開：〔對話〕打開面板的對話分頁；還沒指定模型的多〔補充模型〕（下拉＋〔送出〕）。
 function moreArea(job, ctx, rs) {
   const chat = h('button', { class: 'btn ghost sm', type: 'button', on: { click: () => ctx.openJob(job, 'chat') } }, '對話');
   return h('div', { class: 'exp pick' }, chat, modelPick(job, ctx, rs));
 }
-// 〔補模型〕：下拉加〔送出〕；沒列 B56 回 null。
+// 〔補充模型〕：下拉加〔送出〕；沒列 B56 回 null。
 export function modelPick(job, ctx, rs) {
   if (!job.buttons?.B56) return null;
   const key = `model:${job.id}`;
   const send = button(ctx, rs, job, 'B56', '送出', { cls: '', input: () => (draft(key) ? { model: draft(key) } : null), draftKeys: [key] });
-  return [h('span', { class: 'n' }, '補模型'), draftSelect(key, '補哪個模型', [['sonnet', 'sonnet'], ['opus', 'opus']], { first: '選一個', disabled: send?.disabled }), send];
+  return [h('span', { class: 'n' }, '補充模型'), draftSelect(key, '選擇模型', [['sonnet', 'sonnet'], ['opus', 'opus']], { first: '請選擇', disabled: send?.disabled }), send];
 }
 
 // 指揮線攤開處：子工作小列，最後寫幾件在上面等你、在晚點提醒。
@@ -506,8 +506,8 @@ function childArea(job, ctx) {
   const kids = ctx.children[job.id] ?? [];
   const above = ctx.above[job.id] ?? { you: 0, snoozed: 0 };
   const lines = [];
-  if (above.you) lines.push(h('div', { class: 'xi' }, icon('wait', 'wait'), h('div', {}, h('span', { class: 'hd' }, `${above.you} 件在上面等你`))));
-  if (above.snoozed) lines.push(h('div', { class: 'xi' }, icon('wait', 'wait'), h('div', {}, h('span', { class: 'hd' }, `${above.snoozed} 件在晚點提醒`))));
+  if (above.you) lines.push(h('div', { class: 'xi' }, icon('wait', 'wait'), h('div', {}, h('span', { class: 'hd' }, `${above.you} 件在上面「需要處理」`))));
+  if (above.snoozed) lines.push(h('div', { class: 'xi' }, icon('wait', 'wait'), h('div', {}, h('span', { class: 'hd' }, `${above.snoozed} 件在稍後提醒`))));
   return h('div', { class: 'exp' }, kids.map((k) => childRow(k, ctx, job)), lines);
 }
 
@@ -521,19 +521,19 @@ export function workButtons(job, slot, ctx, rs) {
   const btns = [];
   if (job.state === 'ai_gone') btns.push(button(ctx, rs, job, 'B34', '重新開始', { cls: '', okText: () => RESTART_OK }));
   else if (slot === 'not_started') {
-    if (job.approved_waiting_start === true) btns.push(button(ctx, rs, job, 'B63', '開始寫程式', { cls: '' }));
-    else btns.push(button(ctx, rs, job, 'B33', '開始', { cls: '' }), checkbox(ctx, rs, job, 'B15', '計畫審過就直接做', job.grants?.plan));
+    if (job.approved_waiting_start === true) btns.push(button(ctx, rs, job, 'B63', '開始實作', { cls: '' }));
+    else btns.push(button(ctx, rs, job, 'B33', '開始', { cls: '' }), checkbox(ctx, rs, job, 'B15', '計畫審查通過後直接執行', job.grants?.plan));
   }
   return btns;
 }
 
-// 〔做到好〕（B83）：沒開時一顆，按第一下跳出一句寫會發生什麼（浮在按鈕排下面，不推動下一列）；開著時換成「做到好中」與〔停〕。
-// 〔停〕排在那段字後面：送出後原位置變成字，手滑再點一下不會按到它。停下的原因由 throughHeld 寫在按鈕排上面。
+// 〔做到好〕（B83）：沒開時一顆，按第一下跳出一句寫會發生什麼（浮在按鈕排下面，不推動下一列）；開著時換成「做到好進行中」與〔停止〕。
+// 〔停止〕排在那段字後面：送出後原位置變成字，手滑再點一下不會按到它。停下的原因由 throughHeld 寫在按鈕排上面。
 export function throughArea(job, ctx, rs) {
   const since = throughSince(job, ctx.tz);
   if (since) {
-    const stop = button(ctx, rs, job, 'B83', '停', { cls: 'line', variant: '停', input: { on: false }, okText: () => '停了：工作照做，之後每一關照舊問你' });
-    return [job.through.stopped ? null : h('span', { class: 'thru' }, `做到好中（${since}）`), stop];
+    const stop = button(ctx, rs, job, 'B83', '停止', { cls: 'line', variant: '停', input: { on: false }, okText: () => '已停止：工作繼續執行，後續各階段仍會等待核准' });
+    return [job.through.stopped ? null : h('span', { class: 'thru' }, `做到好進行中（${since}）`), stop];
   }
   const go = button(ctx, rs, job, 'B83', '做到好', { cls: 'line', variant: '做到好', input: { on: true } });
   if (go?.classList.contains('confirm')) {
@@ -546,12 +546,12 @@ export function throughArea(job, ctx, rs) {
 
 // 做到好停下來的原因：一般列與子工作的小列都用這一句；沒停下回 null。
 export function throughHeld(job) {
-  return job.through?.stopped ? h('div', { class: 'due' }, h('span', { class: 'thru' }, `做到好，停下來了：${throughStopText(job.through.stopped)}`)) : null;
+  return job.through?.stopped ? h('div', { class: 'due' }, h('span', { class: 'thru' }, `做到好已停止：${throughStopText(job.through.stopped)}`)) : null;
 }
 
-// 這十類要你拍板的，〔看摘要〕寫明點進去要做什麼、改成實心藍；其他照舊〔看摘要〕。
-// 〔方向對〕與小修的〔開始〕不放在列上：按下去記成同意的是整份方向全文，要先打開看過才按。只用在總表的列（含晚點提醒裡的）。
-export const OPEN_LABEL = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看 AI 的回覆', conclusion: '看結論', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推', all_done: '看結果再結束' };
+// 這十類要你拍板的，〔檢視摘要〕寫明點進去要做什麼、改成實心藍；其他照舊〔檢視摘要〕。
+// 〔確認方向〕與小修的〔開始〕不放在列上：按下去記成同意的是整份方向全文，要先打開看過才按。只用在總表的列（含晚點提醒裡的）。
+export const OPEN_LABEL = { approve_plan: '檢視後核准', merge: '檢視後合併', mockup: '檢視示意圖', first_take: '檢視 AI 回覆', conclusion: '檢視結論', confirm_direction: '檢視後確認', confirm_start: '檢視後開始', scope: '檢視停止原因', ci_files: '檢視後推送', all_done: '檢視後結束' };
 
 // 一件工作的列。slot 是它落在哪一組（board.slotOf；等你組裡是 'you'）。
 export function jobRow(job, slot, ctx) {
@@ -570,40 +570,40 @@ export function jobRow(job, slot, ctx) {
   const q = kind === 'choose' ? askedQuestion(job) : null;
   if (q?.due && Number.isFinite(q.due.at)) {
     const def = objects(q.options).find((o) => o.key === q.due.default)?.text;
-    extra.push(h('div', { class: 'due' }, q.due.undoable === true && def ? `${clock(q.due.at, ctx.tz)} 前不回，就照「${def}」做。` : `${clock(q.due.at, ctx.tz)} 前沒回會再提醒，一直等你。`));
+    extra.push(h('div', { class: 'due' }, q.due.undoable === true && def ? `${clock(q.due.at, ctx.tz)} 前未回覆，將採用「${def}」。` : `${clock(q.due.at, ctx.tz)} 前未回覆會再次提醒，並持續等待。`));
   }
   if (kind === 'choose') extra.push(...answerWaits(job, ctx, rs));
   if (kind === 'missing_fact' && job.you?.detail?.why) extra.push(h('div', { class: 'due' }, job.you.detail.why));
   if (slot === 'working' && retryOf(job)) {
     const r = job.ai.retry;
-    // 原文很長（上千字、帶換行）時列上只留三行，全文在〔看摘要〕的「卡在哪」。
+    // 原文很長（上千字、帶換行）時列上只留三行，全文在〔檢視摘要〕的「阻礙」。
     extra.push(h('div', { class: 'was rt' }, h('span', { class: 'k' }, '錯誤原文'), h('code', { class: 'raw', title: String(r.raw ?? '') }, String(r.raw ?? ''))));
     extra.push(h('div', { class: 'was rt' }, h('span', { class: 'k' }, '最晚'), h('span', {}, retryLast(r, ctx.now, ctx.tz))));
   }
   if (slot === 'finished') {
-    if (job.intended) extra.push(h('div', { class: 'was' }, h('span', { class: 'k' }, '原本想做'), h('span', {}, job.intended)));
-    if (job.delivered) extra.push(h('div', { class: 'got' }, h('span', { class: 'k' }, '做出了'), h('span', {}, job.delivered)));
+    if (job.intended) extra.push(h('div', { class: 'was' }, h('span', { class: 'k' }, '原定目標'), h('span', {}, job.intended)));
+    if (job.delivered) extra.push(h('div', { class: 'got' }, h('span', { class: 'k' }, '成果'), h('span', {}, job.delivered)));
   }
 
   const btns = [];
   if (isYou) btns.push(...youButtons(job, ctx, rs, open));
   else btns.push(...workButtons(job, slot, ctx, rs));
   const kidsKey = `kids:${job.id}`;
-  if (hasKids(job, ctx)) btns.push(button(ctx, rs, job, 'B30', open(kidsKey) ? '收起子線' : '攤開子線', { always: true, attrs: { 'aria-expanded': String(open(kidsKey)) }, onClick: () => ctx.toggle(kidsKey) }));
+  if (hasKids(job, ctx)) btns.push(button(ctx, rs, job, 'B30', open(kidsKey) ? '收起子工作' : '展開子工作', { always: true, attrs: { 'aria-expanded': String(open(kidsKey)) }, onClick: () => ctx.toggle(kidsKey) }));
   if (job.kind === 'umbrella' && slot !== 'finished') {
-    btns.push(checkbox(ctx, rs, job, 'B16', '子線計畫審過就直接做', job.grants?.children_plan), checkbox(ctx, rs, job, 'B55', '子線審過就自己合', job.grants?.children_merge));
+    btns.push(checkbox(ctx, rs, job, 'B16', '子工作計畫審查通過後直接執行', job.grants?.children_plan), checkbox(ctx, rs, job, 'B55', '子工作審查通過後自動合併', job.grants?.children_merge));
   }
   const openLabel = kind && Object.hasOwn(OPEN_LABEL, kind) ? OPEN_LABEL[kind] : null;
-  btns.push(button(ctx, rs, job, 'B10', openLabel ?? '看摘要', { cls: openLabel ? '' : 'ghost', onClick: () => ctx.openJob(job) }));
+  btns.push(button(ctx, rs, job, 'B10', openLabel ?? '檢視摘要', { cls: openLabel ? '' : 'ghost', onClick: () => ctx.openJob(job) }));
   btns.push(...throughArea(job, ctx, rs));
   extra.push(throughHeld(job));
   const snoozeKey = `snooze:${job.id}`;
   const expand = (label) => button(ctx, rs, job, 'B11', label, { cls: 'line', attrs: { 'aria-expanded': String(open(snoozeKey)) }, local: () => ctx.toggle(snoozeKey) });
-  // 晚點提醒裡的那件：直接給〔拿回來〕〔改時間〕，不用先攤開才找得到。
+  // 晚點提醒裡的那件：直接給〔取回〕〔變更時間〕，不用先攤開才找得到。
   const snoozed = slot === 'snoozed';
   const tail = snoozed
-    ? [button(ctx, rs, job, 'B11', '拿回來', { cls: '', action: 'snooze_clear', key: 'clear', okText: () => '完成：拿回來了' }), expand('改時間')]
-    : isYou ? [expand('晚點提醒')] : [];
+    ? [button(ctx, rs, job, 'B11', '取回', { cls: '', action: 'snooze_clear', key: 'clear', okText: () => '完成：已取回' }), expand('變更時間')]
+    : isYou ? [expand('稍後提醒')] : [];
   const tails = tail.filter(Boolean);
   const shown = btns.filter(Boolean);
   const pick = pickRow(job, ctx, rs);
@@ -631,15 +631,15 @@ function childRow(job, ctx, root) {
   const rs = rowState(job.id);
   const slot = slotOf(job);
   const right = [];
-  if (job.state === 'ai_gone') right.push(h('span', { class: 'red' }, 'AI 沒在跑'));
+  if (job.state === 'ai_gone') right.push(h('span', { class: 'red' }, 'AI 已停止'));
   else if (job.state === 'checking') right.push(checkingDue(job, ctx.now, ctx.tz));
   else if (slot === 'working') right.push(agoTag('idle', idleFrom(job.ai), ctx.now));
   const say = slot === 'finished'
-    ? (job.delivered ? `做出了：${job.delivered}` : job.intended ? `原本想做：${job.intended}` : '')
+    ? (job.delivered ? `成果：${job.delivered}` : job.intended ? `原定目標：${job.intended}` : '')
     : sentence(job, slot, ctx);
   const btns = [];
   if (job.state === 'ai_gone') btns.push(button(ctx, rs, job, 'B34', '重新開始', { cls: '', okText: () => RESTART_OK }));
-  else if (slot === 'not_started') btns.push(job.approved_waiting_start === true ? button(ctx, rs, job, 'B63', '開始寫程式', { cls: '' }) : button(ctx, rs, job, 'B33', '開始', { cls: '' }));
+  else if (slot === 'not_started') btns.push(job.approved_waiting_start === true ? button(ctx, rs, job, 'B63', '開始實作', { cls: '' }) : button(ctx, rs, job, 'B33', '開始', { cls: '' }));
   btns.push(...throughArea(job, ctx, rs));
   const shown = btns.filter(Boolean);
   const pick = pickRow(job, ctx, rs);
@@ -654,7 +654,7 @@ function childRow(job, ctx, root) {
       rowActs(rs, shown.length ? h('div', { class: 'acts' }, shown, whyLine(rs), rs.res) : null, pick)));
 }
 
-// 改版報告：一份一列，插在等你組的讀不出來與合併之間；不是工作，沒有主線標籤、進度格、目標下拉、〔晚點提醒〕。
+// 改版報告：一份一列，插在等你組的讀不出來與合併之間；不是工作，沒有主線標籤、進度格、目標下拉、〔稍後提醒〕。
 export function revisionRow(rev, ctx) {
   const rs = rowState(`rev:${rev.id}`);
   const n = Number.isFinite(rev.count) ? rev.count : '幾';
@@ -663,19 +663,19 @@ export function revisionRow(rev, ctx) {
     h('div', {},
       h('div', { class: 'l1' },
         h('span', { class: 'kind' }, KIND_LABEL.revision),
-        h('span', { class: 'hd' }, `步驟表「${typeof rev.title === 'string' && rev.title ? rev.title : rev.table}」換新版：${n} 件做到一半的工作要換過去`),
+        h('span', { class: 'hd' }, `步驟表「${typeof rev.title === 'string' && rev.title ? rev.title : rev.table}」更新：${n} 件進行中的工作需更新`),
         h('span', { class: 'right' }, agoTag('waited', rev.since, ctx.now))),
-      h('div', { class: 'l2' }, h('span', { class: 'tx' }, `${typeof rev.summary === 'string' && rev.summary.trim() ? `${rev.summary.trim().replace(/。$/, '')}。` : ''}編輯器裡的 AI 會替你處理，也可以自己按；處理之前，這 ${n} 件照舊版繼續走。`)),
-      h('div', { class: 'acts' }, button(ctx, rs, null, 'B10', '看摘要', { always: true, onClick: () => ctx.openRev(rev) }), rs.res)));
+      h('div', { class: 'l2' }, h('span', { class: 'tx' }, `${typeof rev.summary === 'string' && rev.summary.trim() ? `${rev.summary.trim().replace(/。$/, '')}。` : ''}編輯器中的 AI 會代為處理，也可自行操作；處理前，這 ${n} 件沿用舊版執行。`)),
+      h('div', { class: 'acts' }, button(ctx, rs, null, 'B10', '檢視摘要', { always: true, onClick: () => ctx.openRev(rev) }), rs.res)));
 }
 
-// 沒有所屬工作的系統通知（改版換完寫的那種）：排在等你組「看回報」那類，〔看全文〕〔看完了〕。
-// 〔看完了〕跟左欄回報清單那顆同一個身分（scope report:編號），兩處的處理中與結果字一致。
+// 沒有所屬工作的系統通知（改版換完寫的那種）：排在等你組「看回報」那類，〔檢視全文〕〔標示已讀〕。
+// 〔標示已讀〕跟左欄回報清單那顆同一個身分（scope report:編號），兩處的處理中與結果字一致。
 export function noticeRow(note, ctx) {
   const scope = `report:${note.id}`;
   const rs = rowState(scope);
-  const full = h('button', { class: 'btn ghost sm', type: 'button', 'data-item': `${note.id}-full`, on: { click: () => ctx.openReport(note.id) } }, '看全文');
-  const seen = button(ctx, rs, null, 'B27', '看完了', { cls: '', list: note.buttons ?? {}, scope, action: 'notice_seen', attrs: { 'data-item': `${note.id}-seen` } });
+  const full = h('button', { class: 'btn ghost sm', type: 'button', 'data-item': `${note.id}-full`, on: { click: () => ctx.openReport(note.id) } }, '檢視全文');
+  const seen = button(ctx, rs, null, 'B27', '標示已讀', { cls: '', list: note.buttons ?? {}, scope, action: 'notice_seen', attrs: { 'data-item': `${note.id}-seen` } });
   return h('div', { class: `row${ctx.sel === scope ? ' sel' : ''}`, 'data-report': note.id, 'data-kind': 'report' },
     icon('wait', 'wait'),
     h('div', {},
@@ -688,8 +688,8 @@ export function noticeRow(note, ctx) {
 }
 
 // 新工作的兩格標籤（B32，跟 B31 一起送）：[送出的代號, 畫面上的字]。格式說明「懂多少、要懂到多深」那段的第二份（format-sync 比）。
-export const KNOW = [['none', '不太懂'], ['some', '懂一些'], ['full', '懂']];
-export const DEPTH = [['skip', '不用管'], ['gist', '抓重點'], ['edit', '要能自己改'], ['deep', '懂透']];
+export const KNOW = [['none', '不熟悉'], ['some', '略有了解'], ['full', '熟悉']];
+export const DEPTH = [['skip', '不需了解'], ['gist', '了解重點'], ['edit', '能自行修改'], ['deep', '完整掌握']];
 export const KNOW_DEFAULT = 'some';
 export const DEPTH_DEFAULT = 'gist';
 
@@ -698,13 +698,13 @@ function mergeTargets(job, ctx) {
   return (ctx.snapshot.jobs ?? []).filter((j) => j && j.id !== job.id && ['this_week', 'undecided', 'later', 'paused'].includes(j.place)).map((j) => [String(j.id), j.title]);
 }
 
-// 從剩事來的工作按〔放棄〕是「這件事不做了」時寫的那句（面板的 dropNotes 也用）。
-export const DROP_SETTLES = '放棄＝這件事不做了，「收尾」裡那件剩事一起記成不用做。';
+// 從剩事來的工作按〔放棄〕是「不再執行」時寫的那句（面板的 dropNotes 也用）。
+export const DROP_SETTLES = '放棄表示不再執行，「收尾」中對應的遺留事項會一併標記為不處理。';
 // 新工作那排〔放棄〕旁邊寫的：從剩事來的才寫，沒有這顆就不寫。
 export const newJobNote = (job, snapshot) => (job.buttons?.B31 && fromLeftover(snapshot, job) ? DROP_SETTLES : null);
 
-// 新工作那排：兩格標籤、〔本週做〕〔以後〕、選要併進哪件的下拉加〔併進〕、〔放棄〕（寫原因，不按兩下）。
-// 按了〔併進〕先等 10 秒（後端計時，見格式說明「held」）：這段時間整排換成「8 秒後併進「…」」〔復原〕。
+// 新工作那排：兩格標籤、〔排入本週〕〔延後〕、選要併進哪件的下拉加〔併入〕、〔放棄〕（寫原因，不按兩下）。
+// 按了〔併入〕先等 10 秒（後端計時，見格式說明「held」）：這段時間整排換成「8 秒後併入「…」」〔復原〕。
 // opts.onOk(action)：成功後再做的事（左欄清單拿來寫「移到哪」）。
 export function newJobActs(job, ctx, rs, opts = {}) {
   const wait = mergeHeld(job);
@@ -715,18 +715,18 @@ export function newJobActs(job, ctx, rs, opts = {}) {
   const tags = () => ({ know: draft(kKey) || KNOW_DEFAULT, depth: draft(dKey) || DEPTH_DEFAULT });
   const keys = [kKey, dKey, intoKey];
   const done = (action) => `完成：${UNDECIDED_WHERE[action]}`;
-  const b31 = (label, action, extra = {}) => button(ctx, rs, job, 'B31', label, { cls: label === '本週做' ? '' : 'line', action, key: action, input: tags, draftKeys: keys, okText: () => done(action), onOk: () => opts.onOk?.(action), attrs: { 'data-item': String(job.id) }, ...extra });
-  const go = b31('本週做', 'place_this_week');
-  const later = b31('以後', 'place_later');
+  const b31 = (label, action, extra = {}) => button(ctx, rs, job, 'B31', label, { cls: label === '排入本週' ? '' : 'line', action, key: action, input: tags, draftKeys: keys, okText: () => done(action), onOk: () => opts.onOk?.(action), attrs: { 'data-item': String(job.id) }, ...extra });
+  const go = b31('排入本週', 'place_this_week');
+  const later = b31('延後', 'place_later');
   const drop = b31('放棄', 'place_drop', { variant: '放棄', reason: true });
   const any = go ?? later ?? drop;
   const note = drop && newJobNote(job, ctx.snapshot);
   let into = null;
   if (any) {
-    // 先在下拉選要併進哪件（只記下，不送），再按旁邊的〔併進〕才送；沒選時〔併進〕停用。
+    // 先在下拉選要併進哪件（只記下，不送），再按旁邊的〔併入〕才送；沒選時〔併入〕停用。
     // data-item：清單裡有好幾件新工作時，重畫後焦點找回同一件的鈕（面板只認 data-button 會跳到第一件）。
-    const pickInto = draftSelect(intoKey, '併進哪一件', mergeTargets(job, ctx), {
-      first: '選要併進哪一件…', disabled: any.disabled,
+    const pickInto = draftSelect(intoKey, '併入的工作', mergeTargets(job, ctx), {
+      first: '請選擇要併入的工作…', disabled: any.disabled,
       onPick: () => {
         if (send) send.disabled = any.disabled || !draft(intoKey);
       },
@@ -734,7 +734,7 @@ export function newJobActs(job, ctx, rs, opts = {}) {
     pickInto.dataset.item = String(job.id);
     pickInto.dataset.into = 'pick';
     // 沒成功就把下拉退回沒選，同一件才能再選一次。
-    const send = b31('併進', 'job_merge_into', {
+    const send = b31('併入', 'job_merge_into', {
       input: () => (draft(intoKey) ? { into: Number(draft(intoKey)), ...tags() } : null),
       onOk: () => opts.onOk?.('job_merge_into'),
       onBad: () => setDraft(intoKey, ''),
@@ -743,13 +743,13 @@ export function newJobActs(job, ctx, rs, opts = {}) {
     into = [pickInto, send];
   }
   return [
-    h('span', { class: 'n' }, '你現在懂多少'), draftSelect(kKey, '你現在懂多少', KNOW, { def: KNOW_DEFAULT, disabled: any?.disabled }),
-    h('span', { class: 'n' }, '要懂到多深'), draftSelect(dKey, '要懂到多深', DEPTH, { def: DEPTH_DEFAULT, disabled: any?.disabled }),
+    h('span', { class: 'n' }, '目前熟悉程度'), draftSelect(kKey, '目前熟悉程度', KNOW, { def: KNOW_DEFAULT, disabled: any?.disabled }),
+    h('span', { class: 'n' }, '希望了解程度'), draftSelect(dKey, '希望了解程度', DEPTH, { def: DEPTH_DEFAULT, disabled: any?.disabled }),
     go, later, into, drop, note ? h('span', { class: 'dropnote' }, note) : null,
   ];
 }
 
-// 等你決定去留的新工作：攤開處一小列，標題、建立日期、主線標籤、兩格標籤、〔本週做〕〔以後〕〔併進…〕〔放棄〕。
+// 等你決定去留的新工作：攤開處一小列，標題、建立日期、主線標籤、兩格標籤、〔排入本週〕〔延後〕〔併入…〕〔放棄〕。
 export function newJobRow(job, ctx) {
   const rs = rowState(job.id);
   const acts = newJobActs(job, ctx, rs);
@@ -761,27 +761,27 @@ export function newJobRow(job, ctx) {
       rowActs(rs, h('div', { class: 'acts' }, acts, whyLine(rs), rs.res))));
 }
 
-// 選了題目選項、還在等 10 秒的那幾筆：每筆一行「你選了「X」（題目），8 秒後送出〔復原〕」（總表那列與面板共用）。
+// 選了題目選項、還在等 10 秒的那幾筆：每筆一行「已選擇「X」（題目），8 秒後送出〔復原〕」（總表那列與面板共用）。
 // 倒數字每秒由 main.js 照 data-until 換；按鈕清單沒有 B74（例如網頁按鈕關著）時只剩字。
 // key 用那筆的編號：兩題同時在等時兩顆〔復原〕各自記送出狀態，焦點也找得回同一顆。
 export function answerWaits(job, ctx, rs) {
   return answerHeld(job).map((x) => {
     const { pick, question } = answerLine(job, x);
     return h('div', { class: 'due', 'data-held-id': String(x.id) },
-      `你選了「${pick}」（${question}），`,
+      `已選擇「${pick}」（${question}），`,
       h('span', { class: 'undo' },
         h('span', { class: 'held', 'data-until': String(x.until), 'data-held': 'answer' }, answerLeft(x.until, ctx.now)),
-        button(ctx, rs, job, 'B74', '復原', { cls: 'line', key: String(x.id), input: { held: x.id }, attrs: { 'data-item': `${job.id}-undo-${x.id}` }, okText: () => '完成：復原了，可以重選' })));
+        button(ctx, rs, job, 'B74', '復原', { cls: 'line', key: String(x.id), input: { held: x.id }, attrs: { 'data-item': `${job.id}-undo-${x.id}` }, okText: () => '完成：已復原，可重新選擇' })));
   });
 }
 
-// 〔併進〕還在等 10 秒的那件：倒數的字（每秒由 main.js 照 data-until 換）與〔復原〕。
+// 〔併入〕還在等 10 秒的那件：倒數的字（每秒由 main.js 照 data-until 換）與〔復原〕。
 // 要併進的那件從整包找標題；找不到寫編號。
 function mergeWait(job, wait, ctx, rs) {
   const id = wait.input?.into;
   const into = (ctx.snapshot.jobs ?? []).find((j) => j?.id === id)?.title ?? `#${id}`;
   return [
     h('span', { class: 'held', 'data-until': String(wait.until), 'data-into': into }, heldText(wait.until, ctx.now, into)),
-    button(ctx, rs, job, 'B66', '復原', { cls: 'line', attrs: { 'data-item': `${job.id}-undo` }, okText: () => '完成：復原了，這件沒併進去' }),
+    button(ctx, rs, job, 'B66', '復原', { cls: 'line', attrs: { 'data-item': `${job.id}-undo` }, okText: () => '完成：已復原，未併入' }),
   ];
 }

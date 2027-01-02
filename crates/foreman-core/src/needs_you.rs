@@ -140,7 +140,7 @@ pub fn ask_at(table: &Table, step: usize) -> Option<&str> {
 }
 
 /// 合併那一關（`ask = "merge"` 的關卡）是不是在第 `step` 格。`foreman` 的 `github::fix_from_merge` 與
-/// `recover::fix_to` 叫同一份：兩邊認的合併關卡不一樣，程式自動退回跟你按〔送回去修〕會退到不同格。
+/// `recover::fix_to` 叫同一份：兩邊認的合併關卡不一樣，程式自動退回跟你按〔送回修正〕會退到不同格。
 pub fn merge_gate(table: &Table, step: usize) -> bool {
     gate_ask(ask_at(table, step)) == GateAsk::Kind(GateKind::Merge)
 }

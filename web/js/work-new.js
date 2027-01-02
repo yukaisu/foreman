@@ -1,7 +1,7 @@
 // 新面板的〔新增工作〕（B92）那張表，與〔開指揮線〕（B91）的輸入框。指揮線在程式裡叫統籌工作。
 // 能選什麼照整包的 `new_job`；規則以後端（store/lane.rs）為準，這裡先擋的只有沒填、太長、沒選。
 // 表開著時不整張重建：只更新選項、錯誤與按鈕，打到一半的字與游標才不會不見。關掉再打開字還在，重新整理就沒了。
-// 〔還沒開成工作的事〕的〔開成工作〕也打開這張（openFromNote）：先填好那條的內容，送出時多帶 note，後端開好同一筆把那條記成開成這件。
+// 〔尚未建立工作的事項〕的〔建立工作〕也打開這張（openFromNote）：先填好那條的內容，送出時多帶 note，後端開好同一筆把那條記成開成這件。
 import { fill, h, icon } from './dom.js';
 import { draft, isPending, resultFor, setDraft } from './act.js';
 import { button, isEnter, rowState, tell, whyLine } from './rows.js';
@@ -19,12 +19,12 @@ const SCOPE = 'job_new';
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const size = (s) => [...s.trim()].length;
-const tooLong = (s, max) => (size(s) > max ? `最多 ${max} 個字，現在 ${size(s)} 個` : null);
+const tooLong = (s, max) => (size(s) > max ? `最多 ${max} 個字，目前 ${size(s)} 個` : null);
 
 // stream：選了「不分專案（某條主線）」時那條；under：選的子專案掛的主線；note：從哪一條記下的事開的（{id, line}），一般開的是 null。
 export const emptyForm = () => ({ title: '', purpose: '', type: null, project: '', stream: null, parent: null, under: null, note: null });
 
-// 〔新增工作〕開得了嗎（有開得了的類型）：入口與〔開成工作〕都看這個。
+// 〔新增工作〕開得了嗎（有開得了的類型）：入口與〔建立工作〕都看這個。
 export const canNew = (snapshot) => typesOf(snapshot?.new_job ?? null).length > 0;
 
 // 從一條記下的事填好的表：要做什麼用看得懂的那句（沒有用全文第一行，超過 TITLE_MAX 截掉），為什麼用全文，專案照那條（不分專案留空給你選）。
@@ -92,11 +92,11 @@ export function prefill(form, choices, leads, pick) {
 export function readForm(form, choices) {
   const bad = {};
   const project = projectNow(form, choices);
-  const title = form.title.trim() ? tooLong(form.title, TITLE_MAX) : '寫一句要做什麼';
-  const purpose = form.purpose.trim() ? tooLong(form.purpose, PURPOSE_MAX) : '寫一句為什麼，AI 靠它懂你的目的';
+  const title = form.title.trim() ? tooLong(form.title, TITLE_MAX) : '請輸入工作名稱';
+  const purpose = form.purpose.trim() ? tooLong(form.purpose, PURPOSE_MAX) : '請輸入目的，供 AI 判斷方向';
   if (title) bad.title = title;
   if (purpose) bad.purpose = purpose;
-  if (!project) bad.project = '選一個專案';
+  if (!project) bad.project = '請選擇專案';
   if (Object.keys(bad).length) return { bad };
   // note 一律帶（沒連是 null）：動作表每次送出的欄名要剛好一樣，跟 parent 一樣。
   return { input: { title: form.title.trim(), purpose: form.purpose.trim(), ...fromKey(project), type: form.type, parent: form.parent, note: form.note?.id ?? null } };
@@ -109,9 +109,9 @@ let bad = {};
 let now = null; // {view, choices, leads, env}：最近一次重畫拿到的
 let open = null; // 開著的那張：{box, parts, seen, focus}
 let told = null; // 最近一次在開著的表裡畫出來過的結果
-let asking = null; // 〔開成工作〕遇到表裡有別的字：等你選換不換的那條記下的事
-// 打開時已經有的結果，哪些算舊的、不用再寫：成功的，與畫給使用者看過的「沒成功」。
-// 關著的時候才到的「沒成功」要寫出來；送出中的也照寫，結果到了才接得上。
+let asking = null; // 〔建立工作〕遇到表裡有別的字：等待選擇是否取代的那項記下的事
+// 打開時已經有的結果，哪些算舊的、不用再寫：成功的，與畫給使用者看過的「操作失敗」。
+// 關著的時候才到的「操作失敗」要寫出來；送出中的也照寫，結果到了才接得上。
 export const oldResult = (r, shown) => (r?.phase === 'ok' || (r?.phase === 'bad' && r === shown) ? r : null);
 const $ = (id) => document.getElementById(id);
 
@@ -125,7 +125,7 @@ export function renderNew(view, model, env) {
   if (open) paint();
 }
 
-// 〔開成工作〕：把表換成那條的內容再打開；表裡有別的沒送出的字就照原本的打開，說明那行問你換不換。
+// 〔建立工作〕：把表換成那條的內容再打開；表裡有別的沒送出的字就照原本的打開，說明那行問你換不換。
 export function openFromNote(n) {
   if (!now || !typesOf(now.choices).length) return;
   if (dirty(form, n)) asking = n;
@@ -188,9 +188,9 @@ function build() {
   parts.note = h('div', { class: 'nw-note', 'aria-live': 'polite' });
   // 送出中整張停用：成功後會清空，這時打的字會不見。
   parts.all = h('fieldset', { class: 'nw-body' },
-    field('title', '要做什麼', parts.title), field('purpose', '為什麼要做', parts.purpose),
+    field('title', '工作名稱', parts.title), field('purpose', '目的', parts.purpose),
     h('div', { class: 'nw-f', role: 'radiogroup', 'aria-labelledby': 'nw-type' }, h('span', { id: 'nw-type' }, '工作類型'), parts.types),
-    h('div', { class: 'nw-two' }, field('project', '專案', parts.project), field('parent', '放在哪條指揮線底下（選填）', parts.parent)), parts.whys);
+    h('div', { class: 'nw-two' }, field('project', '專案', parts.project), field('parent', '指揮線（選填）', parts.parent)), parts.whys);
   const box = h('dialog', { class: 'drawer enter nw', 'aria-labelledby': 'nw-name' },
     h('header', { class: 'dbar' }, h('h2', { id: 'nw-name' }, '新增工作'), h('button', { class: 'ib sp', type: 'button', 'aria-label': '關閉', on: { click: hide } }, icon('w-close', ''))),
     parts.note, parts.all, parts.foot);
@@ -229,14 +229,14 @@ function paint() {
     h('input', { type: 'radio', name: 'nw-type', value: key, checked: key === form.type, on: { change: () => change('type', key) } }), h('span', {}, name)))));
   const projects = projectsOf(choices, form.type, form.under);
   once('projects', projects, () => {
-    const label = (p) => `${p.stream ? `${p.name}（${p.stream}）` : p.name}${p.why ? '（選不到）' : ''}`;
-    fill(parts.project, h('option', { value: '' }, '選一個'), projects.map((p) => h('option', { value: keyOf(p), disabled: !!p.why }, label(p))));
+    const label = (p) => `${p.stream ? `${p.name}（${p.stream}）` : p.name}${p.why ? '（無法選擇）' : ''}`;
+    fill(parts.project, h('option', { value: '' }, '請選擇'), projects.map((p) => h('option', { value: keyOf(p), disabled: !!p.why }, label(p))));
     fill(parts.whys, projects.filter((p) => p.why).map((p) => h('li', {}, p.why)));
   });
   parts.project.value = projectNow(form, choices);
   // 選好的指揮線後來結束了：留著寫明，不默默變成沒選。
-  const gone = form.parent !== null && !leads.some((l) => l.id === form.parent) ? [{ id: form.parent, name: `${jobCode(view.snapshot?.jobs?.find((j) => j.id === form.parent) ?? { id: form.parent })}（已經結束，換一條）` }] : [];
-  once('leads', [...leads.map((l) => [l.id, l.name]), gone], () => fill(parts.parent, h('option', { value: '' }, '不放'), [...leads, ...gone].map((l) => h('option', { value: l.id }, l.name))));
+  const gone = form.parent !== null && !leads.some((l) => l.id === form.parent) ? [{ id: form.parent, name: `${jobCode(view.snapshot?.jobs?.find((j) => j.id === form.parent) ?? { id: form.parent })}（已結束，請重新選擇）` }] : [];
+  once('leads', [...leads.map((l) => [l.id, l.name]), gone], () => fill(parts.parent, h('option', { value: '' }, '不指定指揮線'), [...leads, ...gone].map((l) => h('option', { value: l.id }, l.name))));
   parts.parent.value = form.parent ?? '';
   for (const key of FIELDS) {
     fill(parts[`${key}Bad`], bad[key] ?? null);
@@ -246,22 +246,22 @@ function paint() {
   foot(view, env);
 }
 
-// 表頭下面那行：從哪一條記下的事開的、〔不連這條〕；或表裡有別的字時問換不換；或連的那條已經不在清單上。
+// 表頭下面那行：從哪一條記下的事開的、〔取消關聯〕；或表裡有別的字時問換不換；或連的那條已經不在清單上。
 function noteLine(view) {
   const notes = Array.isArray(view.snapshot?.notes) ? view.snapshot.notes : null;
   const busy = ['start', 'hold'].some((key) => isPending({ code: 'B92', scope: SCOPE, key }));
   // 表開著時那條被別處處理掉（AI 劃掉、另一個分頁開成別件）：不自己拿掉連結，不然接著送出就多開一件；
-  // 照樣連著讓後端決定（別件就整筆退回，剛才那一送其實開好了就回原本那件），這行寫明，要當一般工作送出由你按〔不連這條〕。送出中不算：這一送本來就會讓它離開清單。
+  // 照樣連著讓後端決定（別件就整筆退回，剛才那一送其實開好了就回原本那件），這行寫明，要當一般工作送出由你按〔取消關聯〕。送出中不算：這一送本來就會讓它離開清單。
   const missing = Boolean(form.note && notes && !busy && !notes.some((n) => n?.id === form.note.id));
   if (asking && notes && !notes.some((n) => n?.id === asking.id)) asking = null;
-  const unlink = () => act('不連這條', 'unlink', () => { form = { ...form, note: null }; paint(); });
+  const unlink = () => act('取消關聯', 'unlink', () => { form = { ...form, note: null }; paint(); });
   const act = (label, key, onClick) => h('button', { class: 'btn sm line', type: 'button', 'data-k': `new:note:${key}`, on: { click: onClick } }, label);
   const say = (text, ...acts) => [h('p', {}, text), acts.length ? h('div', { class: 'nw-note-acts' }, acts) : null];
-  const line = asking ? say(`表裡還有沒送出的字。要換成「${short(noteForm(form, asking).note.line)}」嗎？`,
-    act('換成這條', 'swap', () => { form = noteForm(form, asking); asking = null; bad = {}; open.keys = {}; refill(); paint(); }),
-    act('保留原本的', 'keep', () => { asking = null; paint(); }))
-    : missing ? say(`連的「${short(form.note.line)}」已經不在清單上了（被劃掉、開成別件，或剛才送出時其實已經開好了），送出可能會被退回；要當一般工作送出，按〔不連這條〕`, unlink())
-      : form.note ? say(`這張是從記下的事開的：「${short(form.note.line)}」，送出後它會從清單拿掉`, unlink()) : null;
+  const line = asking ? say(`表單中有尚未送出的內容。是否取代為「${short(noteForm(form, asking).note.line)}」？`,
+    act('取代', 'swap', () => { form = noteForm(form, asking); asking = null; bad = {}; open.keys = {}; refill(); paint(); }),
+    act('保留原內容', 'keep', () => { asking = null; paint(); }))
+    : missing ? say(`關聯的「${short(form.note.line)}」已不在清單上（已移除、已建立為其他工作，或先前送出時實際上已建立），送出可能遭退回；如要以一般工作送出，請按〔取消關聯〕`, unlink())
+      : form.note ? say(`此表單由記下的事項建立：「${short(form.note.line)}」，送出後該項目將從清單移除`, unlink()) : null;
   once('note', [asking?.id ?? null, form.note?.id ?? null, missing], () => fill(open.parts.note, line));
   open.parts.note.hidden = !line;
 }
@@ -307,7 +307,7 @@ function foot(view, env) {
     el.className = `go${pri ? ' pri' : ''}`;
     return el;
   };
-  const both = [send('start', '新增並開始', true, true), send('hold', '先放等待中', false, false)];
+  const both = [send('start', '新增並開始', true, true), send('hold', '加入等待中', false, false)];
   // 一顆送出中，另一顆也不能按：兩顆會各開一件。
   const busy = ['start', 'hold'].some((key) => isPending({ code: 'B92', scope: SCOPE, key }));
   if (busy) for (const el of both) el.disabled = true;
@@ -329,17 +329,17 @@ export function wrapForm(job, ctx, rs) {
   const key = `wrap:${job.id}`;
   const read = () => {
     const title = draft(key).trim();
-    const why = title ? tooLong(title, TITLE_MAX) : '先寫指揮線的名字';
+    const why = title ? tooLong(title, TITLE_MAX) : '請輸入指揮線名稱';
     if (why) tell(rs, why, key);
     return why ? null : { title };
   };
-  const send = button(ctx, rs, job, 'B91', '開指揮線', { cls: '', input: read, draftKeys: [key], okText: (_r, i) => `完成：開了指揮線「${i.title}」，這件放在它底下了` });
+  const send = button(ctx, rs, job, 'B91', '開指揮線', { cls: '', input: read, draftKeys: [key], okText: (_r, i) => `完成：已建立指揮線「${i.title}」，並將此工作加入其中` });
   if (!send) return null;
   const id = `wrap-${job.id}`;
   const name = h('input', {
     class: 'nw-in', id, type: 'text', autocomplete: 'off', value: draft(key), 'data-draft': key, disabled: send.disabled,
     on: { input: (e) => setDraft(key, e.target.value), keydown: (e) => { if (isEnter(e) && !e.repeat) { e.preventDefault(); send.click(); } } },
   });
-  return h('div', { class: 'nw-wrap' }, h('label', { for: id }, '指揮線的名字'), h('div', { class: 'nw-row' }, name, send),
-    h('p', {}, '另開一條指揮線，把這件放在它底下，照樣接著做。之後底下有變化或停太久，會叫 AI 起來看一次，每次幾分鐘。'));
+  return h('div', { class: 'nw-wrap' }, h('label', { for: id }, '指揮線名稱'), h('div', { class: 'nw-row' }, name, send),
+    h('p', {}, '建立指揮線並將此工作加入其中，工作會繼續執行。日後子工作有變化或停滯過久時，AI 會檢查一次，每次數分鐘。'));
 }

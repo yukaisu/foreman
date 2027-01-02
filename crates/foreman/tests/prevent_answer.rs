@@ -131,7 +131,7 @@ fn no_answer_does_not_pass() {
         };
         let r = t.pass(job, none);
         assert!(
-            matches!(&r, Err(StoreError::Db(why)) if why.contains("以後怎麼防")),
+            matches!(&r, Err(StoreError::Db(why)) if why.contains("預防措施")),
             "{name}：{r:?}"
         );
         assert!(matches!(t.status(job), Status::Running { .. }), "{name}");
@@ -432,7 +432,7 @@ fn empty_words_are_sent_back() {
                 said["items"][0]["proposal"] = json!("規則".repeat(101));
                 said
             },
-            "規則有 202 個字，最多 200 字",
+            "規則共 202 字，上限 200 字",
         ),
         ("沒附證據", one("evidence", json!([])), "沒附證據"),
         (

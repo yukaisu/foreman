@@ -74,9 +74,9 @@ fn a_new_job_gets_the_line_the_list_says() {
         ("別的", Some("書店主線"), book()),
         ("別的", Some("舊書店主線"), book()),
         ("別的", Some("P1"), book()),
-        ("書店", Some("書點主線"), no("沒有叫「書點主線」的主線")),
-        ("別的", None, no("專案「別的」還沒對到主線")),
-        ("不分專案", None, no("「不分專案」看不出屬於哪條主線")),
+        ("書店", Some("書點主線"), no("找不到名為「書點主線」的主線")),
+        ("別的", None, no("專案「別的」尚未對應主線")),
+        ("不分專案", None, no("無法判斷「不分專案」所屬的主線")),
     ];
     for (project, stream, want) in cases {
         let before = dump(&db);

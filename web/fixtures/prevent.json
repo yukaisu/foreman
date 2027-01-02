@@ -35,7 +35,7 @@
   "upgrade_raw": null,
   "health": [
    {
-    "raw": "避免再犯有 6 筆等你決定，最久的放了 9 天",
+    "raw": "避免再犯有 6 筆待決定，最久已等待 9 天",
     "since": 1796004000000,
     "link": "prevent.html"
    }
@@ -110,7 +110,7 @@
     "ok": false,
     "error": "refused",
     "reason": "told",
-    "raw": "步驟表 small-fix 還沒發布，開不了工作；什麼都沒改"
+    "raw": "步驟表 small-fix 尚未發布，無法建立工作；什麼都沒改"
    }
   },
   {

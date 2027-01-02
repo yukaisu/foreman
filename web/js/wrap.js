@@ -1,7 +1,7 @@
-// 首頁最上面兩區：「收尾」（合併後要你決定或動手的剩事，照塊）與「剛做完」（交接完、還沒在新面板按〔看完了〕的）。欄位見格式說明「收尾」。
-// 新面板的〔收尾〕（wrapPanel）用同一份資料與同一套列，結果照塊併進去；〔做好了〕〔不用做〕只在新面板畫（cx.closeable）。
+// 首頁最上面兩區：「收尾」（合併後要你決定或動手的剩事，照塊）與「最近完成」（交接完、還沒在新面板按〔標示已讀〕的）。欄位見格式說明「收尾」。
+// 新面板的〔收尾〕（wrapPanel）用同一份資料與同一套列，結果照塊併進去；〔標示完成〕〔標示不處理〕只在新面板畫（cx.closeable）。
 // 哪件要你、哪件不用你在 wrapOf（純函式，不碰畫面）；按鈕跟總表共用 rows.js 的 button()，不另寫送出。
-// 〔帶我討論〕〔討論結果〕複製一句，貼到新對話就有 AI 照 `foreman job discuss` 印的帶使用者談。不做成一按就開新對話：VSCode 內建瀏覽器會擋掉那種連結、什麼都不說。
+// 〔引導討論〕〔討論結果〕複製一句，貼到新對話就有 AI 照 `foreman job discuss` 印的帶使用者談。不做成一按就開新對話：VSCode 內建瀏覽器會擋掉那種連結、什麼都不說。
 import { fill, h } from './dom.js';
 import { onBoard, slotOf } from './board.js';
 import { resultFor } from './act.js';
@@ -26,10 +26,10 @@ function needsYou(item, job) {
 
 // 回 null（後端沒給這欄），或：
 //   blocks  有要你的塊 [{id, name, why, count, items: [{item, job, same}]}]，只帶要你的；same 是排在前面、指到同一件工作的那件剩事
-//   idle    現在不用你的 [{item, job}]；dropped 最近劃掉的
+//   idle    現在不用你的 [{item, job}]；dropped 最近移除
 //   done    剛做完的 [{id, code, title, project, at, merged, delivered, left, blocks, where, yours, buttons, touched}]，yours 是剩下的裡面要你的幾件，where 是它們在上面哪幾塊（塊名），
 //           touched 是合進去時動到的把關檔 {files, total, said}（沒有是 null），
-//           blocks 是後端給的塊號，merged 是 you（你按的合併）、auto（自己合的）或 null，buttons 放〔看完了〕（B100）
+//           blocks 是後端給的塊號，merged 是 you（你按的合併）、auto（自己合的）或 null，buttons 放〔標示已讀〕（B100）
 //   count   要你的件數（同一件工作只算一次）；jobs 那幾件的工作編號，總表的等你組不再列
 export function wrapOf(snapshot) {
   const w = snapshot?.wrap_up;
@@ -83,8 +83,8 @@ export function wrapGroupsOf(w) {
   for (const d of w.done) {
     const home = d.blocks.map((id) => byBlock.get(id)).find(Boolean);
     if (home) { home.results.push(d); continue; }
-    const name = d.project || '沒寫專案';
-    if (!byProject.has(name)) byProject.set(name, { key: `done:${name}`, name: `${name}　剛做完`, block: null, results: [], items: [] });
+    const name = d.project || '未指定專案';
+    if (!byProject.has(name)) byProject.set(name, { key: `done:${name}`, name: `${name}　最近完成`, block: null, results: [], items: [] });
     byProject.get(name).results.push(d);
   }
   return [...groups, ...byProject.values()];
@@ -92,28 +92,28 @@ export function wrapGroupsOf(w) {
 
 // 要你的一件第二行。
 export function youLine({ item, job, same }) {
-  if (same) return `跟「${str(same.what)}」一起修`;
+  if (same) return `與「${str(same.what)}」一併修正`;
   if (!item.job) return str(item.note) ? stop(item.advice) + open(item.note) : open(item.advice);
-  if (job.place === 'dropped' && job.merged_into) return `併進「${str(job.merged_into.title)}」了。算在那件裡，還是換個做法`;
-  if (job.place === 'dropped') return `你放棄了：${stop(job.dropped_reason) || '沒寫原因。'}要不用做，還是換個做法`;
-  if (job.you.kind === 'confirm_start') return 'AI 寫好要改什麼了';
+  if (job.place === 'dropped' && job.merged_into) return `已併入「${str(job.merged_into.title)}」。請決定納入該工作，或調整做法`;
+  if (job.place === 'dropped') return `已放棄：${stop(job.dropped_reason) || '未說明原因。'}請決定不處理，或調整做法`;
+  if (job.you.kind === 'confirm_start') return 'AI 已擬定修改內容';
   if (job.you.kind !== 'merge') return headline(job);
   const others = unseenOf(job).length;
-  return `修好了，等你合併${others ? `；有 ${others} 個提交沒審過` : ''}`;
+  return `已修正，等待合併${others ? `；有 ${others} 個提交未審查` : ''}`;
 }
 
 // 不用你的一件接在後面的那句。here 是「到哪裡按」的三種寫法：預設是原本首頁的總表，新面板交自己的。
-const BELOW = { pick: '在總表「新工作」選', at: '在下面總表', why: '原因看下面總表' };
+const BELOW = { pick: '請在總表「新工作」選擇', at: '請在下方總表', why: '原因請見下方總表' };
 export function idleLine({ item, job }, tz, here = BELOW) {
-  if (!item.job) return str(item.note) || 'AI 會自己開始';
-  if (job && !onBoard(job) && job.place === 'undecided') return `還沒決定哪週做，${here.pick}`;
-  if (job && !onBoard(job) && Object.hasOwn(REVIEW_PICK, job.place)) return `你移到「${REVIEW_PICK[job.place]}」了，要接著做就${job.place === 'paused' ? '按〔繼續〕' : '拉回本週'}、再按〔開始〕`;
-  if (job?.you?.kind === 'unreadable') return `這件讀不出來，${here.at}處理`;
+  if (!item.job) return str(item.note) || 'AI 會自動開始';
+  if (job && !onBoard(job) && job.place === 'undecided') return `尚未決定執行週次，${here.pick}`;
+  if (job && !onBoard(job) && Object.hasOwn(REVIEW_PICK, job.place)) return `已移至「${REVIEW_PICK[job.place]}」，如需繼續，請${job.place === 'paused' ? '按〔繼續〕' : '移回本週'}並按〔開始〕`;
+  if (job?.you?.kind === 'unreadable') return `無法讀取此工作，${here.at}處理`;
   const slot = job ? slotOf(job) : 'working';
-  if (slot === 'not_started') return job.approved_waiting_start === true ? `等你按〔開始寫程式〕，${here.at}按` : `還沒按〔開始〕，${here.at}按`;
-  if (job?.state === 'ai_gone') return `AI 沒在跑，${here.at}按〔重新開始〕`;
+  if (slot === 'not_started') return job.approved_waiting_start === true ? `等待按〔開始實作〕，${here.at}操作` : `尚未按〔開始〕，${here.at}操作`;
+  if (job?.state === 'ai_gone') return `AI 已停止，${here.at}按〔重新開始〕`;
   if (slot === 'working' && job?.ai?.blocked) return `${blockedLabel(job.ai.blocked.why)}，${here.why}`;
-  const say = slot === 'snoozed' ? snoozeText(job.snooze, tz) : slot === 'waiting' ? waitsText(job.waits_for, tz, job.card?.wait) : 'AI 在做';
+  const say = slot === 'snoozed' ? snoozeText(job.snooze, tz) : slot === 'waiting' ? waitsText(job.waits_for, tz, job.card?.wait) : 'AI 執行中';
   return say.replace(/。$/, '');
 }
 
@@ -130,13 +130,13 @@ function touchedOf(t) {
 export function touchedLine(d) {
   const t = d.touched;
   if (!t) return '';
-  const files = t.files.length ? `動到的把關檔：${t.files.join('、')}${t.total > t.files.length ? ` 等 ${t.total} 個` : ''}` : '';
-  const said = t.said ? open(`審程式的 AI 說${t.said}`) : '';
+  const files = t.files.length ? `變更的受保護檔案：${t.files.join('、')}${t.total > t.files.length ? ` 等 ${t.total} 個` : ''}` : '';
+  const said = t.said ? open(`審查 AI 表示${t.said}`) : '';
   return [said, files].filter(Boolean).join('。');
 }
 
 export function doneLine(d) {
-  const left = !(d.left > 0) ? '' : d.where.length ? `剩 ${d.left} 件，${d.yours < d.left ? '要你的' : ''}在上面${d.where.map((n) => `「${n}」`).join('')}` : `剩 ${d.left} 件現在不用你`;
+  const left = !(d.left > 0) ? '' : d.where.length ? `尚餘 ${d.left} 件，${d.yours < d.left ? '需要處理的' : ''}在上方${d.where.map((n) => `「${n}」`).join('')}` : `尚餘 ${d.left} 件，目前無需處理`;
   const rest = [left, touchedLine(d)].filter(Boolean).join('。');
   return rest ? stop(d.delivered) + rest : open(d.delivered);
 }
@@ -147,24 +147,24 @@ export function buttonsOf({ item, job, same }) {
   if (same || !item.job || job.place === 'dropped') return [];
   const kind = job.you.kind;
   if (kind === 'confirm_start') return [['B10', OPEN_LABEL.confirm_start, '']];
-  if (kind !== 'merge') return [['B10', '看摘要', 'ghost']];
+  if (kind !== 'merge') return [['B10', '檢視摘要', 'ghost']];
   if (!job.buttons?.B24 || objects(job.pr?.others).length || onlyHere(job) || waitingWords(job).length || objects(job.talking).length) return [['B10', OPEN_LABEL.merge, '']];
-  return [['B10', '看摘要', 'ghost'], ['B24', '合併', '']];
+  return [['B10', '檢視摘要', 'ghost'], ['B24', '合併', '']];
 }
 
-// 最後一個有結果的〔拿回來〕〔做好了〕〔不用做〕〔看完了〕的 scope：成功之後那件就從清單不見了，那句結果改寫在標題下面。
+// 最後一個有結果的〔取回〕〔標示完成〕〔標示不處理〕〔標示已讀〕的 scope：成功之後那件就從清單不見了，那句結果改寫在標題下面。
 let lastTold = null;
 
 const ended = (job) => !!job && (['done', 'dropped'].includes(job.place) || job.state === 'finished');
 
-// 〔做好了〕〔不用做〕之後寫的那句；job 是回來的那件（剩下它的）。按之前還沒結束、按完結束了，才是最後一件也關掉了；
+// 〔標示完成〕〔標示不處理〕之後寫的那句；job 是回來的那件（剩下它的）。按之前還沒結束、按完結束了，才是最後一件也關掉了；
 // wasOver 是按之前那件就已經結束（做失敗、放棄了，剩事才算進〔收尾〕那種），那時不寫走完了。
 export function closedText(item, done, job, wasOver = false) {
-  const end = !wasOver && ended(job) ? `，工作 ${str(job.code) || `#${job.id}`} 沒有剩下的事了，走完了` : '';
-  return `完成：「${shortName(item.what)}」記成${done ? '做好了' : '不用做'}${end}`;
+  const end = !wasOver && ended(job) ? `，工作 ${str(job.code) || `#${job.id}`} 已無遺留事項，流程已完成` : '';
+  return `完成：「${shortName(item.what)}」已標記為${done ? '已完成' : '不處理'}${end}`;
 }
 
-// 〔做好了〕〔不用做〕：只在新面板（cx.closeable），後端給了這兩顆（還收得了）才畫。rs 是那一列的，scope 照件號分開。
+// 〔標示完成〕〔標示不處理〕：只在新面板（cx.closeable），後端給了這兩顆（還收得了）才畫。rs 是那一列的，scope 照件號分開。
 function settleButtons(item, cx, rs) {
   if (!cx.closeable || !item.buttons?.B98) return [];
   const scope = `left:${item.id}`;
@@ -172,7 +172,7 @@ function settleButtons(item, cx, rs) {
   const one = (code, label, done) => button(cx, rs, null, code, label, {
     cls: 'line', list: item.buttons, scope, attrs: { 'data-item': String(item.id) }, okText: (reply) => closedText(item, done, reply.job, wasOver), onOk: () => { lastTold = scope; },
   });
-  return [one('B98', '做好了', true), one('B99', '不用做', false)].filter(Boolean);
+  return [one('B98', '標示完成', true), one('B99', '標示不處理', false)].filter(Boolean);
 }
 
 // 按鈕上的 data-item：清單裡好幾件都有同一顆，重畫後焦點才找得回同一件的，不會跳到第一件。
@@ -195,20 +195,20 @@ function idleRow(x, cx) {
   return h('li', { 'data-item': x.item.id }, h('div', { class: 'gl' }, h('span', { class: 'tx' }, open, ` —— ${idleLine(x, cx.tz, cx.here)}`), h('div', { class: 'acts' }, whyLine(rs), rs.res, acts)));
 }
 
-// 〔拿回來〕之後寫的那句：放回清單的回原本那件工作，另開的回新的那件，讀不回來是 null。
+// 〔取回〕之後寫的那句：放回清單的回原本那件工作，另開的回新的那件，讀不回來是 null。
 export function backText(from, job) {
-  if (!job) return '完成：拿回來了，看上面的「收尾」';
-  return job.id === from?.id ? '完成：放回「收尾」了' : `完成：另開了一件「${str(job.title)}」，寫好要改什麼會停下等你`;
+  if (!job) return '完成：已取回，請見上方「收尾」';
+  return job.id === from?.id ? '完成：已移回「收尾」' : `完成：已建立新工作「${str(job.title)}」，擬定修改內容後會等待處理`;
 }
 
-// 最近劃掉的一件：右邊〔拿回來〕，處理中、沒成功的原因寫在同一件裡。
+// 最近移除的一件：右邊〔取回〕，處理中、沒成功的原因寫在同一件裡。
 function goneRow(x, cx) {
   const rs = rowState(`back:${x.id}`);
-  const back = button(cx, rs, null, 'B81', '拿回來', {
+  const back = button(cx, rs, null, 'B81', '取回', {
     list: x.buttons ?? {}, scope: `back:${x.id}`, attrs: { 'data-item': String(x.id) }, okText: (reply) => backText(x.from, reply.job), onOk: () => { lastTold = `back:${x.id}`; },
   });
   return h('li', { 'data-item': x.id }, h('div', { class: 'gl' },
-    h('span', { class: 'tx' }, `${str(x.what)} —— ${str(x.how) || '沒寫原因'}`),
+    h('span', { class: 'tx' }, `${str(x.what)} —— ${str(x.how) || '未說明原因'}`),
     h('div', { class: 'acts' }, whyLine(rs), rs.res, back)));
 }
 
@@ -252,7 +252,7 @@ export async function toClipboard(text) {
     let ok = false;
     try {
       ok = document.execCommand('copy');
-    } catch { /* 這個瀏覽器沒有這種寫法：照沒成功走 */ }
+    } catch { /* 這個瀏覽器沒有這種寫法：照沒複製到走 */ }
     box.remove();
     back?.focus?.({ preventScroll: true });
     return ok;
@@ -271,12 +271,12 @@ function showCopied(root) {
       fill(el, el.hidden ? null : mine.text);
     } else {
       el.className = `res${mine ? (mine.ok ? ' ok' : ' bad') : ''}`;
-      fill(el, mine ? (mine.ok ? '已複製，貼到新對話' : '瀏覽器不讓複製，自己選起來') : null);
+      fill(el, mine ? (mine.ok ? '已複製，請貼至新對話' : '瀏覽器拒絕複製，請手動選取') : null);
     }
   }
 }
 
-// 別處的〔帶我討論〕（記下的事每一組）也走這裡：剪貼簿只放得下一句，整頁只有最後按的那顆寫「已複製」。
+// 別處的〔引導討論〕（記下的事每一組）也走這裡：剪貼簿只放得下一句，整頁只有最後按的那顆寫「已複製」。
 // key 要跟收尾的 job:、block: 分得開。回複製成功沒。
 export async function copyAndShow(key, text) {
   copied = { key, text, ok: await toClipboard(text) };
@@ -298,7 +298,7 @@ function talk(cx, code, label, what, cls) {
 }
 
 function blockRow(b, cx, i) {
-  const t = talk(cx, 'B79', '帶我討論', { block: b.id, name: b.name }, i ? 'ghost' : '');
+  const t = talk(cx, 'B79', '引導討論', { block: b.id, name: b.name }, i ? 'ghost' : '');
   return h('div', { class: 'wb', 'data-block': b.id },
     h('div', { class: 'wh' }, h('h4', {}, b.name), h('span', { class: 'n' }, `${b.count} 件`), t.acts),
     t.raw,
@@ -314,61 +314,61 @@ function doneRow(d, cx) {
     t.raw);
 }
 
-// 剛按完〔拿回來〕〔做好了〕〔不用做〕〔看完了〕的那句結果。
+// 剛按完〔取回〕〔標示完成〕〔標示不處理〕〔標示已讀〕的那句結果。
 function toldLine() {
   const told = lastTold === null ? null : resultFor(lastTold);
   return told?.phase === 'ok' ? h('p', { class: 'took' }, resultSpan(told)) : null;
 }
 
-// 收起來的「現在不用你的」，裡面接最近關掉的（原本首頁沒傳 closeable，照舊叫「最近劃掉的」）。
+// 收起來的「現在不用你的」，裡面接最近關閉（新面板傳 closeable）或最近移除（原本首頁）。
 function idleFold(w, cx) {
   const { idle, dropped } = w;
-  const goneName = cx.closeable ? '最近關掉的' : '最近劃掉的';
+  const goneName = cx.closeable ? '最近關閉' : '最近移除';
   const gone = dropped.length ? [h('p', { class: 'gone' }, goneName), h('ul', {}, dropped.map((x) => goneRow(x, cx)))] : null;
-  const label = idle.length ? `現在不用你的 ${idle.length} 件` : `${goneName} ${dropped.length} 件`;
+  const label = idle.length ? `無需處理 ${idle.length} 件` : `${goneName} ${dropped.length} 件`;
   return idle.length || gone ? fold('wrap-idle', label, cx, idle.length ? h('ul', {}, idle.map((x) => idleRow(x, cx))) : null, gone) : null;
 }
 
 // 做完那件的時間：你按〔合併〕的寫「你 12/30 合併的」，照勾的或〔做到好〕自己合的寫「12/30 自動合併的」，沒有合併那步寫「12/30 做完」。
 export function resultWhen(d, tz) {
-  if (!Number.isFinite(d.at)) return '做完了。';
+  if (!Number.isFinite(d.at)) return '已完成。';
   const day = monthDay(d.at, tz);
-  return d.merged === 'you' ? `你 ${day} 合併的。` : d.merged === 'auto' ? `${day} 自動合併的。` : `${day} 做完。`;
+  return d.merged === 'you' ? `${day} 由你合併。` : d.merged === 'auto' ? `${day} 自動合併。` : `${day} 完成。`;
 }
 
-// 新面板〔收尾〕裡做完的一件：標題、改完有什麼不一樣接「C709，你 12/30 合併的。」，右邊〔看完了〕；
-// 自己一組（剛做完那種）的另有〔討論結果〕，掛在塊裡的用整塊的〔帶我討論〕談。
+// 新面板〔收尾〕裡做完的一件：標題、改完有什麼不一樣接「C709，你 12/30 合併的。」，右邊〔標示已讀〕；
+// 自己一組（剛做完那種）的另有〔討論結果〕，掛在塊裡的用整塊的〔引導討論〕談。
 function resultRow(d, cx, alone) {
   const t = alone ? talk(cx, 'B80', '討論結果', { job: d.id, name: d.title }, 'line') : null;
   const scope = `seen:${d.id}`;
   const rs = rowState(scope);
-  const seen = d.buttons?.B100 ? button(cx, rs, null, 'B100', '看完了', {
-    cls: 'line', list: d.buttons, scope, attrs: { 'data-item': scope }, okText: () => `完成：「${shortName(d.title)}」看完了，收掉`, onOk: () => { lastTold = scope; },
+  const seen = d.buttons?.B100 ? button(cx, rs, null, 'B100', '標示已讀', {
+    cls: 'line', list: d.buttons, scope, attrs: { 'data-item': scope }, okText: () => `完成：「${shortName(d.title)}」已標示為已讀`, onOk: () => { lastTold = scope; },
   }) : null;
-  const left = alone && d.left > 0 ? `剩 ${d.left} 件現在不用你。` : '';
+  const left = alone && d.left > 0 ? `尚餘 ${d.left} 件，目前無需處理。` : '';
   const touched = touchedLine(d) ? stop(touchedLine(d)) : '';
   const acts = t || seen ? h('div', { class: 'acts' }, whyLine(rs), rs.res, t?.acts, seen) : null;
   return h('li', { 'data-done': d.id }, h('div', { class: 'wt' }, h('b', {}, d.title), h('span', {}, `${stop(d.delivered)}${d.code}，${resultWhen(d, cx.tz)}${left}${touched}`)), acts, t?.raw);
 }
 
 function groupBox(g, cx) {
-  const t = g.block ? talk(cx, 'B79', '帶我討論', { block: g.block.id, name: g.name }, 'line') : null;
-  const n = [g.results.length ? `${g.results.length} 件結果` : '', g.items.length ? `${g.items.length} 件剩下的事` : ''].filter(Boolean).join('、');
+  const t = g.block ? talk(cx, 'B79', '引導討論', { block: g.block.id, name: g.name }, 'line') : null;
+  const n = [g.results.length ? `${g.results.length} 件結果` : '', g.items.length ? `${g.items.length} 項遺留事項` : ''].filter(Boolean).join('、');
   const part = (name, rows) => (rows.length ? [h('h5', {}, name), h('ul', { class: 'it' }, rows)] : null);
   return h('section', { class: 'wb wg', 'data-group': g.key, 'data-block': g.block?.id ?? null },
     h('div', { class: 'wh' }, h('h4', {}, g.name), h('span', { class: 'n' }, n), t?.acts),
     t?.raw,
     g.block?.why ? h('p', { class: 'why' }, g.block.why) : null,
-    part('做完的結果', g.results.map((d) => resultRow(d, cx, !g.block))),
-    part('剩下的事', g.items.map((x) => itemRow(x, cx))));
+    part('完成結果', g.results.map((d) => resultRow(d, cx, !g.block))),
+    part('遺留事項', g.items.map((x) => itemRow(x, cx))));
 }
 
 // 新面板〔收尾〕整塊：剛按完的結果、照 wrapGroupsOf 一組一框、最後收起來的「現在不用你的」。都沒有寫一句。
 export function wrapPanel(w, cx) {
-  if (!w) return [h('p', {}, '收尾還沒接上。')];
+  if (!w) return [h('p', {}, '收尾資料尚未載入。')];
   const groups = wrapGroupsOf(w);
   const out = [toldLine(), groups.map((g) => groupBox(g, cx)), idleFold(w, cx)];
-  if (!groups.length && !w.idle.length && !w.dropped.length) out.push(h('p', {}, '都處理完了，沒有要你的。'));
+  if (!groups.length && !w.idle.length && !w.dropped.length) out.push(h('p', {}, '已全部處理完畢。'));
   out.flat().filter(Boolean).forEach(showCopied);
   return out;
 }
@@ -381,17 +381,17 @@ export function wrapRows(w, cx) {
   const out = [];
   if (blocks.length || idle.length || dropped.length) {
     out.push(h('section', { class: `grp${blocks.length ? ' you' : ''}`, 'aria-label': '收尾', 'data-wrap': 'blocks' },
-      head('收尾', blocks.length ? `${blocks.length} 塊，共 ${w.count} 件要你` : '沒有要你的'),
+      head('收尾', blocks.length ? `${blocks.length} 組，共 ${w.count} 件需要處理` : '目前沒有需要處理的事項'),
       toldLine(),
       blocks.map((b, i) => blockRow(b, cx, i)),
       idleFold(w, cx)));
   }
   if (done.length) {
     const more = done.slice(DONE_SHOWN);
-    out.push(h('section', { class: 'grp', 'aria-label': '剛做完', 'data-wrap': 'done' },
-      head('剛做完', `${done.length} 件`),
+    out.push(h('section', { class: 'grp', 'aria-label': '最近完成', 'data-wrap': 'done' },
+      head('最近完成', `${done.length} 件`),
       done.slice(0, DONE_SHOWN).map((d) => doneRow(d, cx)),
-      more.length ? fold('wrap-done', `還有 ${more.length} 件`, cx, more.map((d) => doneRow(d, cx))) : null));
+      more.length ? fold('wrap-done', `另有 ${more.length} 件`, cx, more.map((d) => doneRow(d, cx))) : null));
   }
   out.forEach(showCopied);
   return out;

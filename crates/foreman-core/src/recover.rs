@@ -136,19 +136,21 @@ impl Hold {
     /// 給人看的一句（巡查紀錄、`job show`、網頁失敗卡）：為什麼程式沒自己動手、在等你。
     pub fn said(self) -> &'static str {
         match self {
-            Hold::NotAStop => "工作不是停在不過或沒做完",
-            Hold::ToolsChanged => "這一格跑的時候動到不該動的檔",
-            Hold::NoTests => "檢查一個測試都沒跑到，或全部跳過",
-            Hold::DoneOnce => "這一格已經自動處理過一次，你之後還沒處理過",
-            Hold::Asked => "查原因的 AI 判要你決定",
-            Hold::FixLater => "查原因的 AI 判做事的 AI 改得了，當時還不會自己退回去修",
-            Hold::NotThisWeek => "不在本週，或這次放進本週後還沒按過〔開始〕",
-            Hold::AiFailed => "是 AI 自己判不過，重跑等於換一個 AI 再判一次",
-            Hold::MergeNotPressed => "你還沒按過現在這一版的〔合併〕",
-            Hold::MergeFailed => "合併那格判不過，重跑會直接再合一次",
-            Hold::NoWayBack => "這一格沒寫退回到哪（或是審查的 AI、開子工作那格），退回要你決定",
-            Hold::NoReader => "退回到的地方沒有做事的 AI 讀得到查到的建議",
-            Hold::AlreadyMerged => "PR 已經合進去了",
+            Hold::NotAStop => "工作並非因未通過或未完成而停止",
+            Hold::ToolsChanged => "此步驟執行時修改了不應變更的檔案",
+            Hold::NoTests => "檢查未執行任何測試，或測試全部略過",
+            Hold::DoneOnce => "此步驟已自動處理過一次，之後你尚未處理",
+            Hold::Asked => "調查原因的 AI 判定需由你決定",
+            Hold::FixLater => "調查原因的 AI 判定執行 AI 可修正，但當時尚不支援自動退回修正",
+            Hold::NotThisWeek => "不在本週，或本次排入本週後尚未按〔開始〕",
+            Hold::AiFailed => "由 AI 判定未通過，重新執行等於由另一個 AI 重新判定",
+            Hold::MergeNotPressed => "你尚未對目前版本按〔合併〕",
+            Hold::MergeFailed => "合併步驟判定未通過，重新執行會直接再次合併",
+            Hold::NoWayBack => {
+                "此步驟未設定退回目標（或為審查 AI、建立子工作的步驟），退回需由你決定"
+            }
+            Hold::NoReader => "退回目標沒有可讀取調查建議的執行 AI",
+            Hold::AlreadyMerged => "PR 已合併",
         }
     }
 
@@ -229,7 +231,7 @@ pub enum NoFix {
 
 /// 停在第 `step` 格、查到「做事的 AI 改得了」時，帶著原因退到第幾格。判斷表與狀態機都叫這一支，退到哪一格只有這一份：
 /// - 程式格子：照 `on_fail.back_to`，之間要有做事的 AI；沒有（合併那格退回等檢查）就借範圍內最近一道合併關卡的
-///   `reject_to`（跟你在合併卡按〔送回去修〕、有話還沒人照做時去的同一格），都沒有是 `NoReader`。
+///   `reject_to`（跟你在合併卡按〔送回修正〕、有話還沒人照做時去的同一格），都沒有是 `NoReader`。
 /// - AI 格子：做事的沒做完 → 原格；做事的不過 → 有退回處照它、沒寫原格；審查的（`Step::reviews`）不管怎麼停都照退回處，
 ///   沒寫是 `NoWayBack`（審查改不了工作本身，原格重做等於換人重判）。
 ///

@@ -147,7 +147,7 @@ fn stopped(at: &[usize], why: &str) -> String {
     let which: Vec<String> = at.iter().map(|k| (k + 1).to_string()).collect();
     format!(
         "完成條件第 {} 條只差檢查有沒有過，但程式查不到這一版的結果：{why}。\n\
-         要再檢查一次：按〔送回去修〕，會從寫程式那步重走、重跑檢查。\
+         要再檢查一次：按〔送回修正〕，會從寫程式那步重走、重跑檢查。\
          看過改動、確定要合：自己在 GitHub 上合併，再{AGAIN}。",
         which.join("、")
     )

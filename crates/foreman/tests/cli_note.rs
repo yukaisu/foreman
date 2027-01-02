@@ -1,6 +1,6 @@
 //! `foreman note`：帶使用者一次看完一組記下的事、劃掉、記成開成哪件工作。
 //!
-//! 說明是寫給 AI 照做的，裡面的指令錯一個字就整段白談，所以每一道都代入樣本值真的跑；網頁〔帶我討論〕複製的那句
+//! 說明是寫給 AI 照做的，裡面的指令錯一個字就整段白談，所以每一道都代入樣本值真的跑；網頁〔引導討論〕複製的那句
 //! （`web/js/work-notes.js` 的 `talkLine`，引號照 `shell` 一律加單引號）也照同一個樣子真的跑一次。
 //! 邊界：資料檔、指令是真的；資料檔放在有空白的資料夾，照貼的指令要引號才跑得成。控制程式開著那支由測試行程
 //! 拿寫入權、開真的通道扮（`Inbox::open`），其他沒開（指令自己寫）。
@@ -189,7 +189,7 @@ fn discuss_prints_the_script_then_only_that_group() {
     assert!(said.ends_with("沒有還沒開成工作的事。\n"), "{said}");
 }
 
-/// 網頁〔帶我討論〕複製的那句，照貼到終端機就跑得出那一組（資料檔路徑有空白）。
+/// 網頁〔引導討論〕複製的那句，照貼到終端機就跑得出那一組（資料檔路徑有空白）。
 #[test]
 fn the_web_sentence_runs_as_written() {
     let s = filled("cli-note-web");
@@ -314,7 +314,7 @@ fn drop_needs_a_why_and_open_takes_a_code() {
     assert_eq!(said.trim_end(), want);
     let (code, told) = cli_as("person", &s.db, &["drop", &a_, "--why", "再一次"]);
     assert_eq!(code, Some(1), "{told}");
-    let want = format!("沒有照做：第 {a} 條：這一條已經不在清單上了；什麼都沒改");
+    let want = format!("沒有照做：第 {a} 條：此項目已不在清單上；什麼都沒改");
     assert_eq!(told.trim_end(), want);
     let said = cli(&s.db, &["open", &b_, "--job", "C902"]);
     assert!(said.contains("：記成開成 C902"), "{said}");
@@ -324,7 +324,7 @@ fn drop_needs_a_why_and_open_takes_a_code() {
         let loose = s.loose.to_string();
         let (code, told) = cli_as("person", &s.db, &["open", &loose, "--job", job]);
         assert_eq!(code, Some(1), "{job}：{told}");
-        assert!(told.contains("沒有這件工作"), "{told}");
+        assert!(told.contains("找不到此工作"), "{told}");
     }
     assert_eq!(dump(&s.db), before);
 }
@@ -365,7 +365,7 @@ fn writes_go_through_the_inbox_while_the_control_program_runs() {
     assert_eq!(code, Some(0), "{told}");
     let (code, told) = cli_as("person", &s.db, &["drop", &a.to_string(), "--why", "再"]);
     assert_eq!(code, Some(1), "{told}");
-    assert!(told.contains("這一條已經不在清單上了"), "{told}");
+    assert!(told.contains("此項目已不在清單上"), "{told}");
     let (code, told) = cli_as("job", &s.db, &["drop", &c.to_string(), "--why", "x"]);
     assert_eq!(code, Some(2), "{told}");
     drop(inbox);

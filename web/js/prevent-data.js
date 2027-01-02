@@ -2,7 +2,7 @@
 // 後端已經照次數排好；這裡再排一次，假資料與之後改排法時不會對不上。
 import { monthDay as slash } from './text.js';
 
-export const TABS = [['open', '等你決定'], ['decided', '已決定']];
+export const TABS = [['open', '待決定'], ['decided', '已決定']];
 export const MAKE = { check: '做成檢查', rule: '寫成規則' };
 export const CROSS = '跨專案';
 const DAY = 86_400_000;
@@ -47,17 +47,17 @@ export function pageOf(page, pick) {
 // 已決定的分三段，空的那段不畫。
 export function groupsOf(items) {
   const kind = (i) => (i.state === 'no' ? 'no' : i.decided?.rule_at ? 'rule' : 'check');
-  return [['check', '做成檢查'], ['rule', '寫成規則'], ['no', '不要']]
+  return [['check', '做成檢查'], ['rule', '寫成規則'], ['no', '不採用']]
     .map(([key, name]) => ({ key, name, items: items.filter((i) => kind(i) === key) }))
     .filter((g) => g.items.length);
 }
 
 // 右邊那塊小牌子：[字, 樣子]。
 export function badgeOf(i) {
-  if (i.state === 'job') return ['還在做', 'run'];
-  if (i.state === 'closed') return ['擋得住，已結案', 'ok'];
-  if (i.state === 'rule') return ['寫好了', 'ok'];
-  return ['不要', 'no'];
+  if (i.state === 'job') return ['進行中', 'run'];
+  if (i.state === 'closed') return ['已驗證可攔截，已結案', 'ok'];
+  if (i.state === 'rule') return ['已寫入', 'ok'];
+  return ['不採用', 'no'];
 }
 
 // 已決定那一列的一句：[前面, {工作}, 後面]，工作沒有就是 null。
@@ -65,18 +65,18 @@ export function decidedOf(i, tz) {
   const d = i.decided ?? {};
   const text = str(d.text) ?? '';
   const job = d.job ?? null;
-  if (i.state === 'job' && d.rule_at) return [`要寫進 ${d.project} 專案的規則：「${text}」。開成工作 `, job, '，合進去之後 AI 才讀得到。'];
-  if (i.state === 'job') return ['開成工作 ', job, '。做完、並證明擋得住才算結案。'];
-  if (i.state === 'closed') return ['工作 ', job, ` 做完了。證明：${str(d.proof) ?? '沒寫'}`];
-  if (i.state === 'rule') return [d.rule_at === 'all' ? `寫進每次派 AI 都附上的那份：「${text}」` : `寫進 ${d.project} 專案的規則：「${text}」`, null, ''];
-  return [`你的理由：${text}${/[。！？.!?]$/.test(text) ? '' : '。'}${Number.isFinite(d.at) ? monthDay(d.at, tz) : ''}`, null, ''];
+  if (i.state === 'job' && d.rule_at) return [`將寫入 ${d.project} 專案的規則：「${text}」。已建立工作 `, job, '，合併後 AI 才會讀取。'];
+  if (i.state === 'job') return ['已建立工作 ', job, '。完成並證明可攔截後才會結案。'];
+  if (i.state === 'closed') return ['工作 ', job, ` 已完成。證明：${str(d.proof) ?? '未填寫'}`];
+  if (i.state === 'rule') return [d.rule_at === 'all' ? `已寫入所有派工附給 AI 的共用規則：「${text}」` : `已寫入 ${d.project} 專案的規則：「${text}」`, null, ''];
+  return [`不採用理由：${text}${/[。！？.!?]$/.test(text) ? '' : '。'}${Number.isFinite(d.at) ? monthDay(d.at, tz) : ''}`, null, ''];
 }
 
 // 放了幾天；不到一天寫「今天來的」。
 export function waitedDays(since, now) {
   if (!Number.isFinite(since)) return null;
   const n = Math.floor((now - since) / DAY);
-  return n < 1 ? '今天來的' : `放了 ${n} 天`;
+  return n < 1 ? '今天提交' : `已等待 ${n} 天`;
 }
 
 // 清單上的日期：發生過好幾次的寫「最近」。
@@ -90,17 +90,17 @@ export const needsProject = (i) => (i.projects ?? []).length !== 1 || i.cross ==
 export function ruleTrouble(text, max = 200) {
   const t = text.replace(/^[ \t\n\v\f\r\u3000]+|[ \t\n\v\f\r\u3000]+$/g, '');
   const n = [...t].length;
-  if (!n) return '規則是空的，要寫一句';
-  if (/[\n\r\v\f\u0085\u2028\u2029]/.test(t)) return '規則有換行，只收一行';
-  if (n > max) return `規則有 ${n} 個字，最多 ${max} 字`;
+  if (!n) return '請輸入規則內容';
+  if (/[\n\r\v\f\u0085\u2028\u2029]/.test(t)) return '規則須為單行';
+  if (n > max) return `規則共 ${n} 字，上限 ${max} 字`;
   return null;
 }
 
 // 沒補答到的那一件寫什麼：[前半（粗體的標題）, 後半]。
 export function owedOf(o) {
   const why = str(o.why) ?? '';
-  const how = why.startsWith('請 AI 補過一次') ? 'AI 補答了兩次都不合格。' : `沒有補答到：${why}${/[。！？]$/.test(why) ? '' : '。'}`;
-  return [o.title, `（${o.job?.code}，${o.project}）${o.dropped ? '你放棄之後，' : '結束之後，'}${how}`];
+  const how = why.startsWith('請 AI 補過一次') ? 'AI 兩次補答皆不合格。' : `未完成補答：${why}${/[。！？]$/.test(why) ? '' : '。'}`;
+  return [o.title, `（${o.job?.code}，${o.project}）${o.dropped ? '放棄後，' : '結束後，'}${how}`];
 }
 
 const quote = (v) => `'${v.replaceAll("'", "'\\''")}'`;

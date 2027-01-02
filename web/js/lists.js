@@ -1,5 +1,5 @@
 // 左欄各類清單：左欄點一項，右側面板列出那一類，按鈕按得動；從清單點進一件，標題寫「以後 › 那件」，點「以後」回清單。
-// 長的東西（回報全文、某天的每日整理）點開時才向後端要（source.js 的 panel），拿不到寫原因與〔再試一次〕。
+// 長的東西（回報全文、某天的每日整理）點開時才向後端要（source.js 的 panel），拿不到寫原因與〔重試〕。
 // 每類一筆定義（LISTS）：名字、在整包裡看哪一欄、分頁、每個分頁列哪些、一列怎麼畫。
 // 左欄件數（countOf）跟面板第一個分頁畫的（firstRows）是同一串，兩邊不會各算各的。
 // 外框（表頭、分頁、關閉）在 panel.js；按鈕跟總表同一套（rows.js 的 button），句子怎麼組在 text.js。
@@ -54,15 +54,15 @@ const PLACE_LIST = (place, name, ic, sortAt) => ({
 
 export const LISTS = {
   undecided: {
-    ...PLACE_LIST('undecided', '還沒決定', 'q', 'created_at'),
+    ...PLACE_LIST('undecided', '未決定', 'q', 'created_at'),
     draw: (env, items) => items.map((j) => undecidedRow(env, j)),
     hint: '剛開、還沒選去處的工作。選好就離開這份清單。',
   },
-  later: { ...PLACE_LIST('later', '以後', 'later', 'place_since'), draw: (env, items) => items.map((j) => laterRow(env, j)), find: ['title', 'intended'] },
-  paused: { ...PLACE_LIST('paused', '暫停', 'pause', 'place_since'), draw: (env, items) => items.map((j) => pausedRow(env, j)), foot: '按〔繼續〕放回本週「還沒開始」，再按〔開始〕從停下那一步接著做。' },
+  later: { ...PLACE_LIST('later', '延後', 'later', 'place_since'), draw: (env, items) => items.map((j) => laterRow(env, j)), find: ['title', 'intended'] },
+  paused: { ...PLACE_LIST('paused', '暫停', 'pause', 'place_since'), draw: (env, items) => items.map((j) => pausedRow(env, j)), foot: '按〔繼續〕放回本週「未開始」，再按〔開始〕從停下那一步接著做。' },
   // 做完：最上面「本週（還沒收工）」那段是本週已做完的，下面照週分段是去處「做完」的；件數兩段一起算。
   done: {
-    ...PLACE_LIST('done', '做完', 'done', 'place_since'),
+    ...PLACE_LIST('done', '已完成', 'done', 'place_since'),
     rows: (s) => [...thisWeekDone(s), ...jobsAt(s, 'done').sort(newest('place_since'))],
     draw: (env, items) => doneBody(env, items),
     find: ['title', 'intended', 'delivered'],
@@ -75,7 +75,7 @@ export const LISTS = {
     rows: (s) => objs(s, 'notes').sort(newest('at')),
     find: ['text'],
     draw: (env, items) => items.map((x) => noteCard(x, { row: 'notes', onOk: (a) => env.leftIfGone(`notes:${x.id}`, str(x.text) ?? `記下的事 ${x.id}`, DONE_WHERE[a]) })),
-    hint: '每則選一個去處：變成工作、併進某件、放到以後或刪掉。',
+    hint: '每則選一個去處：變成工作、併入某件、放到延後或刪掉。',
   },
   // 回報：還沒看、看過的兩頁；看完的離開第一頁。第三頁是過去每天的早會稿（整包有 standups_past 才有）。
   reports: {
@@ -96,7 +96,7 @@ export const LISTS = {
   // 考題：還沒答完、答完的兩頁；狀態不認得的放第一頁、寫代號。
   quiz: {
     name: '考題', ic: 'quiz', field: 'quizzes',
-    // 按了〔不會，看答案〕的那題：後端已經算答完，畫面留在「還沒答」原地展開答案，按〔知道了〕或關掉面板才搬走。
+    // 按了〔顯示答案〕的那題：後端已經算答完，畫面留在「還沒答」原地展開答案，按〔確認〕或關掉面板才搬走。
     tabs: (s) => [{ key: 'open', label: `還沒答 ${objs(s, 'quizzes').filter(quizOpen).length}` }, { key: 'done', label: '答完的' }],
     rows: (s, tab) => objs(s, 'quizzes').filter((q) => (tab === 'done' ? !quizOpen(q) : quizOpen(q))).sort(newest('at')),
     draw: (env, items) => items.map((q) => quizRow(env, q)),
@@ -124,8 +124,8 @@ export const LISTS = {
 
 // 記下的事、檢討與試行按完之後那則離開清單時，最上面那句的後半；沒列的寫「處理好了」。
 const DONE_WHERE = {
-  note_to_job: '變成工作', note_merge_into: '併進那件', note_later: '放到以後', note_delete: '刪掉了', said_confirm: '照現在這樣定了',
-  suggestion_seen: '看完了', suggestion_to_job: '變成工作', rule_enforce: '打開，開始擋', rule_retire: '停掉了',
+  note_to_job: '變成工作', note_merge_into: '併入那件', note_later: '放到延後', note_delete: '刪掉了', said_confirm: '照現在這樣定了',
+  suggestion_seen: '已標示已讀', suggestion_to_job: '變成工作', rule_enforce: '打開，開始擋', rule_retire: '停掉了',
 };
 
 const unseenReports = (s) => objs(s, 'reports').filter((r) => r.seen !== true);
@@ -222,7 +222,7 @@ function listSpec(key) {
     tabs: def.tabs?.(s) ?? null,
     body: (tab) => {
       if (tab) lastTab.set(key, tab);
-      if (!(def.field in s)) return h('p', { class: 'hint' }, '還沒接上');
+      if (!(def.field in s)) return h('p', { class: 'hint' }, '尚未支援');
       if (def.body) return [resLine(key), def.body(env, s, tab)];
       const all = def.rows(s, tab);
       const r = listRes.get(key);
@@ -253,7 +253,7 @@ function listSpec(key) {
   };
 }
 
-// 清單最上面那行：按了會讓那件離開清單的按鈕（〔→ 本週〕〔繼續〕、新工作那排），結果字寫這裡（那列已經不在了）。
+// 清單最上面那行：按了會讓那件離開清單的按鈕（〔移至本週〕〔繼續〕、新工作那排），結果字寫這裡（那列已經不在了）。
 // 按的那顆跟著那列不見了，焦點移到這行（鍵盤使用者不會掉到頁首，螢幕閱讀器念得到這句）；只移一次。
 // 這行每次重畫都是新的元素，靠 aria-live 多半念不到，所以靠移焦點。
 function resLine(key) {
@@ -313,8 +313,8 @@ const tag = (t) => (t ? h('span', { class: 'tag' }, t) : null);
 const jobOf = (env, ref) => (ref && Number.isFinite(ref.id) ? objects(env.ctx.snapshot.jobs).find((j) => j.id === ref.id) ?? null : null);
 const item = (job) => ({ 'data-item': String(job.id) });
 
-// 〔看摘要〕：打開那件的面板，標題「以後 › 那件」，點「以後」回這份清單。
-const summary = (env, job, rs) => button(env.ctx, rs, job, 'B10', '看摘要', { attrs: item(job), onClick: () => openJobPanel(job, null, env.from) });
+// 〔檢視摘要〕：打開那件的面板，標題「以後 › 那件」，點「以後」回這份清單。
+const summary = (env, job, rs) => button(env.ctx, rs, job, 'B10', '檢視摘要', { attrs: item(job), onClick: () => openJobPanel(job, null, env.from) });
 
 // 〔⋯〕：跟總表一樣在列下攤開更多動作（對話）。
 function moreOf(env, job, rs) {
@@ -342,7 +342,7 @@ function undecidedRow(env, job) {
 }
 
 // 以後那列的日期字：「12/3 放進以後」，放超過 28 天加「・超過四週」（跟回顧中那行同一個判斷）。
-export const laterNote = (job, now, tz) => `${monthDay(job.place_since, tz)} 放進以後${isStaleLater(job, now) ? '・超過四週' : ''}`;
+export const laterNote = (job, now, tz) => `${monthDay(job.place_since, tz)} 放進延後${isStaleLater(job, now) ? '・超過四週' : ''}`;
 
 function laterRow(env, job) {
   const rs = rowState(job.id);
@@ -350,7 +350,7 @@ function laterRow(env, job) {
   return card(env, 'later', job.id, 'later', 'plain', {
     title: job.title ?? `#${job.id}`, rs, more: m.btn, below: [m.area],
     lines: [h('span', { class: 'tx' }, tagOf(job), n(laterNote(job, env.ctx.now, env.ctx.tz)))],
-    acts: [button(env.ctx, rs, job, 'B39', '→ 本週', { cls: '', attrs: item(job), okText: () => '完成：移到本週', onOk: () => env.left(nameOf(job), '移到本週') }), summary(env, job, rs)],
+    acts: [button(env.ctx, rs, job, 'B39', '移至本週', { cls: '', attrs: item(job), okText: () => '完成：已移至本週', onOk: () => env.left(nameOf(job), '移到本週') }), summary(env, job, rs)],
   });
 }
 
@@ -406,8 +406,8 @@ function doneRow(env, job) {
     // 本週做完的那段不寫時間：place_since 是放進本週的時間，不是做完的時間。
     title: job.title ?? `#${job.id}`, right: job.place === 'this_week' ? null : n(clock(job.place_since, env.ctx.tz)), rs,
     lines: [
-      h('div', { class: 'was' }, h('span', { class: 'k' }, '原本想做'), h('span', {}, was)),
-      got ? h('div', { class: 'got' }, h('span', { class: 'k' }, '做出了'), h('span', {}, got)) : null,
+      h('div', { class: 'was' }, h('span', { class: 'k' }, '原定目標'), h('span', {}, was)),
+      got ? h('div', { class: 'got' }, h('span', { class: 'k' }, '成果'), h('span', {}, got)) : null,
     ],
     acts: [summary(env, job, rs)],
   });
@@ -418,7 +418,7 @@ function doneRow(env, job) {
 export function droppedSay(job, snapshot) {
   const into = job.merged_into && typeof job.merged_into === 'object' ? job.merged_into : null;
   if (!into) return { text: `原因：${str(job.dropped_reason) ?? '沒寫'}`, at: job.place_since, target: null };
-  return { text: `併進 → ${into.title ?? `#${into.id}`}`, at: into.at, target: objects(snapshot?.jobs).find((j) => j.id === into.id) ?? null };
+  return { text: `併入 → ${into.title ?? `#${into.id}`}`, at: into.at, target: objects(snapshot?.jobs).find((j) => j.id === into.id) ?? null };
 }
 
 // 放棄：併進別件的寫「併進 → 那件（時間）」＋〔看那件〕（那件在整包裡才畫），其他寫「原因：…」。
@@ -440,7 +440,7 @@ function droppedRow(env, job) {
 async function fetchInto(ck, q, field, panelAt, { redraw = true } = {}) {
   const prev = cache.get(ck);
   if (deps.getView()?.transport !== 'up') {
-    cache.set(ck, { state: 'bad', why: '連不上，拿不到這件的內容', data: prev?.data ?? null, down: true });
+    cache.set(ck, { state: 'bad', why: '連線中斷，無法取得內容', data: prev?.data ?? null, down: true });
     if (redraw && showing(panelAt)) deps.host.redraw();
     return;
   }
@@ -455,7 +455,7 @@ async function fetchInto(ck, q, field, panelAt, { redraw = true } = {}) {
   const data = reply?.ok === true ? reply[field] : null;
   cache.set(ck, data && typeof data === 'object'
     ? { state: 'ok', data }
-    : { state: 'bad', why: `拿不到這件的內容：${reply ? (reply.error === 'not_found' ? '後端沒有這份' : str(reply.raw) ?? '回應看不懂') : '連不上'}`, data: prev?.data ?? null, down: !reply });
+    : { state: 'bad', why: `無法取得內容：${reply ? (reply.error === 'not_found' ? '後端沒有此內容' : str(reply.raw) ?? '回應格式不符') : '連線中斷'}`, data: prev?.data ?? null, down: !reply });
   if (showing(panelAt)) deps.host.redraw();
 }
 
@@ -465,7 +465,7 @@ function ensure(ck, q, field, panelAt) {
   return cache.get(ck);
 }
 
-// 〔再試一次〕：按下先寫「讀取中…」；連不上時先重抓整包，連得上了再要。還是連不上改寫另一句（同面板那支 retry）。
+// 〔重試〕：按下先寫「讀取中…」；連不上時先重抓整包，連得上了再要。還是連不上改寫另一句（同面板那支 retry）。
 async function retry(ck, q, field, panelAt) {
   const prev = cache.get(ck);
   cache.set(ck, { state: 'loading', data: prev?.data ?? null, busy: true });
@@ -486,7 +486,7 @@ const loadLine = (entry, again) => (entry?.state === 'bad' ? failLine(entry, aga
 // ---- 回報 ----
 
 function reportSeen(env, r, rs, { onOk } = {}) {
-  return button(env.ctx, rs, jobOf(env, r.job), 'B27', '看完了', {
+  return button(env.ctx, rs, jobOf(env, r.job), 'B27', '標示已讀', {
     cls: '', list: r.buttons ?? {}, scope: `report:${r.id}`, action: r.job ? 'report_seen' : 'notice_seen',
     attrs: { 'data-item': `${r.id}-seen` }, onOk,
   });
@@ -494,7 +494,7 @@ function reportSeen(env, r, rs, { onOk } = {}) {
 
 function reportRow(env, r) {
   const rs = rowState(`report:${r.id}`);
-  const full = h('button', { class: 'btn ghost sm', type: 'button', 'data-item': `${r.id}-full`, on: { click: () => openReport(r.id) } }, '看全文');
+  const full = h('button', { class: 'btn ghost sm', type: 'button', 'data-item': `${r.id}-full`, on: { click: () => openReport(r.id) } }, '檢視全文');
   return card(env, 'reports', r.id, 'report', 'plain', {
     title: r.title ?? `回報 ${r.id}`, right: n(clock(r.at, env.ctx.tz)), rs,
     lines: [h('span', { class: 'tx' }, tag(r.stream), r.gist ?? '')],
@@ -502,7 +502,7 @@ function reportRow(env, r) {
   });
 }
 
-// 一則回報的全文：標題「回報 › 那則」，點「回報」回清單；底下〔看完了〕。
+// 一則回報的全文：標題「回報 › 那則」，點「回報」回清單；底下〔標示已讀〕。
 export function openReport(id) {
   const ck = `report:${id}`;
   fetchInto(ck, { report: id }, 'report_panel', ck, { redraw: false });
@@ -547,7 +547,7 @@ function digestDays(s) {
 function digestBody(env, s, tab, at) {
   const say = (t) => (str(t) ? h('p', { 'data-note': 'digest' }, t) : null);
   // 找不到放每日整理的資料夾：沒有日期，只有那一句。
-  if (!s.digest || typeof s.digest.date !== 'string') return say(s.digest?.note) ?? h('p', { class: 'hint', 'data-empty': 'digest' }, '還沒有每日整理。');
+  if (!s.digest || typeof s.digest.date !== 'string') return say(s.digest?.note) ?? h('p', { class: 'hint', 'data-empty': 'digest' }, '尚無每日整理。');
   const date = tab ?? s.digest.date;
   const ck = `digest:${date}`;
   const entry = ensure(ck, { digest: date }, 'digest_panel', at);
@@ -560,12 +560,12 @@ function digestBody(env, s, tab, at) {
     date === s.digest.date ? say(s.digest.note) : null,
     loadLine(entry, again),
     note,
-    items.length ? items.map((it) => digestRow(env, it, date, at)) : entry?.state === 'ok' && !note ? h('p', { class: 'hint', 'data-empty': 'digest' }, '這天沒有東西。') : null,
+    items.length ? items.map((it) => digestRow(env, it, date, at)) : entry?.state === 'ok' && !note ? h('p', { class: 'hint', 'data-empty': 'digest' }, '當日沒有內容。') : null,
   ];
 }
 
 // 〔現在就想試〕按完那句：新開的說放在哪；加進那天已有的那件（同一天按的攢成一件一起談）說加進哪件。
-const nowDone = (reply) => (reply.joined ? `已加進那天的那件（#${reply.job?.id ?? '?'}），跟那天其他幾則一起談` : reply.job ? '已放到「以後」，按〔開始〕才會查' : null);
+const nowDone = (reply) => (reply.joined ? `已加進那天的那件（#${reply.job?.id ?? '?'}），跟那天其他幾則一起談` : reply.job ? '已放到「延後」，按〔開始〕才會查' : null);
 
 function digestRow(env, it, date, at) {
   const scope = `digest:${it.id}`;
@@ -599,7 +599,7 @@ function digestRow(env, it, date, at) {
 export function digestSheet(view, tab, at) {
   const s = view?.snapshot;
   if (!s) return null;
-  if (!('digest' in s)) return h('p', { class: 'hint' }, '還沒接上');
+  if (!('digest' in s)) return h('p', { class: 'hint' }, '尚未支援');
   return digestBody(envOf(view, 'digest'), s, tab, at);
 }
 // 打開時重抓最新那天（頁面開著時後端可能又補了幾則），同原本首頁從左欄打開；沒抓過的由畫的時候抓。
@@ -656,10 +656,10 @@ function courseRow(env, c) {
 
 // ---- 過去的早會稿 ----
 
-// 回報第三頁的一列：「12/8 的早會稿・6 句」＋〔看全文〕。
+// 回報第三頁的一列：「12/8 的早會稿・6 句」＋〔檢視全文〕。
 function pastRow(env, p) {
   const rs = rowState(null);
-  const full = h('button', { class: 'btn ghost sm', type: 'button', 'data-item': `${p.id}-standup`, on: { click: () => openStandup(p.id) } }, '看全文');
+  const full = h('button', { class: 'btn ghost sm', type: 'button', 'data-item': `${p.id}-standup`, on: { click: () => openStandup(p.id) } }, '檢視全文');
   return card(env, 'standup', p.id, 'report', 'plain', {
     title: `${dateLabel(p.date)} 的早會稿`, right: n(Number.isInteger(p.count) ? `${p.count} 句` : ''), rs,
     acts: [full],

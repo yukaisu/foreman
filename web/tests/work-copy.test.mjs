@@ -1,4 +1,4 @@
-// 新面板最上面提醒的〔複製〕（work-view.js 的 renderAlerts）：按了寫「複製好了」，兩秒後回〔複製〕；同一則兩秒內再按，從第二次重算。
+// 新面板最上面提醒的〔複製〕（work-view.js 的 renderAlerts）：按了寫「已複製」，兩秒後回〔複製〕；同一則兩秒內再按，從第二次重算。
 // 假的部分：document 只有這支用得到的那幾樣；剪貼簿一律寫得進去；setTimeout 用 node 的 mock.timers。
 // 守不到：真瀏覽器的剪貼簿、按鈕樣子（web-check-work.mjs 在真瀏覽器守）。
 import { mock, test } from 'node:test';
@@ -34,20 +34,20 @@ const label = () => copyBtn().textContent;
 // 按鈕的 click 回傳 copy 的 promise：等它做完（寫進剪貼簿、排好計時器）才往下。
 const press = () => copyBtn().on.click();
 
-test('按〔複製〕寫「複製好了」，兩秒後回〔複製〕；兩秒內再按從第二次重算', async () => {
+test('按〔複製〕寫「已複製」，兩秒後回〔複製〕；兩秒內再按從第二次重算', async () => {
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
     renderAlerts(lines, env);
     assert.equal(label(), '複製');
     await press();
     assert.deepEqual(copiedText, ['系統提醒：備份沒做成，跑 `foreman backup --now` 再試一次'], '複製整則');
-    assert.equal(label(), '複製好了');
+    assert.equal(label(), '已複製');
     mock.timers.tick(1_500);
-    assert.equal(label(), '複製好了', '還沒到兩秒');
+    assert.equal(label(), '已複製', '還沒到兩秒');
     await press();
     // 離第一下已經 2.5 秒、離第二下 1 秒：第一下的計時器要已經取消，不然這裡就回〔複製〕了。
     mock.timers.tick(1_000);
-    assert.equal(label(), '複製好了', '第二下之後還沒到兩秒，不該被第一下的計時器拿掉');
+    assert.equal(label(), '已複製', '第二下之後還沒到兩秒，不該被第一下的計時器拿掉');
     mock.timers.tick(1_000);
     assert.equal(label(), '複製', '第二下之後兩秒該回〔複製〕');
   } finally {

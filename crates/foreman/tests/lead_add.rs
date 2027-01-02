@@ -341,7 +341,7 @@ fn one_is_opened_under_the_lead_and_both_say_why() {
     assert_eq!(row.project, "foreman");
     assert_eq!(row.stream.as_deref(), Some("首頁"), "主線跟著統籌工作");
     assert_eq!(row.purpose.as_deref(), Some("手機看得到整句提醒"));
-    let about = "指揮線 1 的 AI 加的，因為：21 只在桌機看過。看 390 寬";
+    let about = "由指揮線 1 的 AI 新增，原因：21 只在桌機看過。看 390 寬";
     assert_eq!(row.about.as_deref(), Some(about));
     // 風險與會不會改到畫面由程式填最小心的那種。
     assert_eq!(row.job.facts["risk"], Value::Str("high".into()));
@@ -605,7 +605,7 @@ fn the_total_counts_only_what_the_ai_added_since_you_last_spoke() {
     assert_eq!(w.int(sql), 11);
 }
 
-/// 勾了〔子線計畫審過就直接做〕，看方向照停；只有核准計畫那關由程式過。標了要本人看的照停。
+/// 勾了〔子工作計畫審查通過後直接執行〕，看方向照停；只有核准計畫那關由程式過。標了要本人看的照停。
 #[test]
 fn what_it_adds_still_stops_for_you() {
     let w = world("gates");

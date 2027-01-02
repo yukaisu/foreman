@@ -140,7 +140,10 @@ fn at_most_three_run_and_whatever_stops_frees_a_slot() {
         assert_eq!(from.map(|j| t.status(j)), [(); 4].map(|()| Status::Done));
         let waiting = |t: &T| t.reader().chores(t.now).unwrap().pop().unwrap();
         let last = waiting(&t);
-        assert_eq!(last.status, "在排隊：自動開的已經有 3 件在做", "{name}");
+        assert_eq!(
+            last.status, "排隊中：自動建立的工作已有 3 件執行中",
+            "{name}"
+        );
         let before = dump(&t.db);
         assert!(t.ticks(3).is_empty(), "{name}");
         // 列出來之後才滿的：寫入那一刻自己再查一次。
@@ -232,7 +235,10 @@ fn an_unpublished_flow_waits_and_recovers() {
         assert!(t.ticks(2).is_empty());
         t.shows(
             from,
-            &["還沒自動開：小修的步驟表（small-fix）還沒發布", "還有 1 件"],
+            &[
+                "尚未自動建立：小修的步驟表（small-fix）尚未發布",
+                "還有 1 件",
+            ],
         );
         t.publish(SMALL);
         if restart {
@@ -268,7 +274,7 @@ fn a_project_not_checked_yet_waits() {
     t.wrapped_in("別的專案", &three);
     mark_checked(&t.db, "別的專案");
     assert_eq!(t.ticks(5), [4]);
-    t.shows(from, &["還沒自動開：", "還沒查過跑不跑得起來"]);
+    t.shows(from, &["尚未自動建立：", "尚未檢查能否執行"]);
     mark_checked(&t.db, "foreman");
     assert_eq!(t.tick_after(10 * MINUTE).opened, [5]);
 }
@@ -426,7 +432,7 @@ fn no_other_gate_is_passed_for_you() {
     }
 }
 
-/// 停下等你之後：專案才設定、有人改了怎樣算做完、你按過〔改方向〕，都不會自己過。
+/// 停下等你之後：專案才設定、有人改了怎樣算做完、你按過〔修改方向〕，都不會自己過。
 #[test]
 fn once_it_waits_for_you_only_you_can_start_it() {
     let (t, job) = T::opened("start-later", false);
@@ -556,7 +562,7 @@ fn an_unregistered_project_never_opens_a_small_fix() {
         .execute("DELETE FROM projects", [])
         .unwrap();
     assert!(t.ticks(2).is_empty());
-    t.shows(from, &["還沒自動開：專案 foreman 還沒登記"]);
+    t.shows(from, &["尚未自動建立：專案 foreman 還沒登記"]);
     t.h.set_project(project(), By::Cli).unwrap();
     assert_eq!(t.tick_after(10 * MINUTE).opened, [3]);
 }

@@ -61,8 +61,8 @@ async function catchUp() {
   else tick();
 }
 
-// 到時才會變的事（〔併進〕等的 10 秒、晚點提醒選的時間）：在最早那個時間過後一下補抓一次整包。
-// 〔併進〕到時後端會發通知，這裡是保險；晚點提醒到期沒有寫入、不會通知，靠這裡才不會晚 2 分鐘才回到等你區。
+// 到時才會變的事（〔併入〕等的 10 秒、晚點提醒選的時間）：在最早那個時間過後一下補抓一次整包。
+// 〔併入〕到時後端會發通知，這裡是保險；晚點提醒到期沒有寫入、不會通知，靠這裡才不會晚 2 分鐘才回到等你區。
 let dueTimer = null;
 function armDue() {
   clearTimeout(dueTimer);
@@ -72,7 +72,7 @@ function armDue() {
   armCountdown();
 }
 
-// 「8 秒後併進「…」」「8 秒後送出」那幾個字每秒換一次。開不開計時器看整包有沒有在等 10 秒的（〔併進〕或選了的題目），不看畫面上有沒有那幾個字：
+// 「8 秒後併進「…」」「8 秒後送出」那幾個字每秒換一次。開不開計時器看整包有沒有在等 10 秒的（〔併入〕或選了的題目），不看畫面上有沒有那幾個字：
 // 面板、左欄清單、攤開新工作那塊都不經 redraw()，看畫面的話從那幾處畫出來的倒數會停住。
 let countdown = null;
 function armCountdown() {
@@ -157,7 +157,7 @@ setupAct({ send: act, redraw, reload, now: nowMs, getView: () => view, openPair 
 // 面板開關：總表選中那列的框、左欄打開的那類加框都跟著變。
 setupPanel(() => {
   if (!view.snapshot) return;
-  // 面板關掉：左欄考題清單裡看了答案、還沒按〔知道了〕的那幾題搬去「答完的」。
+  // 面板關掉：左欄考題清單裡看了答案、還沒按〔確認〕的那幾題搬去「答完的」。
   if (panelKey() === null) forgetRevealed();
   renderSide(view, TIME_ZONE);
   refreshTable(view);

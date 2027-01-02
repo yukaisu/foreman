@@ -127,7 +127,7 @@ const LIST_ACTS = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_re
 const TIMING = new Set(['now', 'later', 'useless']);
 
 // 開發用：把送出過的清單動作重放到剛讀的那份上（純函式，source.test.mjs 直接測）。
-//   snapshot：回報看過（seen、拿掉〔看完了〕）、考題答了（judging）、看答案或跳過這題（done），都拿掉那題的按鈕；
+//   snapshot：回報看過（seen、拿掉〔標示已讀〕）、考題答了（judging）、看答案或跳過這題（done），都拿掉那題的按鈕；
 //             看答案時那題沒有答案（假資料還沒答的都是 null）就補一句固定的參考答案（真後端看答案時本來就給）；
 //             每日整理最新那天看過了（seen）；
 //   digest：每日整理那天，反應照送出的 on 開或關（三顆時機只留一顆、「沒用」與「有趣」不能同時），變成工作記下 taken。

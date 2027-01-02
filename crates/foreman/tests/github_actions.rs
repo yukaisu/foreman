@@ -178,7 +178,7 @@ fn open_pr_stops_at_once_when_no_code_changed() {
     order.deadline = Some(now_ms() + 60_000 + 300);
     let why = broken(s.gh_act(&order));
     assert!(
-        why.contains("沒有改到程式碼") && why.contains("送回去修") && why.contains("放棄"),
+        why.contains("沒有改到程式碼") && why.contains("送回修正") && why.contains("放棄"),
         "{why}"
     );
     assert!(s.hub_state().prs.is_empty());
@@ -930,7 +930,7 @@ fn pr_body_puts_measured_facts_first_and_ai_words_after_the_line() {
         ..BodyFacts::default()
     });
     assert!(
-        body.contains("- 這台只查排版和語法；測試在 GitHub 跑（test、rust (1)）\n"),
+        body.contains("- 本機僅檢查格式與語法；測試於 GitHub 執行（test、rust (1)）\n"),
         "{body}"
     );
 
@@ -1181,7 +1181,7 @@ fn a_base_changed_right_at_the_merge_is_noticed_afterwards() {
     assert!(broken(o).contains("合進了 release"));
 }
 
-/// 「這台只查排版和語法；測試在 GitHub 跑」在 PR 內文、`job show` 與網頁各寫一次：三處同一句。
+/// 「本機僅檢查格式與語法；測試於 GitHub 執行」在 PR 內文、`job show` 與網頁各寫一次：三處同一句。
 /// `job show` 只在那次留了關給 GitHub 時才多這一行，空的、讀不懂的都不寫。
 #[test]
 fn the_left_line_is_the_same_on_the_web_and_in_job_show() {

@@ -65,7 +65,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                     "控制程式那份（{}）裡「從哪一版開的分支」那個記號不見了，看不出有沒有還沒推的",
                     control.display()
                 ),
-                "再試也一樣；要留的先自己拿出來，再按〔先不清〕，資料夾與分支都留著（沒有這顆就按〔放棄〕）",
+                "再試也一樣；要留的先自己拿出來，再按〔保留不清理〕，資料夾與分支都留著（沒有這顆就按〔放棄〕）",
             ),
         ));
     }
@@ -373,7 +373,7 @@ fn ask(
                 "控制程式那份（{}）不見了，對不出哪張 PR 是這件的（{record}）",
                 ws.control.display()
             ),
-            "再試也一樣；到 GitHub 看這件的 PR：沒合併的，要合就在那裡合併、不要了就在那裡關掉。處理好再按〔先不清〕（沒有這顆就按〔放棄〕）",
+            "再試也一樣；到 GitHub 看這件的 PR：沒合併的，要合就在那裡合併、不要了就在那裡關掉。處理好再按〔保留不清理〕（沒有這顆就按〔放棄〕）",
         ));
     }
     let (why, then) = not_merged(number, seen.as_ref(), mine, claimed, main);

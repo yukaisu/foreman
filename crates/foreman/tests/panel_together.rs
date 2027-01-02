@@ -196,7 +196,7 @@ fn a_gate_is_never_passed_when_the_day_comes() {
     assert_eq!(f.times("after"), 0);
 }
 
-/// 網頁上的兩個開關真的管到巡查：關著時到期只寫原因，〔不再等待〕照樣走；超過每天進度時不走，開「不管每天額度」才走。
+/// 網頁上的兩個開關真的管到巡查：關著時到期只寫原因，〔結束等待〕照樣走；超過每天進度時不走，開「不管每天額度」才走。
 #[test]
 fn the_switches_on_the_page_reach_the_patrol() {
     let mut f = easy("together-switch");
@@ -233,7 +233,7 @@ fn the_switches_on_the_page_reach_the_patrol() {
     assert_eq!(home(&f)["when_met"]["held"], 0);
 }
 
-/// 等的那件被放棄：一定出現在需要你處理、不自己開始；按〔照樣開始〕，還沒開始的從頭、做到一半的從停下那格接。
+/// 等的那件被放棄：一定出現在需要你處理、不自己開始；按〔仍要開始〕，還沒開始的從頭、做到一半的從停下那格接。
 #[test]
 fn when_the_awaited_job_is_dropped_you_are_told() {
     let mut f = easy("together-dropped");

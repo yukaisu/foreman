@@ -163,12 +163,12 @@ test('面板摘要的欄位名跟「面板的摘要」表一樣', () => {
   assert.deepEqual(SUMMARY_KEYS, names);
 });
 
-test('懂多少、要懂到多深：送出的代號與畫面上的字跟格式說明那段一樣', () => {
-  const line = doc.split('\n').find((l) => l.startsWith('**懂多少、要懂到多深**'));
-  assert.ok(line, '格式說明找不到「懂多少、要懂到多深」那段');
+test('熟悉程度、希望了解程度：送出的代號與畫面上的字跟格式說明那段一樣', () => {
+  const line = doc.split('\n').find((l) => l.startsWith('**熟悉程度、希望了解程度**'));
+  assert.ok(line, '格式說明找不到「熟悉程度、希望了解程度」那段');
   const read = (lead) => [...line.split(lead)[1].split(/[；。]/)[0].matchAll(/`([a-z]+)` ([^、]+)/g)].map((m) => [m[1], m[2]]);
-  assert.deepEqual(KNOW, read('你現在懂多少：'));
-  assert.deepEqual(DEPTH, read('要懂到多深：'));
+  assert.deepEqual(KNOW, read('目前熟悉程度：'));
+  assert.deepEqual(DEPTH, read('希望了解程度：'));
   // 沒選就送預設：要是代號，不是畫面上的字。
   assert.ok(KNOW.some(([code]) => code === KNOW_DEFAULT), KNOW_DEFAULT);
   assert.ok(DEPTH.some(([code]) => code === DEPTH_DEFAULT), DEPTH_DEFAULT);
@@ -286,12 +286,12 @@ test('計畫分上下半的那一行跟控制程式認的一字不差', async ()
   assert.equal(PLAN_DETAIL, rs.match(/pub const DETAIL: &str = "([^"]+)";/)?.[1]);
 });
 
-test('失敗卡「另一個 AI」的五種狀態與三種判斷跟格式說明 `failed` 那列一樣', () => {
+test('失敗卡「原因調查」的五種狀態與三種判斷跟格式說明 `failed` 那列一樣', () => {
   assert.deepEqual(Object.keys(CHECKUP_STATE), codesIn('| `failed` | `{how', '`checkup.state` 是'));
   assert.deepEqual(Object.keys(CHECKUP_VERDICT), codesIn('| `failed` | `{how', '`checkup.verdict` 是'));
 });
 
-test('摘要「另一個 AI」看卡住的五種狀態、三種原因、三種判斷跟格式說明 `stall` 那列一樣，判斷的字也一樣', () => {
+test('摘要「卡住檢查」的五種狀態、三種原因、三種判斷跟格式說明 `stall` 那列一樣，判斷的字也一樣', () => {
   assert.deepEqual(Object.keys(STALL_STATE), codesIn('| `stall` |', '`stall.state` 是'));
   assert.deepEqual(Object.keys(STALL_RING), codesIn('| `stall` |', '`stall.ring` 是'));
   assert.deepEqual(Object.keys(STALL_LOOK), codesIn('| `stall` |', '`stall.look` 是'));

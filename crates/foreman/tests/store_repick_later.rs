@@ -12,7 +12,7 @@
 //!    同一題 AI 問過兩次、都照建議答的：較舊那筆不開，最新那筆照開。
 //! 4. 做完、沒有 PR 的：說明寫「已經做完」、不寫「已經在 main 上」；停在收尾的寫「已經收尾」；合併前改選過的，說明與紀錄寫合併時的答案。
 //! 5. 新那件的標題：太長截原標題那段；選項帶換行壓成一行、太長截選項那段，總長不超過上限。原本那件沒寫風險理由、
-//!    照表會跳過核准計畫的，補「風險照原本那件」那句。
+//!    照表會跳過核准計畫的，補「風險沿用原工作」那句。
 //!
 //! 保護不到：畫面那一塊與按鈕（面板還沒有「AI 替你決定的」那一塊，另一條線做）；專案不能開、步驟表多要資料的原因
 //! 跟〔重新開啟〕共用同一支（`reopen.rs` 的 `given_now`），在 `store_reopen.rs` 守。統籌工作那道擋沒在這裡走：內建的統籌表
@@ -515,7 +515,7 @@ fn a_question_already_fixed_elsewhere_goes_back_to_that_job() {
     let why = refused(repick_later(&w, id, q, "c", "a"));
     assert_eq!(
         why,
-        format!("{new} 還在照「全通路週榜」改，等它做完或放棄再改")
+        format!("{new} 仍在依「全通路週榜」修改，請待其完成或放棄後再變更")
     );
     assert_eq!(jobs(&w), count);
 
@@ -531,7 +531,7 @@ fn a_question_already_fixed_elsewhere_goes_back_to_that_job() {
     };
     assert_ne!(again, new);
     assert_eq!(opened(repick_later(&w, id, q, "b", "a")), again);
-    assert!(refused(repick_later(&w, id, q, "c", "a")).contains("還在照「全通路週榜」改"));
+    assert!(refused(repick_later(&w, id, q, "c", "a")).contains("仍在依「全通路週榜」修改"));
 
     // 都放棄了：原本那件又能另開。
     drop_job(&w, again);
@@ -550,7 +550,7 @@ fn after_the_new_job_is_done_another_option_opens_again() {
     assert!(matches!(status(&w, new), Status::Done));
     assert_eq!(
         refused(repick_later(&w, id, q, "b", "a")),
-        "已經照「全通路週榜」做完了"
+        "已依「全通路週榜」完成"
     );
     let third = opened(repick_later(&w, id, q, "c", "a"));
     assert_ne!(third, new);
@@ -628,7 +628,7 @@ fn refused_repicks_later_write_nothing() {
     );
     assert_eq!(
         refused(repick_later(&w, id, q, "b", "a")),
-        "它是步驟表改版的工作，改選不會另開"
+        "此為步驟表更新工作，變更選項不會另建工作"
     );
     w.exec("DELETE FROM upgrades WHERE job_id = ?1", [id]);
 
@@ -796,7 +796,7 @@ fn a_job_wrapping_up_says_wrapped() {
     assert!(!about.contains("main"), "{about}");
 }
 
-/// 原本那件沒寫風險理由、照那張表風險低會跳過核准計畫：新那件補一句「風險照原本那件」才開得成。
+/// 原本那件沒寫風險理由、照那張表風險低會跳過核准計畫：新那件補一句「風險沿用原工作」才開得成。
 /// 拿掉 `copy_new` 碰到 `NoRiskWhy` 時補 `risk_note` 那段，這支會紅（開不成）；改掉那句的字也會紅。
 #[test]
 fn a_job_without_a_risk_reason_gets_one_written() {
@@ -822,7 +822,7 @@ fn a_job_without_a_risk_reason_gets_one_written() {
     let why: Option<String> = w.sql.query_row(sql, [new], |r| r.get(0)).unwrap();
     assert_eq!(
         why.as_deref(),
-        Some(format!("合併後改選另開 #{id}，風險照原本那件").as_str())
+        Some(format!("合併後變更選項另建 #{id}，風險沿用原工作").as_str())
     );
 }
 
@@ -880,7 +880,7 @@ fn merged_into_another_while_wrapping_is_refused() {
     let count = jobs(&w);
     assert_eq!(
         refused(repick_later(&w, id, q, "b", "a")),
-        "這件已經併進別件了，要改請到那件改"
+        "此工作已併入其他工作，請至該工作修改"
     );
     assert_eq!(jobs(&w), count);
     same(&w);

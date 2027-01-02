@@ -135,7 +135,7 @@ enum At {
     Push,
     OpenPr,
     WaitCi,
-    /// 合併那關：等使用者按〔合併〕或〔退回去修〕。
+    /// 合併那關：等使用者按〔合併〕或〔退回修改〕。
     Gate,
     Merge,
     Done,
@@ -235,7 +235,7 @@ struct Walk {
     others: Vec<Other>,
     /// 上一步是合併那格被關掉。
     cut_at_merge: bool,
-    /// 停下的字叫人回到合併那關再按〔退回去修〕。
+    /// 停下的字叫人回到合併那關再按〔退回修改〕。
     fix_at_gate: bool,
     /// 使用者選了不要，AI 正在拿掉；下次停在推分支就貼那行指令。
     dropping: bool,
@@ -682,9 +682,9 @@ impl Walk {
             self.take_out_theirs();
             return Ok(());
         }
-        let at = reason.find("按〔送回去修〕");
+        let at = reason.find("按〔送回修正〕");
         if at.is_some_and(|i| !reason[..i].ends_with("不要")) {
-            self.fix_at_gate = self.send_back() == At::WaitCi && reason.contains("〔退回去修〕");
+            self.fix_at_gate = self.send_back() == At::WaitCi && reason.contains("〔退回修改〕");
             return Ok(());
         }
         if matches!(self.at, At::WaitCi | At::Merge) && self.skip(Instead::TakenOut) {
@@ -749,7 +749,7 @@ impl Walk {
         }
     }
 
-    /// 按〔送回去修〕；回走到哪。
+    /// 按〔送回修正〕；回走到哪。
     /// 合併那格按一次只退到等檢查，卡上有使用者說過的話時才直接交給 AI。
     fn send_back(&mut self) -> At {
         self.tally[SENT_BACK] += 1;
@@ -763,7 +763,7 @@ impl Walk {
             At::Merge if self.rng.chance(50) => At::WaitCi,
             _ => At::Ai,
         };
-        self.note(format!("使用者按〔送回去修〕，到{}", self.at.name()));
+        self.note(format!("使用者按〔送回修正〕，到{}", self.at.name()));
         self.at
     }
 

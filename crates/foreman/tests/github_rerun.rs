@@ -311,7 +311,7 @@ fn every_stop_never_merges() {
             again: true,
             ..row("flaky-twice", &[RED, GOOD, RED, GOOD], again, true)
         },
-        row("empty", &["rep 0"], "一個測試都沒跑到", true),
+        row("empty", &["rep 0"], "未執行任何測試", true),
         row("late", &[slow], "時間上限還沒跑完", false),
         row(
             "config",
@@ -1147,7 +1147,7 @@ rep 3"#
     assert!(f.report.is_none() && f.checks.is_none(), "{f:?}");
     let why = broken(f.outcome);
     assert!(why.contains("檢查腳本留下的程式收不掉"), "{why}");
-    assert!(why.contains("才按〔送回去修〕"), "{why}");
+    assert!(why.contains("才按〔送回修正〕"), "{why}");
     // 收不光也要照樣比盯著的檔、換回工作分支，不能當場丟出去。
     assert!(f.compared, "沒寫比過了");
     assert_eq!(

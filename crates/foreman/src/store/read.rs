@@ -92,7 +92,7 @@ fn report_row(r: &Row) -> rusqlite::Result<ReportRow> {
 }
 
 /// 改版工作 `upgrade` 裡還有幾件拿不準、沒選做法的：結果還是列出、判拿不準、沒選、你沒留在舊版、那件還沒做完也沒取消。
-/// 網頁改版報告面板的〔照這樣換〕（B62）能不能按、按下去收不收都呼叫這一句，不各寫一份。
+/// 網頁改版報告面板的〔套用新版〕（B62）能不能按、按下去收不收都呼叫這一句，不各寫一份。
 pub fn undecided(conn: &Connection, upgrade: JobId) -> Result<i64, StoreError> {
     Ok(conn.query_row(
         &format!(
@@ -612,7 +612,7 @@ impl Reader {
         let list = |raw: &str| -> Result<Vec<String>, StoreError> {
             serde_json::from_str(raw).map_err(|e| StoreError::BadState {
                 job,
-                detail: format!("檢查結果的清單讀不懂：{e}"),
+                detail: format!("檢查結果清單無法解析：{e}"),
             })
         };
         Ok(Some((total, list(&red)?, list(&skipped)?, list(&flaky)?)))
@@ -1044,7 +1044,7 @@ impl Reader {
         };
         let bad = |e: serde_json::Error| StoreError::BadState {
             job,
-            detail: format!("完成條件的逐條結果讀不懂：{e}"),
+            detail: format!("完成條件的逐條結果無法解析：{e}"),
         };
         let value: serde_json::Value = serde_json::from_str(&raw).map_err(bad)?;
         if value["said_failed"] == true {
@@ -1187,7 +1187,7 @@ impl Reader {
         grant::through_on(&self.conn, job)
     }
 
-    /// 這件自己有授權等著代使用者過核准計畫那一關（〔計畫審過就直接做〕或〔做到好〕開著，而且表裡有審計畫的格子）。
+    /// 這件自己有授權等著代使用者過核准計畫那一關（〔計畫審查通過後直接執行〕或〔做到好〕開著，而且表裡有審計畫的格子）。
     pub fn plan_agreed(
         &self,
         job: JobId,
@@ -1196,7 +1196,7 @@ impl Reader {
         grant::plan_agreed(&self.conn, job, table)
     }
 
-    /// 統籌工作勾著〔子線計畫審過就直接做〕，而且管得到這件的計畫（`grant.rs` 的 `lead_plan`）。
+    /// 統籌工作勾著〔子工作計畫審查通過後直接執行〕，而且管得到這件的計畫（`grant.rs` 的 `lead_plan`）。
     pub fn lead_plan(&self, job: JobId, frozen: &Frozen) -> Result<bool, StoreError> {
         grant::lead_plan(&self.conn, job, frozen)
     }
@@ -1232,7 +1232,7 @@ impl Reader {
         super::apply::look::plan_will_stop(&self.conn, r.row.id, &frozen, &r.row.job, which)
     }
 
-    /// 方向還沒確認、按〔方向對〕時會照標籤替使用者勾上〔計畫審過就直接做〕的：回標籤（`look.rs` 的 `label_ahead`）。
+    /// 方向還沒確認、按〔確認方向〕時會照標籤替使用者勾上〔計畫審查通過後直接執行〕的：回標籤（`look.rs` 的 `label_ahead`）。
     /// 步驟表讀不出來是 `None`。
     pub fn label_ahead(&self, r: &Readable) -> Result<Option<&'static str>, StoreError> {
         if r.table.is_none() {
@@ -1254,7 +1254,7 @@ impl Reader {
 
     /// 你同意合的那幾版。能不能合只看 PR 現在那一版在不在裡面（`migrations/015_stage_four.sql` 的 `prs` 註解）。
     /// - 〔做到好〕開著、過合併那關的就是 PR 現在那一版：只有這一版。
-    /// - 其他時候照這個順序、沒有的不列：按〔合併〕時看到的（`prs.approved_head`）、〔檢查過了就自己合〕還勾著時的
+    /// - 其他時候照這個順序、沒有的不列：按〔合併〕時看到的（`prs.approved_head`）、〔檢查通過後自動合併〕還勾著時的
     ///   （`grants` 的 merge；〔做到好〕開著時要是 PR 現在那一版才列）、解完衝突、照先前的同意過關的
     ///   （`prs.agreed_passed`，要是 PR 現在那一版、那次同意還算數才列）、程式併主分支後推的（`prs.carried_head`，要是 PR 現在那一版才列；
     ///   照先前的同意過關過的，也要那次同意還算數）。
@@ -1291,7 +1291,7 @@ impl Reader {
         let alive = passed.is_none() || grant::agreed(&self.conn, job, true)?.is_some();
         let carried = carried.filter(|_| alive);
         let passed = passed.filter(|h| alive && *h == now);
-        // 做到好開著時〔檢查過了就自己合〕那個勾在畫面上看不到：替舊版勾的不算。
+        // 做到好開著時〔檢查通過後自動合併〕那個勾在畫面上看不到：替舊版勾的不算。
         let merge = ticked("merge")?.flatten().filter(|h| !on || *h == now);
         let mut out = Vec::new();
         for h in (approved.into_iter())
@@ -1307,7 +1307,7 @@ impl Reader {
     }
 
     /// 使用者本人在網頁按〔合併〕時看到的那一版（`prs.approved_head` 只有那一下會寫）；按過之後又有人退回
-    /// （〔退回去修〕〔送回去修〕，哪一關的都算）就當沒按過。歷史裡〔放行重跑〕不是退回，那是叫它接著合。
+    /// （〔退回修改〕〔送回修正〕，哪一關的都算）就當沒按過。歷史裡〔放行重跑〕不是退回，那是叫它接著合。
     /// 同一毫秒當成退回在後：寧可多問一次。刻意不去清 `approved_head`：沒登記那份清單的專案也看它，清了會多停一次。
     pub fn pressed_head(&self, job: JobId) -> Result<Option<String>, StoreError> {
         grant::pressed_head(&self.conn, job)
@@ -3140,6 +3140,6 @@ pub(super) fn shown_shas(
 fn names_of(job: JobId, text: &str) -> Result<Vec<String>, StoreError> {
     serde_json::from_str(text).map_err(|e| StoreError::BadState {
         job,
-        detail: format!("檢查結果的清單讀不懂：{e}"),
+        detail: format!("檢查結果清單無法解析：{e}"),
     })
 }

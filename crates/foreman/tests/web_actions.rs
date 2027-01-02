@@ -411,7 +411,7 @@ fn digest_item(p: &Value, input: &Value) -> Result<Value, String> {
 }
 
 /// 改版報告的按鈕（B61、B62、B67）在面板假資料 `revisions` 那份（`check.revision`）裡：
-/// 〔照這樣換〕在整份的 `buttons`，另外兩顆在 `input.job` 那件的 `buttons`。
+/// 〔套用新版〕在整份的 `buttons`，另外兩顆在 `input.job` 那件的 `buttons`。
 fn revision_button(p: &Value, button: &str, sent: &Value) -> Result<Value, String> {
     let id = sent["check"]["revision"].to_string();
     let rev = &p["revisions"][&id];
@@ -485,7 +485,7 @@ fn held_problem(action: &str, sent: &Value, jobs: &[Value], back: &Value) -> Opt
                 && new[0]["input"] == sent["input"];
             (!ok).then(|| "選了之後 held 要剛好多一筆、是送出的那題與那個選項".to_string())
         }
-        // 〔併進〕：按了先放進 held、去處不動，到時才真的併（見格式說明「held」）。
+        // 〔併入〕：按了先放進 held、去處不動，到時才真的併（見格式說明「held」）。
         "job_merge_into" => {
             let new: Vec<&Value> = back["held"]
                 .as_array()?
@@ -496,7 +496,7 @@ fn held_problem(action: &str, sent: &Value, jobs: &[Value], back: &Value) -> Opt
                 && new[0]["action"] == "job_merge_into"
                 && new[0]["input"] == sent["input"]
                 && back["place"] == "undecided";
-            (!ok).then(|| "按了〔併進〕要剛好多一筆在等、去處還是沒決定".to_string())
+            (!ok).then(|| "按了〔併入〕要剛好多一筆在等、去處還是沒決定".to_string())
         }
         "job_merge_undo" => {
             let was = jobs.iter().find(|j| j["id"] == sent["job"])?;
@@ -506,7 +506,7 @@ fn held_problem(action: &str, sent: &Value, jobs: &[Value], back: &Value) -> Opt
                     .is_some_and(|hs| hs.iter().any(|h| h["action"] == "job_merge_into"))
             };
             (!merging(was) || merging(back))
-                .then(|| "〔復原〕之前那件要有〔併進〕在等、回來就沒有了".to_string())
+                .then(|| "〔復原〕之前那件要有〔併入〕在等、回來就沒有了".to_string())
         }
         "press_undo" => {
             let id = sent["input"]["held"].as_i64()?;
@@ -635,7 +635,7 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
             }
             let digest;
             let btn = if page_level {
-                // 〔拿回來〕〔做好了〕〔不用做〕〔新增工作〕例外：回另開的、剩下它的或新開的那件。
+                // 〔取回〕〔標示完成〕〔標示不處理〕〔新增工作〕例外：回另開的、剩下它的或新開的那件。
                 let gives_job = [
                     "leftover_take_back",
                     "leftover_done",
@@ -645,7 +645,7 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
                 .contains(&action);
                 if !sent["version"].is_null() || r["reply"]["job"].is_null() == gives_job {
                     wrong.push(format!(
-                        "{at}：頁面層的送出 version 要是 null，回應 job 也是（〔拿回來〕〔做好了〕〔不用做〕〔新增工作〕要給）"
+                        "{at}：頁面層的送出 version 要是 null，回應 job 也是（〔取回〕〔標示完成〕〔標示不處理〕〔新增工作〕要給）"
                     ));
                 }
                 if action.starts_with("upgrade_") {

@@ -1,8 +1,8 @@
-// 新面板〔還沒開成工作的事〕：記下來、還沒開成工作的事照專案分組，當場記一句、劃掉、三天內拿回來，
-// 每條〔開成工作〕打開帶好內容的〔新增工作〕表，每組〔帶我討論〕複製一句給編輯器的新對話（AI 照 `foreman note discuss` 印的帶你看完那組）。
+// 新面板〔尚未建立工作的事項〕：記下來、還沒開成工作的事照專案分組，當場記一句、移除、三天內取回，
+// 每條〔建立工作〕打開帶好內容的〔新增工作〕表，每組〔引導討論〕複製一句給編輯器的新對話（AI 照 `foreman note discuss` 印的帶你看完那組）。
 // 一則長什麼樣照格式說明「記下的事」；規則以後端（store/notes.rs）為準，這裡只擋沒寫字（超過字數由後端回不收）。
-// 按完的結果句都寫在最上面同一格（scope 'notes'）：劃掉、拿回來之後那一列會換到別段，寫在列上就跟著不見。
-// 組頭不用 <details>：〔帶我討論〕要跟收合那顆同一列，放進 <summary> 會變成按鈕套按鈕（讀螢幕軟體報錯、點了也會收合）。
+// 按完的結果句都寫在最上面同一格（scope 'notes'）：移除、取回之後那一列會換到別段，寫在列上就跟著不見。
+// 組頭不用 <details>：〔引導討論〕要跟收合那顆同一列，放進 <summary> 會變成按鈕套按鈕（讀螢幕軟體報錯、點了也會收合）。
 import { h, icon } from './dom.js';
 import { draft, setDraft } from './act.js';
 import { button, draftSelect, isEnter, rowState, tell, whyLine } from './rows.js';
@@ -33,7 +33,7 @@ const quote = (v) => {
   return s.length > QUOTE_MAX ? `${s.slice(0, QUOTE_MAX).join('')}…` : s.join('');
 };
 
-// 〔帶我討論〕複製的那句，只在這裡組。g 是 noteGroupsOf 的一組；at 是整包的 discuss（{exe, db}），沒給就用 foreman 這個名字。
+// 〔引導討論〕複製的那句，只在這裡組。g 是 noteGroupsOf 的一組；at 是整包的 discuss（{exe, db}），沒給就用 foreman 這個名字。
 // 指令那邊的正本是 crates/foreman/src/cmd_note（`note discuss --project <名>`、`--no-project`、`--db`），
 // tests/cli_note.rs 照這裡的樣子真的跑一次；兩邊改一邊要跟著改另一邊。
 export function talkLine(g, at) {
@@ -87,7 +87,7 @@ export function afterAdd(sent) {
 
 // 新面板右側那一份（work-other.js 的 otherView 用）。
 export function notesView(view, tz, env) {
-  return { title: '還沒開成工作的事', tabs: [{ key: 'sum' }], foot: () => null, body: () => renderNotes({ ...view, tz }, env) };
+  return { title: '尚未建立工作的事項', tabs: [{ key: 'sum' }], foot: () => null, body: () => renderNotes({ ...view, tz }, env) };
 }
 
 function renderNotes(view, env) {
@@ -98,7 +98,7 @@ function renderNotes(view, env) {
   const gone = objects(s.notes_dropped);
   return [
     addRow(ctx, env),
-    groups.length ? groups.map((g) => groupBox(g, ctx, view)) : h('p', { class: 'nt-none' }, '沒有還沒開成工作的事。想到什麼，在上面記一句。'),
+    groups.length ? groups.map((g) => groupBox(g, ctx, view)) : h('p', { class: 'nt-none' }, '目前沒有尚未建立工作的事項。如有想法，請在上方輸入。'),
     gone.length ? droppedBox(gone, ctx, view) : null,
   ];
 }
@@ -111,21 +111,21 @@ function addRow(ctx, env) {
   let sent = null;
   const read = () => {
     sent = noteInput(draft(TEXT), draft(WHERE) || def);
-    if (!sent) tell(rs, '先寫一句再按記下');
+    if (!sent) tell(rs, '請先輸入內容，再按〔記下〕');
     return sent;
   };
   const send = button(ctx, rs, null, 'B01', '記下', {
     cls: '', scope: SCOPE, input: read, attrs: { 'data-k': 'note:add' },
-    okText: (_r, i) => `完成：記下了「${quote(i.text)}」（${nameOf(i.project ?? null)}）`,
+    okText: (_r, i) => `完成：已記下「${quote(i.text)}」（${nameOf(i.project ?? null)}）`,
     onOk: () => afterAdd(sent),
   });
   if (!send) return null;
   // 連不上、沒配對、按鈕沒開時〔記下〕掛著原因（title），輸入格跟著停用；送出中不停用，可以接著打下一句。
   const text = h('input', {
-    class: 'nw-in', type: 'text', autocomplete: 'off', 'aria-label': '記一句', placeholder: '想到什麼先記一句', value: draft(TEXT), 'data-draft': TEXT, disabled: Boolean(send.title),
+    class: 'nw-in', type: 'text', autocomplete: 'off', 'aria-label': '輸入內容', placeholder: '請輸入想記下的事', value: draft(TEXT), 'data-draft': TEXT, disabled: Boolean(send.title),
     on: { input: (e) => setDraft(TEXT, e.target.value), keydown: (e) => { if (isEnter(e) && !e.repeat) { e.preventDefault(); send.click(); } } },
   });
-  const where = draftSelect(WHERE, '放在哪個專案', places, { def });
+  const where = draftSelect(WHERE, '所屬專案', places, { def });
   where.classList.add('nw-in');
   return h('div', { class: 'nt-add' }, h('div', { class: 'nt-in' }, text, h('div', { class: 'nt-go' }, where, send)), h('p', { class: 'nt-res' }, whyLine(rs), rs.res));
 }
@@ -145,11 +145,11 @@ function foldBox(key, open, head, acts, body, cls) {
   return { el: h('div', { class: `nt-g${cls ? ` ${cls}` : ''}` }, h('div', { class: 'nt-h' }, fold, acts), inner), inner, fold };
 }
 
-// 一組：組頭可收合、寫幾條、右邊〔帶我討論〕；攤開先列 FIRST 條，其餘收在「下面還有 N 條」。
+// 一組：組頭可收合、寫幾條、右邊〔引導討論〕；攤開先列 FIRST 條，其餘收在「下面還有 N 條」。
 function groupBox(g, ctx, view) {
   const key = g.project ?? NONE;
   const talk = talkOf(g, key, ctx);
-  const box = foldBox(key, g.open, [h('b', {}, g.name), h('span', { class: 'n' }, `${g.items.length} 條`)], talk.acts, [
+  const box = foldBox(key, g.open, [h('b', {}, g.name), h('span', { class: 'n' }, `${g.items.length} 項`)], talk.acts, [
     talk.raw,
     h('ul', { class: 'it' }, g.items.slice(0, FIRST).map((n) => noteRow(n, ctx, view))),
     g.items.length > FIRST ? moreBox(key, g.items.slice(FIRST), ctx, view) : null,
@@ -160,8 +160,8 @@ function groupBox(g, ctx, view) {
   return box.el;
 }
 
-// 〔帶我討論〕：acts 放組頭右邊，raw 是複製不了時才出現的那句原文（那組會攤開，看得到它）。
-// B79 是收尾〔帶我討論〕那一顆：只複製、不送後端，所以不受連線、配對影響（always）。
+// 〔引導討論〕：acts 放組頭右邊，raw 是複製不了時才出現的那句原文（那組會攤開，看得到它）。
+// B79 是收尾〔引導討論〕那一顆：只複製、不送後端，所以不受連線、配對影響（always）。
 function talkOf(g, key, ctx) {
   const t = {};
   const ck = `note:${key}`;
@@ -169,7 +169,7 @@ function talkOf(g, key, ctx) {
     const ok = await copyAndShow(ck, talkLine(g, ctx.snapshot.discuss));
     if (!ok && t.box?.inner.hidden) t.box.fold.click();
   };
-  const btn = button(ctx, null, null, 'B79', '帶我討論', { cls: 'line', always: true, attrs: { 'data-k': `note:talk:${key}` }, onClick });
+  const btn = button(ctx, null, null, 'B79', '引導討論', { cls: 'line', always: true, attrs: { 'data-k': `note:talk:${key}` }, onClick });
   t.acts = h('div', { class: 'talk' }, h('span', { 'aria-live': 'polite', 'data-copied': ck }), btn);
   t.raw = h('code', { class: 'raw', 'data-copied': ck });
   return t;
@@ -177,31 +177,31 @@ function talkOf(g, key, ctx) {
 
 function moreBox(key, rest, ctx, view) {
   const el = h('details', { class: 'nt-more' },
-    h('summary', {}, h('span', { class: 'mo' }, `下面還有 ${rest.length} 條`), h('span', { class: 'less' }, `收起下面 ${rest.length} 條`)),
+    h('summary', {}, h('span', { class: 'mo' }, `其餘 ${rest.length} 項`), h('span', { class: 'less' }, `收起其餘 ${rest.length} 項`)),
     h('ul', { class: 'it' }, rest.map((n) => noteRow(n, ctx, view))));
   el.open = more.has(key);
   el.addEventListener('toggle', () => { if (el.open) more.add(key); else more.delete(key); });
   return el;
 }
 
-// 一條：一句看得懂的、第二行誰幾號記的，右邊〔開成工作〕〔劃掉〕。
-// 〔開成工作〕只打開帶好內容的〔新增工作〕表、不送後端：真的寫入只有表上的 B92，所以〔新增工作〕那顆在（canNew）才畫。
+// 一條：一句看得懂的、第二行誰幾號記的，右邊〔建立工作〕〔移除〕。
+// 〔建立工作〕只打開帶好內容的〔新增工作〕表、不送後端：真的寫入只有表上的 B92，所以〔新增工作〕那顆在（canNew）才畫。
 function noteRow(n, ctx, view) {
   const rs = rowState();
   const line = lineOf(n);
-  const drop = button(ctx, rs, null, 'B48', '劃掉', {
+  const drop = button(ctx, rs, null, 'B48', '移除', {
     cls: 'line', list: n.buttons ?? {}, action: 'note_delete', scope: SCOPE, key: `note_delete:${n.id}`, input: { note: n.id }, attrs: { 'data-note': String(n.id) },
-    okText: () => `完成：劃掉了「${quote(line)}」，三天內可以在最下面「最近劃掉的」拿回來`,
+    okText: () => `完成：已移除「${quote(line)}」，三天內可在最下方「最近移除」取回`,
   });
   const when = Number.isFinite(n.at) ? monthDay(n.at, view.tz) : null;
-  const who = when ? `${n.source === 'mine' ? '你 ' : ''}${when} 記的` : null;
-  const open = canNew(ctx.snapshot) ? h('button', { class: 'btn sm line', type: 'button', 'data-k': `note:open:${n.id}`, on: { click: () => openFromNote(n) } }, '開成工作') : null;
+  const who = when ? `${n.source === 'mine' ? '你' : ''}於 ${when} 記錄` : null;
+  const open = canNew(ctx.snapshot) ? h('button', { class: 'btn sm line', type: 'button', 'data-k': `note:open:${n.id}`, on: { click: () => openFromNote(n) } }, '建立工作') : null;
   return h('li', { 'data-note': n.id }, h('div', { class: 'wt' }, h('b', {}, line), who ? h('span', {}, who) : null), whyLine(rs), h('div', { class: 'nt-acts' }, open, drop));
 }
 
-// 最近劃掉的：三天內的，每條〔拿回來〕。預設收著；開關記在 folds 的鍵 tab 接 dropped（專案名不會有 tab，不會跟哪組撞）。
+// 最近移除：三天內的，每條〔取回〕。預設收著；開關記在 folds 的鍵 tab 接 dropped（專案名不會有 tab，不會跟哪組撞）。
 function droppedBox(gone, ctx, view) {
-  const box = foldBox('\tdropped', false, [h('b', {}, '最近劃掉的'), h('span', { class: 'n' }, `${gone.length} 條`)], null,
+  const box = foldBox('\tdropped', false, [h('b', {}, '最近移除'), h('span', { class: 'n' }, `${gone.length} 項`)], null,
     h('ul', { class: 'it' }, gone.map((n) => goneRow(n, ctx, view))), 'nt-gone');
   box.el.dataset.group = 'dropped';
   return box.el;
@@ -210,10 +210,10 @@ function droppedBox(gone, ctx, view) {
 function goneRow(n, ctx, view) {
   const rs = rowState();
   const line = lineOf(n);
-  const back = button(ctx, rs, null, 'B48', '拿回來', {
+  const back = button(ctx, rs, null, 'B48', '取回', {
     cls: 'line', list: n.buttons ?? {}, action: 'note_restore', scope: SCOPE, key: `note_restore:${n.id}`, input: { note: n.id }, attrs: { 'data-note': String(n.id) },
-    okText: () => `完成：拿回來了「${quote(line)}」（${nameOf(projectOf(n))}）`,
+    okText: () => `完成：已取回「${quote(line)}」（${nameOf(projectOf(n))}）`,
   });
-  const when = Number.isFinite(n.dropped_at) ? `${monthDay(n.dropped_at, view.tz)} 劃掉的${projectOf(n) ? `，原本在 ${n.project}` : ''}` : null;
+  const when = Number.isFinite(n.dropped_at) ? `${monthDay(n.dropped_at, view.tz)} 移除${projectOf(n) ? `，原屬 ${n.project}` : ''}` : null;
   return h('li', { 'data-note': n.id }, h('div', { class: 'wt' }, h('b', {}, line), when ? h('span', {}, when) : null), whyLine(rs), back);
 }

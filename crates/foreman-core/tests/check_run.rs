@@ -178,12 +178,9 @@ fn zero_tests_or_all_skipped_stop_on_the_last_round() {
         First::Clean
     );
     let zero = judge(&[one(report(0, &[], &[]), None, true)], &[]);
-    assert_eq!(
-        zero,
-        Verdict::Stop("一個測試都沒跑到（共 0 個）".to_string())
-    );
+    assert_eq!(zero, Verdict::Stop("未執行任何測試（共 0 個）".to_string()));
     let skipped = judge(&[one(report(2, &[], &["a", "b"]), None, true)], &[]);
-    assert_eq!(skipped, Verdict::Stop("2 個全部跳過".to_string()));
+    assert_eq!(skipped, Verdict::Stop("2 個全部略過".to_string()));
     // 挑一部分那輪共 0 個、後面接了全套：看全套那輪，有測試就過。
     let rounds = [
         one(report(0, &[], &[]), None, false),
@@ -193,11 +190,11 @@ fn zero_tests_or_all_skipped_stop_on_the_last_round() {
     // 只剩挑一部分那輪（跑檢查那格該接全套卻沒接）：共 0 個、全部跳過一樣停下，不判成過。
     assert_eq!(
         judge(&[one(report(0, &[], &[]), None, false)], &[]),
-        Verdict::Stop("一個測試都沒跑到（共 0 個）".to_string())
+        Verdict::Stop("未執行任何測試（共 0 個）".to_string())
     );
     assert_eq!(
         judge(&[one(report(3, &[], &["a", "b", "c"]), None, false)], &[]),
-        Verdict::Stop("3 個全部跳過".to_string())
+        Verdict::Stop("3 個全部略過".to_string())
     );
     // 挑一部分那輪有測到東西就過，不必有全套。
     assert_eq!(

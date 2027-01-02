@@ -173,7 +173,7 @@ fn what_cannot_go_there_is_left_to_you() {
     ));
     t.kept(
         to("shop", "店名錯字"),
-        "要改的檔在別的專案（shop），專案 shop 沒登記檢查腳本，開不了改程式的工作（討論、量測這類照樣開得了），交給你看",
+        "要改的檔在別的專案（shop），專案 shop 尚未登記檢查腳本，無法建立修改程式的工作（仍可建立討論、量測等工作），交給你看",
     );
 }
 
@@ -303,7 +303,7 @@ fn only_the_project_it_goes_to_waits() {
         let mut all = t.list().into_iter().filter(|c| c.project == project);
         all.next().unwrap().status
     };
-    let waits = format!("等工作 {last} 的小事都收進來");
+    let waits = format!("等待工作 {last} 的小事收齊");
     assert!(status(&t, "shop") == waits, "{}", status(&t, "shop"));
     let opened = t.ticks(3);
     assert_eq!(opened.len(), 1);

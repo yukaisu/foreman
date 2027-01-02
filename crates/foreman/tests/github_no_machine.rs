@@ -21,7 +21,7 @@ fn both_real_shapes_stop_and_never_go_back_to_the_ai() {
         let why = d.stops(gate, ALL);
         for part in [
             "（付款失敗或到花費上限）",
-            "不用按〔送回去修〕",
+            "不用按〔送回修正〕",
             "Billing",
             "Re-run jobs",
             "按〔重試〕（有的格子叫〔放行重跑〕）",

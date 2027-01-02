@@ -88,9 +88,9 @@ impl Ring {
     /// 給人看、也帶給查的 AI 的一句白話。
     pub fn words(self) -> &'static str {
         match self {
-            Ring::Quiet => "15 分鐘沒有新動作",
-            Ring::Long => "這一格做很久了",
-            Ring::Repeat => "一直做同一個動作、得到同樣結果",
+            Ring::Quiet => "15 分鐘內沒有新動作",
+            Ring::Long => "此步驟執行時間過長",
+            Ring::Repeat => "重複執行相同動作並得到相同結果",
         }
     }
 }
@@ -149,18 +149,18 @@ fn row(r: &Row) -> rusqlite::Result<StallCheck> {
         rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Integer, e.into())
     })?;
     let ring: String = r.get(2)?;
-    let ring = Ring::parse(&ring).ok_or_else(|| bad(2, format!("訊號 {ring} 讀不懂")))?;
+    let ring = Ring::parse(&ring).ok_or_else(|| bad(2, format!("訊號 {ring} 無法解析")))?;
     let state: String = r.get(4)?;
-    let state = State::parse(&state).ok_or_else(|| bad(4, format!("看的狀態 {state} 讀不懂")))?;
+    let state = State::parse(&state).ok_or_else(|| bad(4, format!("檢視狀態 {state} 無法解析")))?;
     let look: Option<String> = r.get(5)?;
     let look = match look {
-        Some(code) => Some(look_of(&code).ok_or_else(|| bad(5, format!("判斷 {code} 讀不懂")))?),
+        Some(code) => Some(look_of(&code).ok_or_else(|| bad(5, format!("判斷 {code} 無法解析")))?),
         None => None,
     };
     let action: Option<String> = r.get(12)?;
     let action = match action {
         Some(code) => {
-            Some(Action::parse(&code).ok_or_else(|| bad(12, format!("做了什麼 {code} 讀不懂")))?)
+            Some(Action::parse(&code).ok_or_else(|| bad(12, format!("執行動作 {code} 無法解析")))?)
         }
         None => None,
     };
@@ -927,23 +927,23 @@ fn misses_part(misses: &[Miss], shown: usize) -> String {
     let items: Vec<String> = (misses.iter())
         .map(|m| {
             let how = if m.how == "halted" {
-                "被移出本週"
+                "已移出本週"
             } else {
-                "被放棄"
+                "已放棄"
             };
-            format!("#{}（做了 {} 分鐘，{how}）", m.job, m.worked_ms / 60_000)
+            format!("#{}（已執行 {} 分鐘，{how}）", m.job, m.worked_ms / 60_000)
         })
         .collect();
     let n = misses.len();
-    format!("；同一段時間可能漏抓 {n} 件：{}", listed(&items, n, shown))
+    format!("；同一時段可能遺漏 {n} 件：{}", listed(&items, n, shown))
 }
 
 /// 提醒裡講的是整種訊號的標準，所以帶門檻的數字（從常數來，標準改了跟著改）；`Ring::words` 是給查的 AI 看的白話，不帶數字。
 pub fn ring_name(ring: Ring) -> String {
     match ring {
-        Ring::Quiet => format!("{QUIET_MIN} 分鐘沒有新動作"),
-        Ring::Long => format!("每做滿 {LONG_MIN} 分鐘"),
-        Ring::Repeat => format!("同一動作重複 {REPEAT_MIN} 次"),
+        Ring::Quiet => format!("{QUIET_MIN} 分鐘內無新動作"),
+        Ring::Long => format!("每執行滿 {LONG_MIN} 分鐘"),
+        Ring::Repeat => format!("相同動作重複 {REPEAT_MIN} 次"),
     }
 }
 
@@ -951,11 +951,11 @@ pub fn ring_name(ring: Ring) -> String {
 /// 每件查到什麼不放：在 `stall_checks`，到編輯器談時從資料檔讀。放不下先把漏抓、再把誤判各減到列 1 件，還放不下截斷。
 pub fn talk_raw(ring: Ring, fines: &[JobId], misses: &[Miss]) -> String {
     let head = format!(
-        "「{}」響了 {} 件都說沒卡住，要不要放寬這個標準？",
+        "「{}」已觸發 {} 件，皆判定未卡住，是否放寬此標準？",
         ring_name(ring),
         fines.len()
     );
-    let tail = "。要改到編輯器跟 AI 說；看過按〔全部看過〕，之後重新數。";
+    let tail = "。如需調整請在編輯器告知 AI；檢視後按〔全部看過〕，將重新計數。";
     let tries = [(FINES_SHOWN, MISSES_SHOWN), (FINES_SHOWN, 1), (1, 1)];
     let mut raw = String::new();
     for (f, m) in tries {

@@ -163,7 +163,7 @@ async function api(req, root, delay) {
       ['prevent', 'prevents', 'prevent', () => '這份情境沒有避免再犯的內容'],
     ];
     const kind = KINDS.find(([q]) => url.searchParams.get(q) !== null);
-    if (!kind) return { code: 404, body: notFoundReply('沒說要哪件工作、哪份改版報告、哪則回報、哪天的每日整理或哪份早會稿') };
+    if (!kind) return { code: 404, body: notFoundReply('未指定工作、更新報告、回報、每日整理或早會稿') };
     const [q, field, out, miss] = kind;
     const v = url.searchParams.get(q);
     const found = own(panels[field], v);

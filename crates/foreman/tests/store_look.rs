@@ -1,4 +1,4 @@
-//! 「計畫要使用者本人看」的標記：標了的，計畫審過也一定停在核准計畫，〔計畫審過就直接做〕、〔做到好〕都過不了，
+//! 「計畫要使用者本人看」的標記：標了的，計畫審過也一定停在核准計畫，〔計畫審查通過後直接執行〕、〔做到好〕都過不了，
 //! 風險低也不會跳過；只有使用者本人拿得掉，拿掉會怎樣跟按之前算給畫面的一樣。
 //! 審計畫的 AI 每一輪都答「要不要先給使用者看」：答要、沒答都標上，答剛好「不用」才不標。
 //!
@@ -500,7 +500,7 @@ fn taking_it_off_does_what_the_page_said() {
     }
 }
 
-/// 計畫交了、審到一半才勾〔計畫審過就直接做〕：眼前這份審過照舊停，不能說會直接開始做（拿掉 `agreed_after_plan` 會紅）；
+/// 計畫交了、審到一半才勾〔計畫審查通過後直接執行〕：眼前這份審過照舊停，不能說會直接開始做（拿掉 `agreed_after_plan` 會紅）；
 /// 審的 AI 退回重寫的那份是勾了之後才交的，就會自己過。
 #[test]
 fn agreeing_after_the_plan_came_in_does_not_cover_it() {
@@ -1058,7 +1058,7 @@ fn ticked_by_label(w: &World, id: JobId) -> Vec<Note> {
 }
 
 /// 照標籤放行現在關著（放寬核准，使用者沒同意打開）：標什麼都一樣，方向確認卡沒有那行字、硬送記號整筆不收，
-/// 按〔方向對〕之後計畫審過照舊停在核准計畫。把 `look.rs` 的 `PASSING_DEPTHS` 填回標籤，這支會紅。
+/// 按〔確認方向〕之後計畫審過照舊停在核准計畫。把 `look.rs` 的 `PASSING_DEPTHS` 填回標籤，這支會紅。
 #[test]
 fn a_light_label_does_not_pass_the_plan_while_switched_off() {
     let mut w = World::empty("label-switched-off");

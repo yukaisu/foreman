@@ -1,13 +1,13 @@
-//! 記下的事（`notes` 表，`078_notes.sql`）：想到、還沒決定要不要做的一句話。新面板〔還沒開成工作的事〕列的就是它。
-//! 網頁記一句（B01 `note_add`）、劃掉（B48 `note_delete`）、三天內拿回來（B48 `note_restore`）、從一條開成工作（B92 `job_new` 帶 `note`），
+//! 記下的事（`notes` 表，`078_notes.sql`）：想到、還沒決定要不要做的一句話。新面板〔尚未建立工作的事項〕列的就是它。
+//! 網頁記一句（B01 `note_add`）、移除（B48 `note_delete`）、三天內取回（B48 `note_restore`）、從一條建立工作（B92 `job_new` 帶 `note`），
 //! 指令 `foreman note drop`／`open`，寫入都在這裡，只收寫入的執行緒開好的連線。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 不掛在哪件工作上，所以不寫 `history`（那張表每列都要有工作）：誰劃掉、誰拿回來記在這張表自己的欄位。
 //! - 不動 `jobs`、不加任何版本號：清單在整包的外層，畫面靠寫入執行緒發的整頁通知重抓。
 //! - 「只有還在清單上的能開成工作」只在 `open_in` 判：網頁開工作那條路（`lane.rs` 的 `open_new`）與指令都呼叫它，
-//!   同一條在兩個分頁各按一次〔開成工作〕，第二次整筆退回、不會多開一件。
-//! - 「三天內拿得回來」只在 `restore` 判；「最近劃掉的」列到哪天用同一個 `RESTORE_DAYS`，兩邊不各寫一份。
+//!   同一條在兩個分頁各按一次〔建立工作〕，第二次整筆退回、不會多開一件。
+//! - 「三天內拿得回來」只在 `restore` 判；「最近移除」列到哪天用同一個 `RESTORE_DAYS`，兩邊不各寫一份。
 //! - 寫入這側不擋「同一句記兩次」：隔久了記同一句是正常的。網頁連按靠 `web/press/dedupe.rs` 擋 5 秒內內容一字不差的。
 //!   所以 5 秒內「劃掉 → 拿回來 → 再劃掉」第三下會回上一次劃掉的成功、其實沒劃；「記一句 → 劃掉 → 再記同一句」
 //!   第二次記也一樣。人手 5 秒內按完三下的機會很小，做到了畫面照實顯示還在，再按一次就好。
@@ -24,13 +24,13 @@ use serde::{Deserialize, Serialize};
 /// 一句最多幾個字（照字元算，不是位元組）。一句話用不到這麼長；超過多半是貼錯東西。沒有量過。
 /// 之後帶舊看板那批過來、有整段的原文要放進 `text` 而被擋時再放寬。
 pub const NOTE_MAX: usize = 1_000;
-/// 劃掉之後幾天內拿得回來、「最近劃掉的」列幾天。3 天是代定（使用者沒親口選），照〔收尾〕「最近關掉的」的天數；
+/// 移除之後幾天內取得回來、「最近移除」列幾天。3 天是代定（使用者沒親口選），照〔收尾〕「最近關閉」的天數；
 /// 有人反映按錯過了三天才發現時再放寬。
 pub const RESTORE_DAYS: i64 = 3;
 const DAY: Millis = 86_400_000;
 
-/// 網頁按〔劃掉〕時記的原因（畫面沒有地方寫）。
-pub const DROPPED_ON_WEB: &str = "你在網頁按了〔劃掉〕";
+/// 網頁按〔移除〕時記的原因（畫面沒有地方寫）。
+pub const DROPPED_ON_WEB: &str = "你在網頁按了〔移除〕";
 /// 開成工作時記的原因；開成哪件在 `job_id`。
 pub const OPENED_WHY: &str = "開成工作";
 
@@ -79,14 +79,14 @@ pub enum NoteRefusal {
 impl std::fmt::Display for NoteRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            NoteRefusal::Empty => write!(f, "沒有寫字，沒記"),
-            NoteRefusal::TooLong => write!(f, "一句最多 {NOTE_MAX} 字，太長了沒記"),
-            NoteRefusal::NoProject => write!(f, "foreman 沒有登記這個專案，沒記"),
-            NoteRefusal::NoSuchNote => write!(f, "沒有這一條"),
-            NoteRefusal::NotOpen => write!(f, "這一條已經不在清單上了"),
-            NoteRefusal::NotDropped => write!(f, "這一條沒有被劃掉"),
-            NoteRefusal::TooOld => write!(f, "劃掉超過 {RESTORE_DAYS} 天了，拿不回來"),
-            NoteRefusal::NoSuchJob => write!(f, "沒有這件工作"),
+            NoteRefusal::Empty => write!(f, "未輸入內容，未記錄"),
+            NoteRefusal::TooLong => write!(f, "內容最多 {NOTE_MAX} 字，超過上限，未記錄"),
+            NoteRefusal::NoProject => write!(f, "foreman 未登記此專案，未記錄"),
+            NoteRefusal::NoSuchNote => write!(f, "找不到此項目"),
+            NoteRefusal::NotOpen => write!(f, "此項目已不在清單上"),
+            NoteRefusal::NotDropped => write!(f, "此項目未被移除"),
+            NoteRefusal::TooOld => write!(f, "移除已超過 {RESTORE_DAYS} 天，無法取回"),
+            NoteRefusal::NoSuchJob => write!(f, "找不到此工作"),
         }
     }
 }
@@ -195,7 +195,7 @@ fn restore(conn: &Connection, now: Millis, note: i64, by: By) -> Result<NoteDone
     Ok(NoteDone::Done(note))
 }
 
-/// 把還在清單上的一條記成開成 `job` 那件。劃掉的、開成別件的不收（`NotOpen`），工作不在不收（`NoSuchJob`），都什麼都沒寫。
+/// 把還在清單上的一條記成開成 `job` 那件。移除的、已建立其他工作的不收（`NotOpen`），工作不在不收（`NoSuchJob`），都什麼都沒寫。
 /// 早就記成開成同一件的回照做了、不重寫：斷線後重送（網頁 10 分鐘內重送回原本那件、指令經通道逾時重下）不該說「沒有開」。
 /// 不自己開交易：`write` 的 `Open` 與網頁開工作（`lane.rs` 的 `open_new`，開工作與記成開成同一筆）都在交易裡呼叫它。
 pub(super) fn open_in(
@@ -226,12 +226,12 @@ pub(super) fn open_in(
     Ok(NoteDone::Done(note))
 }
 
-/// 劃掉的時間不早於這一刻才拿得回來、才列在「最近劃掉的」。
+/// 移除的時間不早於這一刻才取得回來、才列在「最近移除」。
 pub fn restore_since(now: Millis) -> Millis {
     now.saturating_sub(RESTORE_DAYS * DAY)
 }
 
-/// 清單上的一條。`dropped_at` 只有「最近劃掉的」那份有。
+/// 清單上的一條。`dropped_at` 只有「最近移除」那份有。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteRow {
     pub id: i64,
@@ -282,7 +282,7 @@ impl Reader {
         Ok(rows(self.conn(), &sql, [id])?.pop())
     }
 
-    /// 三天內劃掉的（還拿得回來的），最近劃掉的在前。
+    /// 三天內移除的（還取得回來的），最近移除的在前。
     pub fn notes_dropped(&self, now: Millis) -> Result<Vec<NoteRow>, StoreError> {
         let sql = format!(
             "{COLUMNS} WHERE n.state = 'dropped' AND n.closed_at >= ?1 ORDER BY n.closed_at DESC, n.id DESC"

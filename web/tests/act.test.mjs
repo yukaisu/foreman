@@ -83,17 +83,17 @@ test('要按兩下的：每 30 毫秒按一次、連按 5 秒，一次都不送'
 
 test('B25 勾上要按兩下，取消勾一下就送', async () => {
   const box = (variant, on) => ({ code: 'B25', variant, job: view.snapshot.jobs[0], input: { on } });
-  assert.equal(await press(box('勾上', true)), 'armed');
+  assert.equal(await press(box('啟用', true)), 'armed');
   assert.equal(sent.length, 0);
   clock += CONFIRM_GAP_MS;
-  assert.equal(await press(box('勾上', true)), 'ok');
+  assert.equal(await press(box('啟用', true)), 'ok');
   assert.equal(await press(box('取消勾', false)), 'ok');
   assert.deepEqual(sent.map((b) => b.input), [{ on: true }, { on: false }]);
 });
 
 const risk = (variant, on) => ({ code: 'B76', variant, job: view.snapshot.jobs[0], check: { risk: on ? 'low' : 'high' }, input: { on } });
 
-for (const word of ['改成低', '拿掉']) test(`B76 ${word}要按兩下、等 30 秒；勾上一下就送`, async () => {
+for (const word of ['降為低風險', '移除標記']) test(`B76 ${word}要按兩下、等 30 秒；勾上一下就送`, async () => {
   const low = risk(word, false);
   assert.equal(await press(low), 'armed');
   assert.equal(sent.length, 0);
@@ -114,8 +114,8 @@ for (const word of ['改成低', '拿掉']) test(`B76 ${word}要按兩下、等 
   assert.equal(sent.length, 2);
 });
 
-test('B76 改成低等第二下時再點勾選框是收起，不送；連點兩下的第二下不收', async () => {
-  const low = risk('改成低', false);
+test('B76 降為低風險等第二下時再點勾選框是收起，不送；連點兩下的第二下不收', async () => {
+  const low = risk('降為低風險', false);
   assert.equal(await press(low), 'armed');
   clock += CONFIRM_GAP_MS - 1;
   foldArmed(low);
@@ -127,7 +127,7 @@ test('B76 改成低等第二下時再點勾選框是收起，不送；連點兩�
   assert.equal(sent.length, 0);
 });
 
-test('B83〔做到好〕要按兩下，〔停〕一下就送', async () => {
+test('B83〔做到好〕要按兩下，〔停止〕一下就送', async () => {
   const key = (variant, on) => ({ code: 'B83', variant, job: view.snapshot.jobs[0], input: { on } });
   assert.equal(await press(key('做到好', true)), 'armed');
   clock += CONFIRM_GAP_MS;
@@ -163,7 +163,7 @@ test('要寫原因的：第一下出原因框不送；沒寫字第二下也不�
 
 test('B44 只有放棄那列要按兩下，其他選擇按一下就送', async () => {
   const pick = (variant, reason) => ({ code: 'B44', variant, job: view.snapshot.jobs[0], reason, input: () => ({ to: 'later' }) });
-  assert.equal(await press(pick('以後', false)), 'ok');
+  assert.equal(await press(pick('延後', false)), 'ok');
   assert.equal(sent.length, 1);
   const drop = pick('放棄', true);
   assert.equal(await press(drop), 'armed');
@@ -202,13 +202,13 @@ test('input 回 null 不送；按下到回應前同一顆再按不送', async ()
 test('六種回應各自的字；失敗字留到同一顆重按成功', async () => {
   const cases = [
     [{ format: 4, ok: true, job: null }, 'ok', '完成'],
-    [{ format: 4, ok: false, error: 'stale', current_version: 9 }, 'bad', '沒成功：畫面過期，重新整理再按'],
-    [{ format: 4, ok: false, error: 'refused', reason: 'not_now', raw: 'x' }, 'bad', '沒成功：這件現在的狀態不收這個動作'],
-    [{ format: 4, ok: false, error: 'refused', reason: 'failed', raw: '選項 c 不在' }, 'bad', '沒成功：照步驟表算出來做不了：選項 c 不在'],
-    [{ format: 4, ok: false, error: 'server', raw: 'database is locked' }, 'bad', '沒成功：後端出錯：database is locked'],
-    ['<html>', 'bad', '沒成功：後端出錯：回應看不懂'],
-    [{ format: 4 }, 'bad', '沒成功：後端出錯：回應看不懂'],
-    [new Error('down'), 'bad', '沒成功：連不上，這次可能沒送到'],
+    [{ format: 4, ok: false, error: 'stale', current_version: 9 }, 'bad', '操作失敗：畫面已過期，請重新整理後再試'],
+    [{ format: 4, ok: false, error: 'refused', reason: 'not_now', raw: 'x' }, 'bad', '操作失敗：此工作目前無法執行這項操作'],
+    [{ format: 4, ok: false, error: 'refused', reason: 'failed', raw: '選項 c 不在' }, 'bad', '操作失敗：依步驟表無法執行：選項 c 不在'],
+    [{ format: 4, ok: false, error: 'server', raw: 'database is locked' }, 'bad', '操作失敗：後端錯誤：database is locked'],
+    ['<html>', 'bad', '操作失敗：後端錯誤：回應格式不符'],
+    [{ format: 4 }, 'bad', '操作失敗：後端錯誤：回應格式不符'],
+    [new Error('down'), 'bad', '操作失敗：連線中斷，可能未送出'],
   ];
   for (const [r, phase, text] of cases) {
     reply = r;
@@ -292,7 +292,7 @@ test('沒配對：先重抓整包；還是沒配對就寫配對失效、整包 p
   assert.equal(await press({ code: 'B33', job: view.snapshot.jobs[1] }), 'unpaired');
   assert.equal(reloads, 1);
   assert.equal(view.snapshot.paired, false);
-  assert.deepEqual(resultFor(421), { code: 'B33', phase: 'bad', text: '沒成功：這個瀏覽器的配對失效了，在頁頂輸入配對碼後再按' });
+  assert.deepEqual(resultFor(421), { code: 'B33', phase: 'bad', text: '操作失敗：此瀏覽器的配對已失效，請於頁面上方輸入配對碼後重試' });
   assert.equal(opened, 1);
   setupAct({ openPair: () => {}, reload: async () => reloads++ });
 });
@@ -305,7 +305,7 @@ test('沒配對但重抓後已配對（別的分頁剛配好）：不開配對�
   assert.equal(reloads, 1);
   assert.equal(view.snapshot.paired, true);
   assert.equal(opened, 0);
-  assert.deepEqual(resultFor(421), { code: 'B33', phase: 'bad', text: '沒成功：這次沒送出，配對剛換過，再按一次' });
+  assert.deepEqual(resultFor(421), { code: 'B33', phase: 'bad', text: '操作失敗：配對已更新，此次未送出，請再按一次' });
   setupAct({ openPair: () => {} });
 });
 
@@ -410,7 +410,7 @@ test('okText：成功時把話說完，取代「完成」；沒成功照舊', as
   assert.equal(resultFor(412).text, '完成：已放到 1');
   reply = { format: 4, ok: false, error: 'stale' };
   await press({ code: 'B11', action: 'snooze_set', job: J412(), input: { until: 2 }, okText: () => '不該出現' });
-  assert.equal(resultFor(412).text, '沒成功：畫面過期，重新整理再按');
+  assert.equal(resultFor(412).text, '操作失敗：畫面已過期，請重新整理後再試');
 });
 
 test('畫面過期：重抓一次整包，看得到換成什麼；別種沒成功不重抓', async () => {
@@ -515,7 +515,7 @@ test('每日整理看過：條件同上；送成功一次就不再送，黃點�
   assert.equal(reloads, 1, '不是最新那天，左欄不會變');
 });
 
-// 選題目、復原都不加版本號：兩筆在路上重疊時，晚到的回應可能是舊樣子，版本號看不出來。
+// 選題目、復原都不加版本號：兩筆在路上重疊時，晚到的回應可能是舊樣子，版本號無法判定。
 const later = () => {
   let go;
   const p = new Promise((ok) => (go = ok));
@@ -650,7 +650,7 @@ test('兩下之間換了一版：第一下當下作廢、寫一句，不用再�
 test('改成低等到第 10 秒才換版：一樣作廢、寫一句，不會無聲消失', async () => {
   redrawing();
   dropStale();
-  const low = risk('改成低', false);
+  const low = risk('降為低風險', false);
   assert.equal(await press(low), 'armed');
   clock += 10000;
   turnTo(8);
@@ -659,13 +659,13 @@ test('改成低等到第 10 秒才換版：一樣作廢、寫一句，不會無�
   assert.equal(sent.length, 0);
 });
 
-test('〔拿掉〕等第二下時指揮線被勾上：版本號沒變、比對值變了，一樣作廢、寫一句', async () => {
+test('〔移除標記〕等第二下時指揮線被勾上：版本號沒變、比對值變了，一樣作廢、寫一句', async () => {
   redrawing();
   const [job] = view.snapshot.jobs;
   const live = (off) => (view.snapshot.jobs = [{ ...job, buttons: { B76: { can: true, check: { risk: 'high', off } } } }]);
   live('stay');
   dropStale();
-  const off = { ...risk('拿掉', false), job: view.snapshot.jobs[0], check: { risk: 'high', off: 'stay' } };
+  const off = { ...risk('移除標記', false), job: view.snapshot.jobs[0], check: { risk: 'high', off: 'stay' } };
   assert.equal(await press(off), 'armed');
   clock += 1000;
   live('stay');
@@ -849,27 +849,27 @@ test('按第一下：「沒成功」留著，那是還沒看過的壞消息', as
 test('提醒：存得住，按第一下時收掉、位置留著；取代同一件的「完成」，不蓋「沒成功」與「處理中」', async () => {
   reply = { format: 4, ok: true, job: J412() };
   await press(one('B15', { input: { on: true } }));
-  hint(view.snapshot.jobs[0], '先寫一句再送', 'back:412');
+  hint(view.snapshot.jobs[0], '請輸入內容', 'back:412');
   assert.equal(resultFor(412), null, '「完成」');
-  assert.deepEqual(hintFor(view.snapshot.jobs[0]), { phase: 'hint', text: '先寫一句再送', box: 'back:412', had: '', version: 7 });
+  assert.deepEqual(hintFor(view.snapshot.jobs[0]), { phase: 'hint', text: '請輸入內容', box: 'back:412', had: '', version: 7 });
   assert.equal(await press(approve()), 'armed');
-  assert.deepEqual(hintFor(view.snapshot.jobs[0]), { phase: 'gone', text: '', box: 'back:412', had: '', version: 7, was: '先寫一句再送', look: 'hint' });
+  assert.deepEqual(hintFor(view.snapshot.jobs[0]), { phase: 'gone', text: '', box: 'back:412', had: '', version: 7, was: '請輸入內容', look: 'hint' });
   reply = new Error('斷線');
   const going = press(one('B15', { input: { on: true } }));
-  hint(view.snapshot.jobs[0], '先寫一句再送', 'back:412');
+  hint(view.snapshot.jobs[0], '請輸入內容', 'back:412');
   assert.equal(resultFor(412).phase, 'pending');
   await going;
-  hint(view.snapshot.jobs[0], '先寫一句再送', 'back:412');
+  hint(view.snapshot.jobs[0], '請輸入內容', 'back:412');
   assert.equal(resultFor(412).phase, 'bad');
 });
 
 test('原因框開著時空白按確定：只寫要寫原因那句，別顆留下的提醒收掉', async () => {
   const drop = () => one('B23', { reason: true });
   await press(drop());
-  hint(view.snapshot.jobs[0], '先寫一句再送', 'back:412');
+  hint(view.snapshot.jobs[0], '請輸入內容', 'back:412');
   clock += CONFIRM_GAP_MS;
   assert.equal(await press(drop()), 'need_reason');
-  assert.equal(said(), '先寫一句原因再送');
+  assert.equal(said(), '請輸入原因');
   assert.equal(hintFor(view.snapshot.jobs[0]).phase, 'gone');
 });
 
@@ -878,13 +878,13 @@ test('原因空白按過確定，再空白按別顆：只寫後面那句', async
   await press(drop());
   clock += CONFIRM_GAP_MS;
   assert.equal(await press(drop()), 'need_reason');
-  hint(view.snapshot.jobs[0], '先寫一句再送');
+  hint(view.snapshot.jobs[0], '請輸入內容');
   assert.equal(resultFor(412), null);
 });
 
 test('提醒：要寫的那格有字就收掉、位置留著，寫別格不算；那件換了一版就整句不要', () => {
   const now = () => hintFor(view.snapshot.jobs[0]);
-  hint(view.snapshot.jobs[0], '先寫一句再送', 'back:412');
+  hint(view.snapshot.jobs[0], '請輸入內容', 'back:412');
   setDraft('chat:412', '別格');
   setDraft('back:412', '  ');
   assert.equal(now().phase, 'hint');
@@ -893,7 +893,7 @@ test('提醒：要寫的那格有字就收掉、位置留著，寫別格不算�
   setDraft('back:412', '');
   assert.equal(now().phase, 'hint');
   setDraft('fact:412', 'abc');
-  hint(view.snapshot.jobs[0], '只收整數，例如 3', 'fact:412');
+  hint(view.snapshot.jobs[0], '請輸入整數，例如 3', 'fact:412');
   assert.equal(now().phase, 'hint', '填錯的還在');
   setDraft('fact:412', '3');
   assert.equal(now().phase, 'gone', '改過了');
@@ -903,7 +903,7 @@ test('提醒：要寫的那格有字就收掉、位置留著，寫別格不算�
 
 test('真的送出後：提醒與別件收掉後留的位置都清掉，別件的「沒成功」不清', async () => {
   const other = () => press({ code: 'B33', job: { id: 421, version: 2 } });
-  hint(view.snapshot.jobs[0], '先寫一句再送', 'back:412');
+  hint(view.snapshot.jobs[0], '請輸入內容', 'back:412');
   await other();
   assert.equal(hintFor(view.snapshot.jobs[0]), null, '提醒');
   await press(one('B15', { input: { on: true } }));
