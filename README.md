@@ -5092,7 +5092,7 @@ const [name, , out] = process.argv.slice(2);
 const { url } = await start({ port: 0 });
 const quick = (await start({ port: 0, delay: 0 })).url;
 const loadFx = async (n) => JSON.parse(await readFile(`web/fixtures/${n}.json`, 'utf8'));
-const all = [...wc.oldFlows({ url, quick, loadFx, out }), ...workCheck({ ...wc, base: url, quick, out }), ...preventCheck({ ...wc, base: url, out })];
+const all = [...wc.oldFlows({ url, loadFx, out }), ...workCheck({ ...wc, base: url, quick, out }), ...preventCheck({ ...wc, base: url, out })];
 const one = all.find((f) => f.name === name);
 if (!one) throw new Error(`沒有「${name}」，有：${all.map((f) => f.name).join('、')}`);
 await wc.takeTurn();
