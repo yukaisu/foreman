@@ -241,10 +241,10 @@ fn third_fine_opens_one_alert() {
     assert_eq!((*since, *cleared), (b.t, None));
     assert!(lists(raw, &[a, c, d]), "{raw}");
     assert!(
-        raw.starts_with("「15 分鐘沒有新動作」響了 3 件都說沒卡住"),
+        raw.starts_with("「15 分鐘內無新動作」已觸發 3 件，皆判定未卡住"),
         "{raw}"
     );
-    assert!(!raw.contains("漏抓"), "沒有漏抓卻寫了：{raw}");
+    assert!(!raw.contains("遺漏"), "沒有漏抓卻寫了：{raw}");
     assert_eq!(FINE_MAX, 3);
 }
 
@@ -305,7 +305,7 @@ fn an_open_alert_grows_and_rings_get_their_own() {
     let got = b.open_alerts();
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].2, since, "開始時間歸零了");
-    assert!(got[0].1.contains("響了 4 件"), "{}", got[0].1);
+    assert!(got[0].1.contains("已觸發 4 件"), "{}", got[0].1);
     assert!(
         lists(&got[0].1, &[jobs[0], jobs[1], jobs[2], fourth]),
         "{}",
@@ -333,7 +333,7 @@ fn seen_all_starts_the_count_over() {
     assert_eq!(got.len(), 1, "{got:?}");
     let raw = &got[0].1;
     assert!(
-        raw.contains("響了 3 件") && lists(raw, &[new[0], new[1], third]),
+        raw.contains("已觸發 3 件") && lists(raw, &[new[0], new[1], third]),
         "{raw}"
     );
     assert!(
@@ -373,8 +373,8 @@ fn talk_raw_fits() {
         assert!(raw.contains("等 9 件"), "{raw}");
         assert!(!raw.contains('\n'), "{raw}");
     }
-    assert!(talk_raw(Ring::Repeat, &big, &[]).starts_with("「同一動作重複 6 次」"));
-    assert!(talk_raw(Ring::Long, &big, &[]).starts_with("「每做滿 90 分鐘」"));
+    assert!(talk_raw(Ring::Repeat, &big, &[]).starts_with("「相同動作重複 6 次」"));
+    assert!(talk_raw(Ring::Long, &big, &[]).starts_with("「每執行滿 90 分鐘」"));
     let raw = talk_raw(Ring::Quiet, &[7, 7, 8], &[]);
     assert!(raw.contains("工作 #7（2 次）、#8。"), "{raw}");
     // 最新一件是很早也誤判過的 #1：照最後一次排，列最新幾項時 #1 不會被擠掉。
@@ -387,7 +387,7 @@ fn talk_raw_fits() {
     };
     let raw = talk_raw(Ring::Quiet, &[75, 81, 88], &[one]);
     assert!(
-        raw.contains("同一段時間可能漏抓 1 件：#80（做了 47 分鐘，被移出本週）"),
+        raw.contains("同一時段可能遺漏 1 件：#80（已執行 47 分鐘，已移出本週）"),
         "{raw}"
     );
 }
@@ -415,7 +415,7 @@ fn a_hand_stop_is_noted_and_listed() {
     let since = got[0].2;
     assert!(
         got[0].1.contains(&format!(
-            "可能漏抓 1 件：#{halted}（做了 20 分鐘，被移出本週）"
+            "可能遺漏 1 件：#{halted}（已執行 20 分鐘，已移出本週）"
         )),
         "{}",
         got[0].1
@@ -433,7 +433,7 @@ fn a_hand_stop_is_noted_and_listed() {
     let got = b.open_alerts();
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].2, since, "開始時間歸零了");
-    assert!(got[0].1.contains(&format!("可能漏抓 2 件：#{halted}（做了 20 分鐘，被移出本週）、#{dropped}（做了 30 分鐘，被放棄）")), "{}", got[0].1);
+    assert!(got[0].1.contains(&format!("可能遺漏 2 件：#{halted}（已執行 20 分鐘，已移出本週）、#{dropped}（已執行 30 分鐘，已放棄）")), "{}", got[0].1);
 }
 
 /// 不記的：交給工人不滿 15 分鐘、那次判過卡住、併進別件、程式移出本週、標成在等外面的事、程式送的出錯、程式格子、
@@ -547,7 +547,7 @@ fn misses_before_seen_all_are_not_listed_again() {
     }
     let raw = &b.open_alerts()[0].1;
     assert!(
-        raw.contains("可能漏抓 1 件") && raw.contains(&format!("#{after}（")),
+        raw.contains("可能遺漏 1 件") && raw.contains(&format!("#{after}（")),
         "{raw}"
     );
     assert!(!raw.contains(&format!("#{before}（")), "{raw}");

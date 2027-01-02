@@ -1586,5 +1586,14 @@
   {"file":"crates/foreman/src/store/settled.rs","old":"\"結論最後那段寫了其中 {} 件的去處，按〔收掉〕就寫進去；沒寫到、寫不進去的再補\"","new":"\"結論最後一段已寫明其中 {} 項的去處，按〔接受結論〕即寫入；未寫明或無法寫入的再補\""},
   {"file":"crates/foreman/src/store/settled.rs","old":"\"{sep}結論裡 {} 那一行編輯器先動過，收掉時不寫，照編輯器那份、沒交代的再補\"","new":"\"{sep}結論中 {} 那一行已由編輯器先行修改，接受結論時不寫入，以編輯器那份為準，未交代的再補\""},
   {"file":"crates/foreman/src/cmd_job/settled.rs","old":"\"：結論那段有寫，按〔收掉〕就寫進去\"","new":"\"：結論那段有寫，按〔接受結論〕就寫進去\""},
-  {"file":"crates/foreman/src/cmd_job/settled.rs","old":"\"（標「按〔收掉〕就寫進去」的不用）\"","new":"\"（標「按〔接受結論〕就寫進去」的不用）\""}
+  {"file":"crates/foreman/src/cmd_job/settled.rs","old":"\"（標「按〔收掉〕就寫進去」的不用）\"","new":"\"（標「按〔接受結論〕就寫進去」的不用）\""},
+  {"file":"crates/foreman/src/store/stall.rs","old":"\"{QUIET_MIN} 分鐘沒有新動作\"","new":"\"{QUIET_MIN} 分鐘內無新動作\""},
+  {"file":"crates/foreman/src/store/stall.rs","old":"\"每做滿 {LONG_MIN} 分鐘\"","new":"\"每執行滿 {LONG_MIN} 分鐘\""},
+  {"file":"crates/foreman/src/store/stall.rs","old":"\"同一動作重複 {REPEAT_MIN} 次\"","new":"\"相同動作重複 {REPEAT_MIN} 次\""},
+  {"file":"crates/foreman/src/store/stall.rs","old":"\"「{}」響了 {} 件都說沒卡住，要不要放寬這個標準？\"","new":"\"「{}」已觸發 {} 件，皆判定未卡住，是否放寬此標準？\""},
+  {"file":"crates/foreman/src/store/stall.rs","old":"\"。要改到編輯器跟 AI 說；看過按〔全部看過〕，之後重新數。\"","new":"\"。如需調整請在編輯器告知 AI；檢視後按〔全部看過〕，將重新計數。\""},
+  {"file":"crates/foreman/src/store/stall.rs","old":"\"被移出本週\"","new":"\"已移出本週\""},
+  {"file":"crates/foreman/src/store/stall.rs","old":"\"被放棄\"","new":"\"已放棄\""},
+  {"file":"crates/foreman/src/store/stall.rs","old":"\"#{}（做了 {} 分鐘，{how}）\"","new":"\"#{}（已執行 {} 分鐘，{how}）\""},
+  {"file":"crates/foreman/src/store/stall.rs","old":"\"；同一段時間可能漏抓 {n} 件：{}\"","new":"\"；同一時段可能遺漏 {n} 件：{}\""}
 ]

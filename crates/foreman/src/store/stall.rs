@@ -927,23 +927,23 @@ fn misses_part(misses: &[Miss], shown: usize) -> String {
     let items: Vec<String> = (misses.iter())
         .map(|m| {
             let how = if m.how == "halted" {
-                "被移出本週"
+                "已移出本週"
             } else {
-                "被放棄"
+                "已放棄"
             };
-            format!("#{}（做了 {} 分鐘，{how}）", m.job, m.worked_ms / 60_000)
+            format!("#{}（已執行 {} 分鐘，{how}）", m.job, m.worked_ms / 60_000)
         })
         .collect();
     let n = misses.len();
-    format!("；同一段時間可能漏抓 {n} 件：{}", listed(&items, n, shown))
+    format!("；同一時段可能遺漏 {n} 件：{}", listed(&items, n, shown))
 }
 
 /// 提醒裡講的是整種訊號的標準，所以帶門檻的數字（從常數來，標準改了跟著改）；`Ring::words` 是給查的 AI 看的白話，不帶數字。
 pub fn ring_name(ring: Ring) -> String {
     match ring {
-        Ring::Quiet => format!("{QUIET_MIN} 分鐘沒有新動作"),
-        Ring::Long => format!("每做滿 {LONG_MIN} 分鐘"),
-        Ring::Repeat => format!("同一動作重複 {REPEAT_MIN} 次"),
+        Ring::Quiet => format!("{QUIET_MIN} 分鐘內無新動作"),
+        Ring::Long => format!("每執行滿 {LONG_MIN} 分鐘"),
+        Ring::Repeat => format!("相同動作重複 {REPEAT_MIN} 次"),
     }
 }
 
@@ -951,11 +951,11 @@ pub fn ring_name(ring: Ring) -> String {
 /// 每件查到什麼不放：在 `stall_checks`，到編輯器談時從資料檔讀。放不下先把漏抓、再把誤判各減到列 1 件，還放不下截斷。
 pub fn talk_raw(ring: Ring, fines: &[JobId], misses: &[Miss]) -> String {
     let head = format!(
-        "「{}」響了 {} 件都說沒卡住，要不要放寬這個標準？",
+        "「{}」已觸發 {} 件，皆判定未卡住，是否放寬此標準？",
         ring_name(ring),
         fines.len()
     );
-    let tail = "。要改到編輯器跟 AI 說；看過按〔全部看過〕，之後重新數。";
+    let tail = "。如需調整請在編輯器告知 AI；檢視後按〔全部看過〕，將重新計數。";
     let tries = [(FINES_SHOWN, MISSES_SHOWN), (FINES_SHOWN, 1), (1, 1)];
     let mut raw = String::new();
     for (f, m) in tries {
