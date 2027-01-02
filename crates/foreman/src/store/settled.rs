@@ -35,7 +35,7 @@ use super::{frozen, load, mainline, parse_state};
 use crate::store::codes::{code_of, label};
 use crate::store::read::{Reader, child_busy};
 use crate::store::sorted::{self, Entry, short_quote};
-use crate::store::{JobId, Millis, SettledPending, StoreError};
+use crate::store::{AtClose, JobId, Millis, SettledPending, StoreError};
 use crate::taipei::month_day;
 use foreman_core::decide::{Status, Why};
 use foreman_core::place;
@@ -176,6 +176,10 @@ pub struct SettledView {
     pub topics: Vec<String>,
     /// 最後一格的 AI 交的去處沒存進去的原因；補完了、沒有這種事是 `None`（`settle_wait::refused`）。
     pub refused: Option<String>,
+    /// 停在看結論那一關：按〔收掉〕會寫與會跳過的條（`settle_wait::at_close`）；不在那一關是 `None`。
+    pub at_close: Option<AtClose>,
+    /// 收掉時 AI 那份有幾條沒寫進去、還沒交代（`settle_wait::missed_at_close`）。
+    pub missed: Option<String>,
 }
 
 /// 最後一格（交剩下的事那格）的 AI 要交代的，派工單帶（`OrderBrief::settle`，`Reader::settle_brief` 組）。
@@ -839,7 +843,7 @@ enum LastAi {
     Stopped,
 }
 
-/// 補完交代之後會怎樣（`then` 的九種，由上往下第一個符合的）。
+/// 補完交代之後會怎樣（`then` 的十種，由上往下第一個符合的）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Next {
     /// 已經做完或放棄。
@@ -848,7 +852,9 @@ enum Next {
     NoBlock,
     /// 還沒走到收尾或統籌那格。
     Early,
-    /// 還沒做完交剩下的事那一格（最後一格），那格的 AI 會自己交代（`settle_wait.rs`）；有看結論那一關的表還沒做，不算。
+    /// 停在看結論那一關：結論那格交的去處按〔收掉〕才寫（`settle_wait::at_close`）。
+    AtClose(AtClose),
+    /// 還沒做完交剩下的事那一格（最後一格），那格的 AI 會自己交代（`settle_wait.rs`）。
     AtEnd(LastAi),
     /// 停在收尾、還有幾件剩下的事。
     Leftovers(i64),
@@ -890,6 +896,9 @@ fn next(conn: &Connection, job: JobId) -> Result<Next, StoreError> {
             why: Why::WrapUp, ..
         } => {}
         _ => {
+            if let Some(close) = super::settle_wait::at_close(conn, job)? {
+                return Ok(Next::AtClose(close));
+            }
             let at_end = last_ai_ahead(&table, &status).map(Next::AtEnd);
             return Ok(at_end.unwrap_or(Next::Early));
         }
@@ -914,8 +923,8 @@ fn next(conn: &Connection, job: JobId) -> Result<Next, StoreError> {
     })
 }
 
-/// 現在這格（含）往後有交剩下的事那一格、而且沒有看結論那一關：那格的 AI 會交代（`worker/watch.rs` 的 `settle_for` 同一個條件）。
-/// 回那格在哪（`LastAi`）；沒有是 `None`。
+/// 現在這格（含）往後有交剩下的事那一格：那格的 AI 會交代（`worker/watch.rs` 的 `settle_for` 一律帶）。
+/// 回那格在哪（`LastAi`）；沒有是 `None`。停在看結論那一關的由 `next` 先判成 `AtClose`，走不到這裡。
 fn last_ai_ahead(table: &Table, status: &Status) -> Option<LastAi> {
     let (from, here) = match status {
         Status::Pending => (0, LastAi::Ahead),
@@ -924,9 +933,6 @@ fn last_ai_ahead(table: &Table, status: &Status) -> Option<LastAi> {
         Status::WaitingYou { step, .. } | Status::Halted { step } => (*step, LastAi::Stopped),
         _ => return None,
     };
-    if super::conclusion::has_gate(table) {
-        return None;
-    }
     let at = (table.steps.iter().enumerate().skip(from)).find(|(_, s)| s.gives_leftovers())?;
     Some(if at.0 == from { here } else { LastAi::Ahead })
 }
@@ -936,7 +942,7 @@ fn tail(next: &Next, name: &str, after: bool) -> String {
     match next {
         Next::Ended => "這件已經結束，補上的照樣記".to_string(),
         Next::NoBlock => "這種工作結束時不擋，補上的照樣記".to_string(),
-        Next::Early | Next::AtEnd(_) => "走到最後才會結束".to_string(),
+        Next::Early | Next::AtClose(_) | Next::AtEnd(_) => "走到最後才會結束".to_string(),
         Next::Leftovers(n) if after => format!("剩下的 {n} 件事也處理完才會結束"),
         Next::Leftovers(n) => format!("剩下的 {n} 件事處理完才會結束"),
         Next::Talking(n) => format!("還有 {n} 件還在談，談定或說不要了才會結束"),
@@ -960,15 +966,17 @@ fn tail(next: &Next, name: &str, after: bool) -> String {
 
 /// 談定的事補完之後會怎樣，整句：被擋時、`job settled` 存完、`job show`、接手、剩事的回話都印這一句。
 /// 還有沒交代的，前面先寫「還有 N 件談定的事沒交代，補完之後」。
-/// 最後一格的 AI 交的去處沒存進去、還沒補完時，前面先寫原因（`settle_wait::refused`），免得補的人不知道為什麼 AI 交了還在這裡。
+/// 最後一格的 AI 交的去處沒存進去、還沒補完時，前面先寫原因（`settle_wait::refused`），免得補的人不知道為什麼 AI 交了還在這裡；
+/// 收掉時有幾行被跳過的，寫那幾條（`settle_wait::missed_at_close`），有原因那句時不重複。
 pub(in crate::store) fn then(conn: &Connection, job: JobId) -> Result<String, StoreError> {
     let n = left(conn, job)?.len();
     let next = next(conn, job)?;
     let name = label(job, code_of(conn, job)?.as_deref());
-    let why = super::settle_wait::refused(conn, job)?;
-    let why = why.map_or(String::new(), |w| {
-        format!("最後一格的 AI 交的去處沒存進去：{w}。")
-    });
+    let why = match super::settle_wait::refused(conn, job)? {
+        Some(w) => format!("最後一格的 AI 交的去處沒存進去：{w}。"),
+        None => super::settle_wait::missed_at_close(conn, job)?
+            .map_or(String::new(), |m| format!("{m}。")),
+    };
     Ok(why
         + &match (&next, n) {
             (_, 0) | (Next::Ended, _) => tail(&next, &name, false),
@@ -978,6 +986,7 @@ pub(in crate::store) fn then(conn: &Connection, job: JobId) -> Result<String, St
             (Next::Early, _) => {
                 format!("還有 {n} 件談定的事沒交代，走到最後之前要補完，不然結束不了")
             }
+            (Next::AtClose(c), _) => at_close_says(n, c, &name),
             (Next::AtEnd(LastAi::Ahead), _) => format!(
                 "還有 {n} 件談定的事沒交代：還沒走到交剩下的事那格，最後一格的 AI 會交代，沒交代到的再補"
             ),
@@ -992,6 +1001,36 @@ pub(in crate::store) fn then(conn: &Connection, job: JobId) -> Result<String, St
                 tail(&next, &name, true)
             ),
         })
+}
+
+/// 停在看結論那一關時 `then` 那句（`Next::AtClose`）。
+fn at_close_says(n: usize, c: &AtClose, name: &str) -> String {
+    let ns = |all: &[i64]| {
+        all.iter()
+            .map(|k| format!("S{k}"))
+            .collect::<Vec<_>>()
+            .join("、")
+    };
+    if c.write.is_empty() && c.skip.is_empty() {
+        return format!(
+            "還有 {n} 件談定的事沒交代：結論沒寫到去處，按〔收掉〕之後在編輯器貼「接手 {name}」補，或按〔退回重寫〕讓 AI 再交代"
+        );
+    }
+    let mut out = format!("還有 {n} 件談定的事沒交代：");
+    if !c.write.is_empty() {
+        out.push_str(&format!(
+            "結論最後那段寫了其中 {} 件的去處，按〔收掉〕就寫進去；沒寫到、寫不進去的再補",
+            c.write.len()
+        ));
+    }
+    if !c.skip.is_empty() {
+        let sep = if c.write.is_empty() { "" } else { "。" };
+        out.push_str(&format!(
+            "{sep}結論裡 {} 那一行編輯器先動過，收掉時不寫，照編輯器那份、沒交代的再補",
+            ns(&c.skip)
+        ));
+    }
+    out
 }
 
 /// 逐行核對：引的每條要是這件現在「定了」的、一份裡不重複、同主題寫成同一行。
@@ -1304,6 +1343,8 @@ impl Reader {
             line: None,
             topics: Vec::new(),
             refused: None,
+            at_close: None,
+            missed: None,
         };
         if let Some(to) = sorted::moved_to(conn, job)? {
             view.moved = Some(label(to, code_of(conn, to)?.as_deref()));
@@ -1334,6 +1375,10 @@ impl Reader {
         let facts = facts_in(conn, &scope)?;
         view.topics = facts.into_iter().map(|f| f.topic).collect();
         view.refused = super::settle_wait::refused(conn, job)?;
+        view.at_close = super::settle_wait::at_close(conn, job)?;
+        if view.refused.is_none() {
+            view.missed = super::settle_wait::missed_at_close(conn, job)?;
+        }
         Ok(view)
     }
 }

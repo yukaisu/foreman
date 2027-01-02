@@ -158,7 +158,7 @@ fn a_job_at_a_gate_shows_what_it_waits_for_and_comes_back() {
             json!(until),
             none.clone(),
             none.clone(),
-            json!({"jobs": [], "until": until, "leftovers": null}),
+            json!({"jobs": [], "until": until, "leftovers": null, "settled": null}),
         ),
         (
             "job",
@@ -166,7 +166,7 @@ fn a_job_at_a_gate_shows_what_it_waits_for_and_comes_back() {
             none,
             json!(other),
             named.clone(),
-            json!({"jobs": [named], "until": null, "leftovers": null}),
+            json!({"jobs": [named], "until": null, "leftovers": null, "settled": null}),
         ),
     ] {
         let back = t.wait(job, kind, what.clone(), until.clone(), on);

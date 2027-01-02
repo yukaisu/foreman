@@ -8,11 +8,13 @@
 //! - 看完之後照答案動手（`act`，`migrations/077_stall_act.sql`）：重讀那一列與工作、判、照一般寫入的路送事件、
 //!   記做了什麼，同一筆交易。送出去被拒（工作換了樣子）整筆丟掉、另記 `moved`，不重送；資料檔暫時出錯的留著下一輪再判。
 
-use super::{Act, Actor, Applied, JobId, Millis, StoreError};
+use super::{ALERT_STALL_FINE, Act, Actor, Applied, JobId, Millis, StoreError};
 use super::{apply, checkup};
 use crate::worker::checkup::when;
-use crate::worker::stall::{LOOKS_MAX, Look, look_code, look_word};
-use foreman_core::decide::{Event, Status};
+use crate::worker::stall::{
+    LONG_MIN, LOOKS_MAX, Look, QUIET_MIN, REPEAT_MIN, UNSEEN_MAX, look_code, look_word,
+};
+use foreman_core::decide::{Event, Note, Status};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
 /// 看到哪（`stall_checks.state`；資料檔的 CHECK 抄一份，`tests/store_migrations.rs` 拿這裡比）。
@@ -62,7 +64,7 @@ impl State {
 pub enum Ring {
     /// 滿 15 分鐘沒有新動作。
     Quiet,
-    /// 一格做太久（之後的改動才產生，先放好免得重建表）。
+    /// 一格每做滿 `stall::LONG_MIN` 分鐘；第幾回是做滿了幾個 `LONG_MIN`（不是時刻）。
     Long,
     /// 同一個動作得到同樣結果出現滿 `stall::REPEAT_MIN` 次；第幾回是那一種第一次回來的時刻。
     Repeat,
@@ -127,7 +129,7 @@ pub struct StallCheck {
     pub action: Option<Action>,
     /// 沒看成是額度的事（排不到、看的 AI 自己撞額度），不是那件工作的事。
     pub no_fault: bool,
-    /// 為什麼響的細節（第 76 版起）：只有 `Repeat` 那種寫一行白話，派查的 AI 時原樣帶給它；其他是空的。
+    /// 為什麼響的細節（第 76 版起）：`Repeat` 與 `Long` 那種寫一行白話，派查的 AI 時原樣帶給它；`Quiet` 是空的。
     pub detail: Option<String>,
 }
 
@@ -224,7 +226,7 @@ pub(super) fn running_lookers(conn: &Connection) -> Result<usize, StoreError> {
 /// 寫看 AI 有沒有卡住那一列（巡查的工人層寫）。不動工作、不加版本號。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StallWrite {
-    /// 響了：還沒有這一列才寫。`detail` 是為什麼響的細節（只有 `Repeat` 那種有）。
+    /// 響了：還沒有這一列才寫。`detail` 是為什麼響的細節（`Repeat`、`Long` 那種有）。
     Queue {
         key: Key,
         now: Millis,
@@ -287,7 +289,8 @@ pub(super) fn write(conn: &mut Connection, w: &StallWrite) -> Result<bool, Store
             why,
             no_fault,
             now,
-        } => tx.execute(
+        } => {
+            let n = tx.execute(
             "UPDATE stall_checks SET state = ?5, look = ?6, found = ?7, advice = ?8, why = ?9, no_fault = ?11, \
              started_at = CASE WHEN ?5 = 'running' THEN ?10 ELSE started_at END, \
              ended_at = CASE WHEN ?5 IN ('todo', 'running') THEN NULL ELSE ?10 END \
@@ -306,7 +309,13 @@ pub(super) fn write(conn: &mut Connection, w: &StallWrite) -> Result<bool, Store
                 now,
                 i64::from(*no_fault)
             ],
-        )?,
+        )?;
+            // 看完、說沒卡住的那一刻只有這裡：同一筆數這種訊號的誤判，滿了開提醒（重寫同一列不會走到，不會重數）。
+            if n == 1 && *state == State::Done && *look == Some(Look::Fine) {
+                talk(&tx, *now, key.ring)?;
+            }
+            n
+        }
     };
     tx.commit()?;
     Ok(changed == 1)
@@ -499,7 +508,8 @@ fn judge(tx: &Transaction, c: &StallCheck, doer_alive: bool) -> Result<Option<Pl
     }
     // 看的這段時間又動了：判斷時它還安靜，現在已經不是那個狀況。重複同一動作那種響的時候它本來就一直在動，
     // 照這樣判每一列都會被當成又動了、永遠不重做，所以不判（tests/stall_act_flow.rs 的
-    // a_repeat_ring_acts_even_while_it_keeps_moving 守著）。滿 90 分鐘那種還沒有地方會排。
+    // a_repeat_ring_acts_even_while_it_keeps_moving 守著）。做滿幾分鐘那種要抓的正是一直在動卻沒往前走的，
+    // 一樣不判（tests/stall_act_flow.rs 一直有輸出做滿 90 分鐘判卡住那支守著）。
     match k.ring {
         Ring::Quiet => {
             let last: Option<Millis> = tx.query_row(
@@ -517,6 +527,9 @@ fn judge(tx: &Transaction, c: &StallCheck, doer_alive: bool) -> Result<Option<Pl
         (State::Done, Some(Look::Stuck)) => Plan::Stalled(looked_said(c)),
         (State::Done, Some(Look::Fine)) => Plan::Nothing(Action::None),
         (State::Done, Some(Look::Unsure) | None) => Plan::Broken(stop_reason(c, &[])),
+        (State::GaveUp, _) if c.no_fault && unseen_in_a_row(tx, c)? => {
+            Plan::Broken(unseen_reason(c))
+        }
         (State::GaveUp, _) if c.no_fault => Plan::Nothing(Action::Unseen),
         (State::GaveUp, _) => Plan::Broken(stop_reason(c, &[])),
         (State::Capped, _) => Plan::Broken(stop_reason(c, &of_run(tx, k.job, k.run)?)),
@@ -596,13 +609,50 @@ fn looked_said(c: &StallCheck) -> String {
     format!("另一個 AI 看過：{found}{advice}")
 }
 
+/// 同一次執行做滿幾分鐘那種，到這一列為止最近 `UNSEEN_MAX` 回都沒派出去（`no_fault` 的沒看成）：派不出去等於看不出來，
+/// 不停的話擋多久，卡住的 AI 就跑多久。安靜、重複那兩種響的時刻不固定，沒有「連續幾回」，沒派出去照舊不打斷。
+/// 拿掉它 tests/stall_act_flow.rs 連續 3 回沒派出去那支紅。
+fn unseen_in_a_row(tx: &Transaction, c: &StallCheck) -> Result<bool, StoreError> {
+    match c.key.ring {
+        Ring::Long => {}
+        Ring::Quiet | Ring::Repeat => return Ok(false),
+    }
+    let rows = of_run(tx, c.key.job, c.key.run)?;
+    let mut longs: Vec<&StallCheck> = (rows.iter())
+        .filter(|r| r.key.ring == Ring::Long && r.key.mark <= c.key.mark)
+        .collect();
+    longs.sort_by_key(|r| r.key.mark);
+    let last = &longs[longs.len().saturating_sub(UNSEEN_MAX)..];
+    Ok(last.len() == UNSEEN_MAX && (last.iter()).all(|r| r.state == State::GaveUp && r.no_fault))
+}
+
+/// 連續幾回沒派出去、停下等你的原因。
+fn unseen_reason(c: &StallCheck) -> String {
+    // 原因自己帶句號時拿掉，不印成「…了。）」。
+    let why = c
+        .why
+        .as_deref()
+        .unwrap_or("沒寫原因")
+        .trim_end_matches('。');
+    format!(
+        "另一個 AI 連續 {UNSEEN_MAX} 回都沒能去看它有沒有卡住（最近一回：{}，{why}），看不出它有沒有卡住，先停下等你。",
+        ring_said(c)
+    )
+}
+
+/// 為什麼叫它去看，一句白話：有存細節（重複那種寫是什麼動作、回來的開頭；做滿幾分鐘那種寫做滿幾分鐘）就用細節，
+/// 沒有用 `Ring::words`。帶給查的 AI（`stall_round.rs`）與停下原因共用。
+pub fn ring_said(c: &StallCheck) -> String {
+    match (c.key.ring, c.detail.as_deref()) {
+        (Ring::Repeat | Ring::Long, Some(detail)) => detail.to_string(),
+        (Ring::Quiet | Ring::Repeat | Ring::Long, _) => c.key.ring.words().to_string(),
+    }
+}
+
 /// 停下等你時的原因（看不出來、沒看成、看過 3 次又響）。`rows` 是這次執行所有的列（看過 3 次那種列前幾次用）。
 pub fn stop_reason(c: &StallCheck, rows: &[StallCheck]) -> String {
-    // 重複那種寫存下來的細節（是什麼動作、回來的開頭），你不用自己翻紀錄找重複了什麼。
-    let ring = match (c.key.ring, c.detail.as_deref()) {
-        (Ring::Repeat, Some(detail)) => detail,
-        _ => c.key.ring.words(),
-    };
+    // 寫存下來的細節（重複了什麼、做滿幾分鐘），你不用自己翻紀錄。
+    let ring = ring_said(c);
     match c.state {
         State::GaveUp => {
             let why = sentence(Some(c.why.as_deref().unwrap_or("沒寫原因")));
@@ -640,11 +690,12 @@ pub fn before_line(c: &StallCheck) -> Option<String> {
         State::Todo | State::Running | State::Skipped | State::Capped => return None,
     };
     let found = c.found.clone().unwrap_or_default();
-    Some(format!(
-        "{}　{}　{what}　{found}",
-        when(Some(c.at)),
-        c.key.ring.words()
-    ))
+    // 做滿幾分鐘那種的細節只有一句，寫出來分得出是第幾回；重複那種的細節太長，一列一行放不下。
+    let ring = match (c.key.ring, c.detail.as_deref()) {
+        (Ring::Long, Some(detail)) => detail,
+        (Ring::Quiet | Ring::Repeat | Ring::Long, _) => c.key.ring.words(),
+    };
+    Some(format!("{}　{ring}　{what}　{found}", when(Some(c.at))))
 }
 
 /// 給人看的五種（`job show` 歷史、網頁摘要；代號是網頁格式說明那份的正本）。`skipped` 不給人看。
@@ -744,4 +795,287 @@ pub fn panel(rows: &[StallCheck]) -> Option<serde_json::Value> {
         "looked": looked,
         "capped": capped,
     }))
+}
+
+/// 同一種訊號滿幾件不同的執行看完都說沒卡住，才開頁頂提醒找使用者談要不要放寬那個標準。
+/// 使用者 2026-12-31 定：同一種累積滿 3 次才找他談，程式不自己改標準。同一次執行被看幾次都說沒卡住只算一件，
+/// 免得一件特別長的工作自己湊滿。要調就改這裡，`tests/stall_talk.rs` 照這個數演。
+pub const FINE_MAX: usize = 3;
+
+/// 使用者親手停掉的 AI 格子，交給工人滿幾分鐘才記一筆「可能漏抓」。
+/// 為什麼是 15：上線時跟「15 分鐘沒有新動作」那個標準同值，不到這麼久的停掉多半是改主意、不是卡住；
+/// 12-19～12-30 親手停掉的 2 次都不到 1 分鐘，照這條一次都不會記。
+/// 刻意不跟 `worker::stall::QUIET_MIN` 連動：那個標準放寬之後，漏抓照樣從這裡記，才看得出放寬後漏了多少。
+/// 什麼時候調：漏抓記得太雜（多半是使用者改主意停掉的）、或使用者談標準時說要改。
+pub const MISS_MIN: i64 = 15;
+
+/// 頁頂那則原文最長幾個字（照 `chars().count()` 算）：手機上不蓋掉半個畫面，現有的提醒最長也差不多這麼長。
+pub const TALK_MAX: usize = 200;
+
+/// `stall_misses.how` 收的兩種，是 `runs.result` 的其中兩種：halted＝移出本週、cancelled＝放棄。
+/// 跟資料檔的 CHECK 是兩份，`tests/stall_talk.rs` 拿建表句比。
+pub const HOW: [&str; 2] = ["halted", "cancelled"];
+
+/// 原文列誤判最多幾件、漏抓最多幾件；放不下就各減到 1 件（`talk_raw`）。
+const FINES_SHOWN: usize = 5;
+const MISSES_SHOWN: usize = 3;
+
+/// 一筆可能漏抓（`stall_misses` 一列，原文用得到的幾欄）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Miss {
+    pub job: JobId,
+    /// `HOW` 其中一種。
+    pub how: String,
+    pub worked_ms: Millis,
+}
+
+/// 這種訊號上一次「談過」的時刻：那則提醒最後一次被收掉的時間，沒收過是 0。開著的那則不算。
+fn since(tx: &Connection, ring: Ring) -> Result<Millis, StoreError> {
+    Ok(tx.query_row(
+        "SELECT COALESCE(MAX(cleared_at), 0) FROM alerts WHERE kind = ?1 AND subject = ?2",
+        params![ALERT_STALL_FINE, ring.as_str()],
+        |r| r.get(0),
+    )?)
+}
+
+/// 這種訊號談過之後看完說沒卡住的幾件：同一次執行只算一件（時間取最早那列），照時間排，回工作編號。
+fn fines_since(tx: &Connection, ring: Ring, since: Millis) -> Result<Vec<JobId>, StoreError> {
+    let mut stmt = tx.prepare(
+        "SELECT job_id FROM stall_checks WHERE ring = ?1 AND state = 'done' AND look = 'fine' \
+         AND ended_at > ?2 GROUP BY job_id, run ORDER BY MIN(ended_at), job_id, run",
+    )?;
+    let rows = stmt
+        .query_map(params![ring.as_str(), since], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
+fn misses_since(tx: &Connection, since: Millis) -> Result<Vec<Miss>, StoreError> {
+    let mut stmt = tx.prepare(
+        "SELECT job_id, how, worked_ms FROM stall_misses WHERE at > ?1 ORDER BY at, job_id, run",
+    )?;
+    let rows = stmt
+        .query_map([since], |r| {
+            Ok(Miss {
+                job: r.get(0)?,
+                how: r.get(1)?,
+                worked_ms: r.get(2)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
+/// 數這種訊號談過之後的誤判，滿 `FINE_MAX` 件就開或更新那則提醒（開著的只換原文，開始時間不動）；不到就什麼都不做。
+/// 呼叫的一方要在交易裡：列變成看完、說沒卡住的那一筆寫入（`write`），與記了一筆可能漏抓的那一筆（`note_miss`）。
+/// 刻意不處理：看完的時間是巡查那一輪開始時的時刻，那一輪還沒寫進來、你剛好按了〔全部看過〕，這一件會落在收掉之前、不算進新的數。
+/// 只差一輪、頂多少數一件，不值得為它改看完時間的來源。
+fn talk(tx: &Connection, now: Millis, ring: Ring) -> Result<(), StoreError> {
+    let since = since(tx, ring)?;
+    let fines = fines_since(tx, ring, since)?;
+    if fines.len() < FINE_MAX {
+        return Ok(());
+    }
+    let misses = misses_since(tx, since)?;
+    let raw = talk_raw(ring, &fines, &misses);
+    super::writer::set_alert(tx, ALERT_STALL_FINE, ring.as_str(), &raw, now)?;
+    Ok(())
+}
+
+/// 把同一件工作的幾次併成一項，照最後一次出現的先後：（工作編號, 幾次）。
+/// 照最後一次排，`listed` 只留最新幾項時，最新那次誤判所屬的工作才不會因為很早也誤判過一次被擠掉。
+fn grouped(jobs: &[JobId]) -> Vec<(JobId, usize)> {
+    let mut out: Vec<(JobId, usize)> = Vec::new();
+    for &job in jobs {
+        let n = match out.iter().position(|(j, _)| *j == job) {
+            Some(i) => out.remove(i).1 + 1,
+            None => 1,
+        };
+        out.push((job, n));
+    }
+    out
+}
+
+/// 列最新的 `shown` 項，前面還有就開頭寫「…」、結尾寫「等 N 件」。
+fn listed(items: &[String], total: usize, shown: usize) -> String {
+    let skip = items.len().saturating_sub(shown);
+    let body = items[skip..].join("、");
+    if skip == 0 {
+        body
+    } else {
+        format!("…{body}等 {total} 件")
+    }
+}
+
+fn fines_part(fines: &[JobId], shown: usize) -> String {
+    let items: Vec<String> = (grouped(fines).into_iter())
+        .map(|(job, n)| {
+            if n == 1 {
+                format!("#{job}")
+            } else {
+                format!("#{job}（{n} 次）")
+            }
+        })
+        .collect();
+    format!("工作 {}", listed(&items, fines.len(), shown))
+}
+
+fn misses_part(misses: &[Miss], shown: usize) -> String {
+    if misses.is_empty() {
+        return String::new();
+    }
+    let items: Vec<String> = (misses.iter())
+        .map(|m| {
+            let how = if m.how == "halted" {
+                "被移出本週"
+            } else {
+                "被放棄"
+            };
+            format!("#{}（做了 {} 分鐘，{how}）", m.job, m.worked_ms / 60_000)
+        })
+        .collect();
+    let n = misses.len();
+    format!("；同一段時間可能漏抓 {n} 件：{}", listed(&items, n, shown))
+}
+
+/// 提醒裡講的是整種訊號的標準，所以帶門檻的數字（從常數來，標準改了跟著改）；`Ring::words` 是給查的 AI 看的白話，不帶數字。
+pub fn ring_name(ring: Ring) -> String {
+    match ring {
+        Ring::Quiet => format!("{QUIET_MIN} 分鐘沒有新動作"),
+        Ring::Long => format!("每做滿 {LONG_MIN} 分鐘"),
+        Ring::Repeat => format!("同一動作重複 {REPEAT_MIN} 次"),
+    }
+}
+
+/// 頁頂那則的原文（純函式）：一段、不換行、最長 `TALK_MAX` 個字。第一句自己講得通（頁尾只露前 40 字）。
+/// 每件查到什麼不放：在 `stall_checks`，到編輯器談時從資料檔讀。放不下先把漏抓、再把誤判各減到列 1 件，還放不下截斷。
+pub fn talk_raw(ring: Ring, fines: &[JobId], misses: &[Miss]) -> String {
+    let head = format!(
+        "「{}」響了 {} 件都說沒卡住，要不要放寬這個標準？",
+        ring_name(ring),
+        fines.len()
+    );
+    let tail = "。要改到編輯器跟 AI 說；看過按〔全部看過〕，之後重新數。";
+    let tries = [(FINES_SHOWN, MISSES_SHOWN), (FINES_SHOWN, 1), (1, 1)];
+    let mut raw = String::new();
+    for (f, m) in tries {
+        raw = format!(
+            "{head}{}{}{tail}",
+            fines_part(fines, f),
+            misses_part(misses, m)
+        );
+        if raw.chars().count() <= TALK_MAX {
+            return raw;
+        }
+    }
+    let cut: String = raw.chars().take(TALK_MAX - 1).collect();
+    format!("{cut}…")
+}
+
+/// 使用者親手停掉有人看的 AI 格子時，同一筆記一筆可能漏抓；有開著的那則提醒就當場多列這一筆（沒開著的不開）。
+/// `apply.rs` 的 `write` 每次寫入都叫，照這個順序判、任一不成立就回：不是程式送的；這次有收尾成
+/// 被移出本週（歷史有 `Note::Halted`）或放棄（歷史有放棄、而且不是併進別件）的執行；那次是有人看的格子
+/// （`Table::watched`；步驟表讀不出來就不記，不讓停掉失敗）；交給工人滿 `MISS_MIN` 分鐘；看的 AI 沒判過它卡住。
+/// 換回舊版收尾也是放棄，但歷史沒有放棄那筆，所以不算；拿到編輯器改、標成在等外面的事也會叫停，不算。資料檔本身的錯照常往上回，整筆寫入退回。
+pub(super) fn note_miss(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    actor: Actor,
+    trail: &apply::Trail,
+) -> Result<(), StoreError> {
+    if matches!(actor, Actor::Program) {
+        return Ok(());
+    }
+    // 拿到編輯器改、標成在等外面的事也會移出本週叫停，但那是換手、等別的事，不是「可能卡住」。
+    let handed_off = (trail.notes.iter())
+        .any(|n| matches!(n, Note::TakenToEditor { .. } | Note::WaitSet { .. }));
+    let halted = !handed_off && (trail.notes.iter()).any(|n| matches!(n, Note::Halted { .. }));
+    let dropped = (trail.notes.iter()).any(|n| {
+        matches!(
+            n,
+            Note::Dropped {
+                merged_into: None,
+                ..
+            }
+        )
+    });
+    let mut noted = false;
+    for (run, how) in trail.close.iter().map(apply::Close::ended) {
+        let by_hand = (how == HOW[0] && halted) || (how == HOW[1] && dropped);
+        if by_hand && miss_of(tx, now, job, run, how)? {
+            noted = true;
+        }
+    }
+    if !noted {
+        return Ok(());
+    }
+    for ring in Ring::ALL {
+        let open: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM alerts WHERE kind = ?1 AND subject = ?2 AND cleared_at IS NULL)",
+            params![ALERT_STALL_FINE, ring.as_str()],
+            |r| r.get(0),
+        )?;
+        if open {
+            talk(tx, now, ring)?;
+        }
+    }
+    Ok(())
+}
+
+/// 那一次執行該不該記、該就寫一列；回有沒有真的多一列。
+fn miss_of(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    run: u64,
+    how: &str,
+) -> Result<bool, StoreError> {
+    let at: Option<(i64, Option<Millis>, Option<Millis>)> = tx
+        .query_row(
+            "SELECT r.step, r.last_output_at, (SELECT MIN(e.done_at) FROM effects e \
+             WHERE e.job_id = r.job_id AND json_extract(e.effect, '$.kind') = 'run' \
+             AND json_extract(e.effect, '$.run') = r.run) FROM runs r WHERE r.job_id = ?1 AND r.run = ?2",
+            params![job, to_i64(run)],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    // 沒有這次執行的列、還沒交給工人：不算。
+    let Some((step, last, Some(handed))) = at else {
+        return Ok(false);
+    };
+    if now - handed < MISS_MIN * 60_000 {
+        return Ok(false);
+    }
+    // 步驟表讀不出來（凍結內容不見、存壞了）就不記：讀不回表的工作也要放得掉。資料檔本身的錯照常往上回。
+    let table = match checkup::fingerprint_of(tx, job).and_then(|fp| apply::frozen(tx, &fp)) {
+        Ok(f) => f.table,
+        Err(e @ StoreError::Db(_)) => return Err(e),
+        Err(_) => return Ok(false),
+    };
+    if !usize::try_from(step).is_ok_and(|s| table.watched(s)) {
+        return Ok(false);
+    }
+    let stuck: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM stall_checks WHERE job_id = ?1 AND run = ?2 AND look = 'stuck')",
+        params![job, to_i64(run)],
+        |r| r.get(0),
+    )?;
+    if stuck {
+        return Ok(false);
+    }
+    let quiet_from = last.unwrap_or(handed);
+    let n = tx.execute(
+        "INSERT INTO stall_misses (job_id, run, at, how, worked_ms, quiet_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+         ON CONFLICT DO NOTHING",
+        params![
+            job,
+            to_i64(run),
+            now,
+            how,
+            now - handed,
+            (now - quiet_from).max(0)
+        ],
+    )?;
+    Ok(n == 1)
 }

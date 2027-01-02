@@ -17,8 +17,8 @@ mod store_common;
 use foreman::store::schema::{MIGRATIONS, migrate};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    ALERT_ACCOUNT, ALERT_BACKUP, ALERT_CLAUDE_CHECK, ALERT_MODEL, ALERT_PUT_BACK, ALERT_UPGRADE,
-    AlertWrite, StoreError,
+    ALERT_ACCOUNT, ALERT_BACKUP, ALERT_CLAUDE_CHECK, ALERT_MODEL, ALERT_PUT_BACK, ALERT_STALL_FINE,
+    ALERT_UPGRADE, AlertWrite, StoreError,
 };
 use foreman_core::said::{ALERT_KINDS, DEPTH, KNOW, LINE_NAMES, SPANS, TEXT_KINDS};
 use rusqlite::Connection;
@@ -432,6 +432,7 @@ fn program_alerts_refuse_blank_keep_since_and_reopen_as_new() {
         ALERT_MODEL,
         ALERT_PUT_BACK,
         ALERT_BACKUP,
+        ALERT_STALL_FINE,
     ] {
         assert!(ALERT_KINDS.contains(&kind), "{kind} 不在 said.rs 的清單上");
     }

@@ -68,7 +68,8 @@ pub fn share_versions(db: &Path) {
     }
 }
 
-/// 一格真的 AI 的步驟表（同一份對話、最便宜的模型）。
+/// 一格真的 AI 的步驟表（同一份對話、最便宜的模型）。不寫時限，照正式的樣子：有人看的 AI 格子沒有時限，
+/// 改由另一個 AI 每做滿 90 分鐘看一次（`claude_long` 靠這個驗看的 AI 不會把正常在做的判錯）。
 pub fn table() -> String {
     format!(
         r#"title = "一格真的 AI"
@@ -79,7 +80,6 @@ format = 1
 id = "x"
 kind = "ai"
 prompt = "p/a.md"
-timeout_min = 240
 model = "{}"
 "#,
         model()

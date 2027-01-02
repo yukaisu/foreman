@@ -6,7 +6,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { classify, tabCount } from '../js/board.js';
 import { okHere } from '../js/dom.js';
 import { BLOCKED_LABEL, KIND_LABEL } from '../js/text.js';
-import { alertsOf, columnOf, detailOf, effort, FIND_MAX, findOf, hits, judge, keepView, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, noticeCount, QUICK, quotaOf, savedView, statusOf, turnOf, unseen, viewDefault, visible, wrapCountOf } from '../js/work-data.js';
+import { alertsOf, columnOf, detailOf, dueOf, effort, FIND_MAX, findOf, hits, judge, keepView, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, noticeCount, QUICK, quotaOf, savedView, statusOf, turnOf, unseen, viewDefault, visible, wrapCountOf } from '../js/work-data.js';
 import { wrapOf } from '../js/wrap.js';
 
 const tz = 'Asia/Taipei';
@@ -59,6 +59,8 @@ test('每種狀態算成什麼、卡上寫什麼、你要做的寫什麼', () =>
     [{ state: 'waiting', waits_for: { jobs: [], until: day } }, 'wait', '等到某日・12/11', none],
     [{ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: 2 } }, 'wait', '等你通知・剩 2 件事沒處理', '處理剩下的 2 件事'],
     [{ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: -1 } }, 'wait', '等你通知・看過剩下的事', '看過剩下的事再核准'],
+    [{ state: 'waiting', version: 21, waits_for: { jobs: [], until: null, leftovers: null, settled: { left: 1, talking: 0, first: '庫存只顯示有或沒有' } } }, 'need', '需要你處理・1 件談定的事還沒交代（庫存只顯示有或沒有）', '在編輯器貼「接手 1」'],
+    [{ state: 'waiting', version: 21, waits_for: { jobs: [], until: null, leftovers: null, settled: { left: 0, talking: 1, first: '首頁要不要放庫存' } } }, 'need', '需要你處理・還有 1 件還在談（首頁要不要放庫存）', '在編輯器貼「接手 1」；硬要結束，在終端機下 foreman job approve 1 --seen 21'],
     [{ state: 'ai_gone' }, 'run', 'AI 沒在跑', '按重新開始'],
     [{ state: 'working' }, 'run', 'AI 執行中', none],
     // 認得的等法都對不上的：沒給現在時間不判，照舊馬上接著走（停多久的判法見下一支）。
@@ -129,8 +131,8 @@ test('每份假資料：沒結束的每件剛好出現一次（指揮線在那�
     assert.equal(leadsShown(m, pick()).length, leads.length, f);
     const wrap = wrapOf(s);
     const left = wrap ? wrap.count - wrap.jobs.size : 0;
-    // 原本首頁不算開好沒人動過的（要不要做、按開始）與看不出在等什麼的，其他一件不能多、不能少。
-    const untouched = [...m.cards, ...m.leads].filter((c) => ['decide', 'start', 'odd'].includes(c.ask)).length;
+    // 原本首頁不算開好沒人動過的（要不要做、按開始）、看不出在等什麼的與停在收尾談定的事還差交代的，其他一件不能多、不能少。
+    const untouched = [...m.cards, ...m.leads].filter((c) => ['decide', 'start', 'odd', 'settled'].includes(c.ask)).length;
     // 剩事不在頁尾了：要你、自己沒有卡、也沒算在來源卡上的算在〔收尾〕（扣掉做完的結果那部分）。
     const inWrap = wrapCountOf(wrap, leftOnBoard(m)) - (wrap?.done.length ?? 0);
     assert.equal(m.need + m.seen - untouched + noticeCount(s) + inWrap, tabCount(classify(s), left), f);
@@ -437,6 +439,25 @@ test('剩下的事有要你決定的，來源那件算需要你處理；全是 A
   assert.deepEqual([d.status.kind, d.left, d.rows.at(-1).text], ['need', 1, '決定：示意圖要不要換']);
 });
 
+test('停在收尾、談定的事還差交代或還在談：需要你處理，寫差幾件、第一條、要貼哪一句；只剩還在談的才寫硬要結束那行', () => {
+  const settled = (o, more = {}) => job({ state: 'waiting', code: 'C1090', version: 21, ai: { running: false, step: { kind: 'wrap_up', action: null, since: null } }, waits_for: { jobs: [], until: null, leftovers: null, settled: { left: 0, talking: 0, first: '庫存只顯示有或沒有', ...o } }, ...more });
+  const see = (j) => { const s = statusOf(j, { tz }); return [...said(s), s.todo]; };
+  const paste = '在編輯器貼「接手 C1090」';
+  const hard = '；硬要結束，在終端機下 foreman job approve C1090 --seen 21';
+  assert.deepEqual(see(settled({ left: 1 })), ['need', '需要你處理・1 件談定的事還沒交代（庫存只顯示有或沒有）', paste]);
+  assert.deepEqual(see(settled({ left: 3, talking: 2 })), ['need', '需要你處理・3 件談定的事還沒交代（庫存只顯示有或沒有…）', paste], '兩種都有時寫沒交代那句、不寫硬結束');
+  assert.deepEqual(see(settled({ talking: 1 })), ['need', '需要你處理・還有 1 件還在談（庫存只顯示有或沒有）', paste + hard]);
+  assert.deepEqual(see(settled({ talking: 2 })), ['need', '需要你處理・還有 2 件還在談（庫存只顯示有或沒有…）', paste + hard]);
+  // 還沒編到編號的用內部數字，兩處一樣。
+  for (const code of [null, '', '  ']) {
+    assert.equal(statusOf(settled({ talking: 1 }, { id: 7, code }), { tz }).todo, '在編輯器貼「接手 7」；硬要結束，在終端機下 foreman job approve 7 --seen 21', JSON.stringify(code));
+  }
+  // 卡片、件數、右側說明都照這一句。
+  const m = modelOf({ jobs: [settled({ left: 1 })] }, { now, tz });
+  assert.deepEqual([m.need, m.cards[0].kind, m.cards[0].ask, m.cards[0].val], [1, 'need', 'settled', '1 件談定的事還沒交代（庫存只顯示有或沒有）']);
+  assert.equal(detailOf(settled({ left: 1 }), { now, tz }).rows.at(-1).text, paste);
+});
+
 test('收尾那份假資料：603 號卡 3 件，來源已經結束的 3 件不出卡、留給收尾', () => {
   const s = fixtures.find(([f]) => f === 'wrap-up.json')[1].snapshot;
   const wrap = wrapOf(s);
@@ -662,4 +683,41 @@ test('右側說明：看不出在等什麼寫為什麼算異常、你要做的�
   assert.equal(prog.stuck, `等 GitHub 跑自動檢查，${hm} 開始，已經 12 分鐘`);
   const retry = rowsOf(detailOf(job({ ai: { running: true, blocked: null, retry: { action: 'push_branch', attempt: 3, next_at: now + 5 * MIN, after_you: null }, step: { kind: 'program', action: 'push_branch', since: null } } }), { now, tz }));
   assert.match(retry.stuck, /^推分支到 GitHub 時一直回錯：已經試了 3 次，.* 再試一次。$/);
+});
+
+test('截止日照台北日期算：剩 3 天以內、今天、過了才算快到期；不存在的日期與格式不對的不畫', () => {
+  const of = (due) => dueOf(due, now, tz); // now 是台北 2026-12-09 10:00
+  assert.deepEqual(['2026-12-13', '2026-12-12', '2026-12-10', '2026-12-09', '2026-12-07'].map((d) => [of(d).days, of(d).soon, of(d).text]), [
+    [4, false, '剩 4 天（12/13）'], [3, true, '剩 3 天（12/12）'], [1, true, '剩 1 天（12/10）'], [0, true, '今天到期（12/9）'], [-2, true, '過了 2 天（12/7）'],
+  ]);
+  // 台北晚上 11:59 與過了午夜 00:01（UTC 還是同一天）差一天。
+  const at = (h, m) => dueOf('2026-12-12', Date.UTC(2026, 11, 9, h, m), tz).days;
+  assert.deepEqual([at(15, 59), at(16, 1)], [3, 2]);
+  for (const bad of ['2026-02-30', '2026-12-00', '2026-12-32', '2026-13-01', '2026-00-10', '2026/12/10', '', null, undefined, 20261210]) assert.equal(of(bad), null, String(bad));
+});
+
+test('同一組裡截止日近的在前、過了的最前、沒寫的在後；組與組的先後不變', () => {
+  const need = (id, due, o = {}) => job({ id, state: 'needs_you', you: you('merge', { since: now - id * HOUR }), card: { due }, ...o });
+  const seen = (id, due) => need(id, due, { seen_at: now });
+  const other = (id, due) => job({ id, card: { due } });
+  const m = model(
+    other(1, null), other(2, '2026-12-30'), other(3, '2026-12-10'),
+    seen(4, null), seen(5, '2026-12-20'), seen(6, '2026-12-01'),
+    need(7, null), need(8, '2026-12-11'), need(9, null),
+  );
+  assert.deepEqual(m.cards.map((c) => [c.turn, c.id]), [
+    ['new', 8], ['new', 9], ['new', 7],
+    ['seen', 6], ['seen', 5], ['seen', 4],
+    [null, 3], [null, 2], [null, 1],
+  ]);
+});
+
+test('後面幾件在等它：不是正整數的當 0；說明的截止日列三種寫法，兩樣都沒有、結束的工作不寫', () => {
+  assert.deepEqual([2, 0, -1, 1.5, '2', null, undefined].map((behind) => model(job({ card: { behind } })).cards[0].behind), [2, 0, 0, 0, 0, 0, 0]);
+  const row = (card, o = {}) => rowsOf(detail({ card, ...o })).due;
+  assert.equal(row({ due: '2026-12-17', behind: 2 }), '剩 8 天（12/17）・後面 2 件在等它');
+  assert.equal(row({ due: '2026-12-17', behind: 0 }), '剩 8 天（12/17）');
+  assert.equal(row({ due: null, behind: 1 }), '沒填・後面 1 件在等它');
+  assert.equal(row({ due: null, behind: 0 }), undefined);
+  assert.equal(row({ due: '2026-12-17', behind: 2 }, { place: 'done', state: null }), undefined);
 });
