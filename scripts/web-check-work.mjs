@@ -2487,7 +2487,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     return r;
   }
 
-  // 內文裡的產出檔名：點看法裡的檔名，切到〔產出〕顯示那個檔，〔回到清單〕照樣能用（假資料怎麼換見 web-check.mjs 的 fileRefRoutes）。
+  // 內文裡的產出檔名：點看法裡的檔名，切到〔產出〕顯示那個檔，〔返回清單〕照樣能用（假資料怎麼換見 web-check.mjs 的 fileRefRoutes）。
   async function fileRefs(b, width) {
     const r = { bad: [], consoleErrors: [], n: 0 };
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`內文點檔名 寬 ${width}：${what}`); };
@@ -2512,10 +2512,10 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
       await look('card');
       await page.click(ref);
       ok(await there('#wtab-outputs[aria-selected="true"]'), '點了沒切到〔產出〕');
-      ok(await there('.sb button:has-text("回到清單")') && (await page.locator('.sb').innerText()).includes('首頁,1.9'), '沒顯示那個檔的內容');
+      ok(await there('.sb button:has-text("返回清單")') && (await page.locator('.sb').innerText()).includes('首頁,1.9'), '沒顯示那個檔的內容');
       await look('open');
-      await page.click('.sb button:has-text("回到清單")');
-      ok(await there('.sb button[data-button="B65"]'), '按〔回到清單〕沒回到產出清單');
+      await page.click('.sb button:has-text("返回清單")');
+      ok(await there('.sb button[data-button="B65"]'), '按〔返回清單〕沒回到產出清單');
     }
     await finish(p, r);
     return r;
