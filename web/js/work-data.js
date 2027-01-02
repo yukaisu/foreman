@@ -241,7 +241,7 @@ export function dueOf(due, now, tz) {
   const on = dateLabel(due);
   return { days, soon: days <= 3, text: days > 0 ? `剩餘 ${days} 天（${on}）` : days === 0 ? `今日到期（${on}）` : `已逾期 ${-days} 天（${on}）` };
 }
-// 幾件在等它：後端給的整數，不是正整數的當 0。
+// 幾件工作依賴此工作：後端給的整數，不是正整數的當 0。
 const behindOf = (card) => (Number.isInteger(card?.behind) && card.behind > 0 ? card.behind : 0);
 // 說明「截止日」那列：兩樣都沒有回 null（不出這列）；只有人在等也寫，才知道它擋著別件。
 const dueLine = (due, n) => (due || n ? `${due ? due.text : '未設定'}${n ? `・${n} 件工作依賴此工作` : ''}` : null);

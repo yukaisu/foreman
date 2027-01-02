@@ -121,7 +121,7 @@ main{padding-bottom:calc(var(--footh) + 20px)}
 .through .ic{width:12px;height:12px}
 .through.stopped{border-style:dashed;background:none}
 /* 名字不叫 due：rows.js 畫進右側說明的幾段字已經叫 due。
-   截止日框（剩 3 天以內紅底）與「後面 N 件在等它」（沒有框，靠鏈結圖示跟截止日分開） */
+   截止日框（剩 3 天以內紅底）與「N 件工作依賴此工作」（沒有框，靠鏈結圖示跟截止日分開） */
 .dline,.behind{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px 0 6px;border:1px solid var(--edge-3);border-radius:5px;font-size:12px;font-weight:600;color:var(--ink);white-space:nowrap}
 :is(.dline,.behind) .ic{width:12px;height:12px}
 .dline.soon{border-color:#FF9C94;background:#7A2B28;color:#fff}

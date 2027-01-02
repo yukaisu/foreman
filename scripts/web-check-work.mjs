@@ -14,7 +14,7 @@
 //   搬過來的：最上面的提醒寫全文與〔複製〕、頁尾額度、不重新整理也跟著變、重新整理後記得排法與篩選，寬 390 與 1200；截圖 work-moved-*.png
 //   每日整理：〔新〕、停在最新那天、換一天、按反應鈕後重畫、自動送一次看過、Esc 焦點回那顆，寬 390 與 1200；截圖 work-digest-*.png
 //   系統通知：件數、未讀與已讀兩頁、〔標示已讀〕後移到已讀、已讀那則檢視全文再返回清單，寬 390 與 1200；截圖 work-notice-*.png
-//   截止日與依賴此工作的件數：三種排法的字、剩 3 天以內才紅、收著的標題寫幾件即將到期、小卡不寫後面幾件、點開的說明那列，寬 390 與 1200；截圖 work-due-*.png
+//   截止日與依賴此工作的件數：三種排法的字、剩 3 天以內才紅、收著的標題寫幾件即將到期、小卡不寫依賴件數、點開的說明那列，寬 390 與 1200；截圖 work-due-*.png
 //   AI 調查停止原因：卡在執行中那區、寫預計最晚幾點產生結果，點開有失敗卡與〔重試〕，寬 390 與 1200；截圖 work-checking-*.png
 //   尚未建立工作的事項：入口件數、照專案分組、記一句、沒寫字不送、移除、取回後清單跟著變、一條都沒有、不分專案不帶專案、展開、焦點回入口、沒配對按不動，寬 390 與 1280；截圖 work-notes-*.png
 //   原本首頁還在用的六樣：每日整理、步驟表更新、系統通知、收尾、系統提醒全文、帳號額度，在新面板各找得到
@@ -254,7 +254,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
         for (const j of s.jobs) if (j.card) j.card.name = null;
         const [first] = s.jobs;
         // 〔做到好〕的標示也一起擠：開著、停下來、沒按過輪著來。
-        // 截止日框與「後面 N 件」也一起擠：過了、快到期、還早輪著來。
+        // 截止日框與「N 件工作依賴此工作」也一起擠：已逾期、即將到期、還早輪著來。
         s.jobs.forEach((j, i) => { j.card = { ...j.card, name: null, due: ['2026-12-07', '2026-12-11', '2026-12-17'][i % 3], behind: i % 2 ? 12 : 0 }; });
         s.jobs.forEach((j, i) => { j.through = [null, { at: s.at, stopped: null }, { at: s.at, stopped: { why: 'other', raw: null } }][i % 3]; });
         s.jobs.forEach((j, i) => { j.title = i % 2 ? zh : `feat(${'verylongunbrokenword'.repeat(4)}): ${j.title}`; });
@@ -282,13 +282,13 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
-  // 截止日與後面幾件在等它：假資料原本只有 412 有（剩 8 天、1 件），另外塞剩 2 天、過了 1 天，收著的區塊塞快到期與不快到期的各一。
+  // 截止日與依賴件數：假資料原本只有 412 有（剩餘 8 天、1 件），另外塞剩餘 2 天、已逾期 1 天，收著的區塊塞即將到期與還早的各一。
   // 假資料的 now 是台北 12/9。期望值照塞進去的寫，不經過 work-data.js。
   async function dues(b, width) {
     const r = { bad: [], consoleErrors: [], n: 0 };
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`截止日 寬 ${width}：${what}`); };
     const set = { 412: ['2026-12-17', 1], 414: ['2026-12-11', 2], 416: ['2026-12-08', 0], 420: ['2026-12-11', 2], 443: ['2026-12-17', 0], 418: ['2026-12-17', 0], 461: [null, 3] };
-    // 418、461 拿掉類型與進度：卡片最下面那行只剩截止日、只剩「後面 N 件」時，整行照樣要畫。
+    // 418、461 拿掉類型與進度：卡片最下面那行只剩截止日、只剩「N 件工作依賴此工作」時，整行照樣要畫。
     const bare = { 418: 'make', 461: 'result' };
     const box = {
       edit(s) {
@@ -315,16 +315,16 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
           const behind = e.querySelector('.behind');
           return due || behind ? [[Number(e.dataset.id), due?.textContent ?? '', due?.classList.contains('soon') ?? false, behind?.textContent ?? '', e.classList.contains('mini')]] : [];
         }));
-        // 四欄與橫帶收著的是小卡，只寫截止日；分組清單收著的是一列，「後面 N 件」照寫。
+        // 四欄與橫帶收著的是小卡，只寫截止日；分組清單收著的是一列，「N 件工作依賴此工作」照寫。
         const want = Object.keys(set).map(Number).map((id) => {
           const mini = l !== '2' && (id === 420 || id === 443);
           return [id, text[id], soon.includes(id), !mini && set[id][1] ? `${set[id][1]} 件工作依賴此工作` : '', mini];
         });
         const sorted = (rows) => JSON.stringify(rows.sort((x, y) => x[0] - y[0]));
-        if (sorted(got) !== sorted(want)) r.bad.push(`${at}：卡上的截止日與後面幾件該是 ${sorted(want)}，現在 ${sorted(got)}`);
+        if (sorted(got) !== sorted(want)) r.bad.push(`${at}：卡上的截止日與依賴件數該是 ${sorted(want)}，現在 ${sorted(got)}`);
         const reds = await page.$$eval('#main .dline', (els) => els.map((e) => getComputedStyle(e).backgroundColor === 'rgb(122, 43, 40)' ? 1 : 0).reduce((a, b) => a + b, 0));
         if (reds !== soon.length) r.bad.push(`${at}：紅底的截止日框該有 ${soon.length} 個（剩 3 天以內、過了），現在 ${reds}`);
-        // 收著的標題：只有裡面有快到期的那一個寫幾件（420 在等待中；443 剩 8 天，暫停那組不寫）。
+        // 收著的標題：只有裡面有即將到期的那一個寫幾件（420 在等待中；443 剩 8 天，暫停那組不寫）。
         const heads = await page.$$eval('#main .fold', (els) => els.map((e) => [e.querySelector('.soon-n')?.textContent ?? '', !!e.querySelector('[data-id="420"]')]));
         const marked = heads.filter(([t]) => t);
         if (marked.length !== 1 || marked[0][0] !== '・1 件即將到期' || !marked[0][1]) r.bad.push(`${at}：只有裝著 420 的那個收著標題該寫「・1 件即將到期」，現在 ${JSON.stringify(heads)}`);
