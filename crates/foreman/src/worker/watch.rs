@@ -158,8 +158,7 @@ use foreman_core::said::{
 };
 use foreman_core::switch::passed_one_way;
 use foreman_core::table::{
-    Body, CARD_ASK, CI_FILES, CONCLUSION, RUN_CHECKS, Step, Table, Value, WakeSpec, ci_answers,
-    talk_name,
+    Body, CARD_ASK, CI_FILES, RUN_CHECKS, Step, Table, Value, WakeSpec, ci_answers, talk_name,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1823,7 +1822,7 @@ impl<V: Services> Watcher<V> {
             Vec::new()
         };
         if wraps {
-            brief.settle = self.settle_for(job, table, !to_sort.is_empty(), &work)?;
+            brief.settle = self.settle_for(job, !to_sort.is_empty(), &work)?;
         }
         Ok(Order {
             format: FORMAT,
@@ -2183,17 +2182,13 @@ impl<V: Services> Watcher<V> {
 
     /// 最後一格要交代的談定的事（`OrderBrief::settle`）：有還沒交代的、或有要分的話才帶，主線現有主題的全文放進
     /// `foreman-from-user/定過的事.md`（要在 `lessons_for` 之後，它會先刪整個資料夾）。放不進去照帶，題目不提那個檔。
-    /// 有看結論那一關的表（討論、量測）先不帶：AI 交的要等按〔收掉〕才算數，還沒做；照舊停在收尾等人在編輯器補。
+    /// 有看結論那一關的表（討論、量測）照帶：AI 交的先記著，等按〔收掉〕才寫進主線（`store/settle_wait.rs`）。
     fn settle_for(
         &mut self,
         job: JobId,
-        table: &Table,
         sorting: bool,
         work: &Path,
     ) -> Result<Option<OrderSettle>, NoOrder> {
-        if (0..table.steps.len()).any(|i| ask_at(table, i) == Some(CONCLUSION)) {
-            return Ok(None);
-        }
         let later = |e: StoreError| NoOrder::Later(e.to_string());
         let Some((mut settle, text)) = self.reader.settle_brief(job, sorting).map_err(later)?
         else {

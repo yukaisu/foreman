@@ -5071,3 +5071,34 @@ fn row_86_system_commands_that_hang_never_hold_a_round() {
         assert_eq!(r.status(job), Status::Running { step: 0, run: 1 });
     }
 }
+
+/// 有看結論那一關的表（討論、量測）：寫結論那格有還沒交代的條時派工單帶 `settle`，AI 交的等按〔收掉〕才寫；
+/// 沒有談定的事、也沒有要分的話時不帶，派工單跟以前一樣。拿掉 `settle_for` 的早退之前，前半會紅。
+#[test]
+fn settle_at_close_the_conclude_step_is_asked_to_tell() {
+    let table = "format = 17\nname = \"conclude\"\ntitle = \"寫結論\"\nno_changes = true\n\n\
+                 [[step]]\nid = \"conclude\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"handoff\", \"leftovers\"]\n\n\
+                 [[step]]\nid = \"see\"\nkind = \"gate\"\ntitle = \"看結論\"\nask = \"conclusion\"\nreject_to = \"conclude\"\n\n\
+                 [[step]]\nid = \"wrap-up\"\nkind = \"gate\"\ntitle = \"收尾\"\nask = \"wrap_up\"\n";
+    let mut r = rig("settle-close-asked");
+    let job = r.open(table);
+    Connection::open(&r.db)
+        .unwrap()
+        .execute(
+            "INSERT INTO said_sorted (job_id, seq, n, kind, gist, quote, src, said_at, at) \
+             VALUES (?1, 1, 1, 'settled', '只顯示有沒有貨', '只要有沒有貨就好', 'talk:t#1', 5, 5)",
+            [job],
+        )
+        .unwrap();
+    r.tick();
+    let brief = r.order(job, 1).brief.expect("沒有 brief");
+    let settle = brief.settle.expect("寫結論那格沒請它交代");
+    let left: Vec<i64> = settle.left.iter().map(|l| l.n).collect();
+    assert_eq!(left, [1]);
+
+    let mut r = rig("settle-close-none");
+    let job = r.open(table);
+    r.tick();
+    let brief = r.order(job, 1).brief.expect("沒有 brief");
+    assert_eq!(brief.settle, None, "沒有要交代的也帶了");
+}

@@ -59,6 +59,8 @@ test('每種狀態算成什麼、卡上寫什麼、待辦事項寫什麼', () =>
     [{ state: 'waiting', waits_for: { jobs: [], until: day } }, 'wait', '指定日期・12/11', none],
     [{ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: 2 } }, 'wait', '等待通知・2 項遺留事項待處理', '處理 2 項遺留事項'],
     [{ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: -1 } }, 'wait', '等待通知・檢視遺留事項', '檢視遺留事項後核准'],
+    [{ state: 'waiting', version: 21, waits_for: { jobs: [], until: null, leftovers: null, settled: { left: 1, talking: 0, first: '庫存只顯示有或沒有' } } }, 'need', '需要處理・尚有 1 項已定案事項未交代（庫存只顯示有或沒有）', '請在編輯器貼上「接手 1」'],
+    [{ state: 'waiting', version: 21, waits_for: { jobs: [], until: null, leftovers: null, settled: { left: 0, talking: 1, first: '首頁要不要放庫存' } } }, 'need', '需要處理・尚有 1 項仍在討論（首頁要不要放庫存）', '請在編輯器貼上「接手 1」；若要強制結束，請在終端機執行 foreman job approve 1 --seen 21'],
     [{ state: 'ai_gone' }, 'run', 'AI 已停止', '按〔重新開始〕'],
     [{ state: 'working' }, 'run', 'AI 執行中', none],
     // 認得的等法都對不上的：沒給現在時間不判，照舊即將繼續（停多久的判法見下一支）。
@@ -129,8 +131,8 @@ test('每份假資料：沒結束的每件剛好出現一次（指揮線在那�
     assert.equal(leadsShown(m, pick()).length, leads.length, f);
     const wrap = wrapOf(s);
     const left = wrap ? wrap.count - wrap.jobs.size : 0;
-    // 原本首頁不算開好沒人動過的（要不要做、按開始）與無法判定等待原因的，其他一件不能多、不能少。
-    const untouched = [...m.cards, ...m.leads].filter((c) => ['decide', 'start', 'odd'].includes(c.ask)).length;
+    // 原本首頁不算開好沒人動過的（要不要做、按開始）、無法判定等待原因的與停在收尾定案事項還差交代的，其他一件不能多、不能少。
+    const untouched = [...m.cards, ...m.leads].filter((c) => ['decide', 'start', 'odd', 'settled'].includes(c.ask)).length;
     // 剩事不在頁尾了：要你、自己沒有卡、也沒算在來源卡上的算在〔收尾〕（扣掉做完的結果那部分）。
     const inWrap = wrapCountOf(wrap, leftOnBoard(m)) - (wrap?.done.length ?? 0);
     assert.equal(m.need + m.seen - untouched + noticeCount(s) + inWrap, tabCount(classify(s), left), f);
@@ -435,6 +437,25 @@ test('遺留事項有要你決定的，來源那件算需要處理；全是 AI �
   assert.deepEqual([m.need, m.cards[0].left, m.cards[0].age], [1, 1, null]);
   const d = detailOf(ending(), { now, tz, left: wrapped([one], ending()).get(1) });
   assert.deepEqual([d.status.kind, d.left, d.rows.at(-1).text], ['need', 1, '決定：示意圖要不要換']);
+});
+
+test('停在收尾、談定的事還差交代或還在談：需要你處理，寫差幾件、第一條、要貼哪一句；只剩還在談的才寫硬要結束那行', () => {
+  const settled = (o, more = {}) => job({ state: 'waiting', code: 'C1090', version: 21, ai: { running: false, step: { kind: 'wrap_up', action: null, since: null } }, waits_for: { jobs: [], until: null, leftovers: null, settled: { left: 0, talking: 0, first: '庫存只顯示有或沒有', ...o } }, ...more });
+  const see = (j) => { const s = statusOf(j, { tz }); return [...said(s), s.todo]; };
+  const paste = '在編輯器貼「接手 C1090」';
+  const hard = '；硬要結束，在終端機下 foreman job approve C1090 --seen 21';
+  assert.deepEqual(see(settled({ left: 1 })), ['need', '需要你處理・1 件談定的事還沒交代（庫存只顯示有或沒有）', paste]);
+  assert.deepEqual(see(settled({ left: 3, talking: 2 })), ['need', '需要你處理・3 件談定的事還沒交代（庫存只顯示有或沒有…）', paste], '兩種都有時寫沒交代那句、不寫硬結束');
+  assert.deepEqual(see(settled({ talking: 1 })), ['need', '需要你處理・還有 1 件還在談（庫存只顯示有或沒有）', paste + hard]);
+  assert.deepEqual(see(settled({ talking: 2 })), ['need', '需要你處理・還有 2 件還在談（庫存只顯示有或沒有…）', paste + hard]);
+  // 還沒編到編號的用內部數字，兩處一樣。
+  for (const code of [null, '', '  ']) {
+    assert.equal(statusOf(settled({ talking: 1 }, { id: 7, code }), { tz }).todo, '在編輯器貼「接手 7」；硬要結束，在終端機下 foreman job approve 7 --seen 21', JSON.stringify(code));
+  }
+  // 卡片、件數、右側說明都照這一句。
+  const m = modelOf({ jobs: [settled({ left: 1 })] }, { now, tz });
+  assert.deepEqual([m.need, m.cards[0].kind, m.cards[0].ask, m.cards[0].val], [1, 'need', 'settled', '1 件談定的事還沒交代（庫存只顯示有或沒有）']);
+  assert.equal(detailOf(settled({ left: 1 }), { now, tz }).rows.at(-1).text, paste);
 });
 
 test('收尾那份假資料：603 號卡 3 件，來源已經結束的 3 件不出卡、留給收尾', () => {

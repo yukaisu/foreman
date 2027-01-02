@@ -10,6 +10,7 @@
 //!   而且最新那一版記過看過。連使用者本人在終端機下的核准也不收：編輯器裡的 AI 有辦法裝成他下指令。
 //! - 會送出核准的有四處：`apply.rs` 的 `apply_in`（在這裡擋）、`grant.rs` 的 `pass_one`（先給的同意一律過不了這一關）、
 //!   `leftovers.rs` 的 `pass_if_settled`（只收停在收尾的）與 `start_by_itself`（只收停在小修〔開始〕的）。
+//!   `apply_in` 收下這一關時，同一筆把寫結論那格交的去處寫進主線（`closing`、`settle_wait.rs`）。
 //!   多一處時，也要過得了這裡；會讓工作結束的，還要先問 `leftovers.rs` 的 `wrap_up`（談定的事沒交代時不過，見 `settled.rs` 檔頭），
 //!   並加進 `tests/store_settled.rs` 掃原始碼那份名單。
 //!
@@ -116,6 +117,30 @@ pub(in crate::store) fn write_seen(
     )?;
     tx.commit()?;
     Ok(row.version)
+}
+
+/// 最新一版結論是哪一次執行交的；還沒交過是 `None`（`settle_wait::at_close` 用）。
+pub(in crate::store) fn latest_run(
+    conn: &Connection,
+    job: JobId,
+) -> Result<Option<i64>, StoreError> {
+    Ok(latest(conn, job)?.map(|(_, run)| run))
+}
+
+/// 這一筆是停在這一關按〔收掉〕：回交最新一版結論那次執行，收下後要把它交的去處寫進主線；其他是 `None`。
+/// 要在算下一步之前問：收下之後狀態就換了。退回重寫的舊版不是最新那版，永遠不會回到這裡。
+pub(super) fn closing(
+    tx: &Transaction,
+    row: &Loaded,
+    act: &Act,
+) -> Result<Option<i64>, StoreError> {
+    let Event::Approve { run } = act.event else {
+        return Ok(None);
+    };
+    if !stopped_at(tx, row, run, GateKind::Conclusion)? {
+        return Ok(None);
+    }
+    latest_run(tx, act.job)
 }
 
 /// 停在這一關收到核准，卻沒帶他看到的是哪一份、或最新那一版還沒給他看過：回要回的錯；其他是 `None`。

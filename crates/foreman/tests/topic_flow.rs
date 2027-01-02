@@ -223,3 +223,9 @@ fn retrying_after_a_reply_does_not_point_at_a_missing_section() {
 fn settle_at_end_a_discussion_sorts_a_chat_line_when_concluding() {
     take_common::a_chat_line_is_sorted_at_the_end("topic", "talk");
 }
+
+/// 討論寫結論的 AI 交代談定的事：結論最後列出來，網頁按〔收掉〕才寫進去。
+#[test]
+fn settle_at_close_a_discussion_tells_where_and_closing_writes_it() {
+    take_common::a_settled_line_is_told_at_close("topic", "talk");
+}

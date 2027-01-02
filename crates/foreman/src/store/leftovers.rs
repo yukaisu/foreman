@@ -70,6 +70,24 @@ pub(in crate::store) fn wrap_up(conn: &Connection, job: JobId) -> Result<WrapUp,
     })
 }
 
+impl WrapUp {
+    /// 停在收尾時網頁 `waits_for` 那一塊（`web/format/README.md`）；剩事都處理完、也不差交代的（`Open(0)`）回 `None`。
+    /// 逐種列、不寫 `_`：加新種類時這裡編譯不過，網頁才不會把新的那種寫成「馬上接著走」。
+    pub fn waits(&self) -> Option<serde_json::Value> {
+        use serde_json::json;
+        let (leftovers, settled) = match self {
+            Self::Open(0) => return None,
+            Self::NoList => (json!(-1), json!(null)),
+            Self::Open(n) => (json!(n), json!(null)),
+            Self::Settled(p) => (
+                json!(null),
+                json!({"left": p.left, "talking": p.talking, "first": p.first}),
+            ),
+        };
+        Some(json!({"jobs": [], "until": null, "leftovers": leftovers, "settled": settled}))
+    }
+}
+
 /// 換去的那一版沒有收尾關卡、又還有沒處理的：回幾件（不准換）。准換過去的話，最後一格的結果會一直被 `write` 拒，沒有出口。
 pub(super) fn stuck_on(
     tx: &Transaction,
