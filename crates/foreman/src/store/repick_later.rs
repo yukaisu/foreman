@@ -8,6 +8,8 @@
 //! - 新那件的 `came_from` 是空的：〔重新開啟〕順著它認剩下的事、每日整理那一則，記了之後新那件放棄再重新開啟，
 //!   會把原本那件的剩事認成自己的。所以 `chores::again`、`sorted::follow`、`digest::carry`、`point_back` 都不叫。
 //!   新那件被〔重新開啟〕另開的那幾件才填 `came_from`（指新那件），`fixed_for` 順著它往下找，也算同一件。
+//!   往下找只認歷史記著 `Reopened`、從上一件開出來的：補答工作（`prevent.rs` 的 `open_ask`）與外面送進來的也會填
+//!   `came_from`，認進來的話新那件一放棄、巡查開了補答，原本那件就再也另開不了。
 //! - 按了就馬上開始（`Opening::StartNow`）：使用者按下去就是要做。核准計畫、合併照那張表的規則走，沒有放鬆。
 //! - 連按兩下、兩個分頁同時按：寫入只有一條執行緒，先查再寫之間不會插進別的寫入；查到另開的那件還沒結束、選一樣的就回那件。
 //! - 放棄而沒合併過的不給（`picks::where_to`）：沒有改動進過 main，要做就〔重新開啟〕，不多一條路。
@@ -136,19 +138,33 @@ fn open_in(tx: &Transaction, now: Millis, act: &RepickLaterAct) -> Result<Reopen
     })
 }
 
-/// 新那件的標題：`原標題｜改成「新選項」`，太長截原標題那段、加「…」。
+/// 標題裡新選項那段最多幾個字：再長就把原標題整段擠掉，看不出是哪件的重做。
+const PICK_MAX: usize = TITLE_MAX / 2;
+
+/// 新那件的標題：`原標題｜改成「新選項」`，一行、不超過 `TITLE_MAX` 字。選項的換行與連續空白壓成一個空白，
+/// 超過 `PICK_MAX` 字截掉加「…」；還放不下就截原標題那段、加「…」。
 fn title_of(title: &str, picked: &str) -> String {
+    let picked = cut(&flat(picked), PICK_MAX);
     let tail = format!("｜改成「{picked}」");
     let room = TITLE_MAX.saturating_sub(tail.chars().count());
-    let head = match title.chars().count() <= room {
-        true => title.to_string(),
+    format!("{}{tail}", cut(title, room))
+}
+
+/// 換行、tab、連續空白壓成一個空白，去掉頭尾。
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 超過 `max` 字就留前 `max - 1` 字加「…」。
+fn cut(text: &str, max: usize) -> String {
+    match text.chars().count() <= max {
+        true => text.to_string(),
         false => {
-            let mut cut: String = title.chars().take(room.saturating_sub(1)).collect();
+            let mut cut: String = text.chars().take(max.saturating_sub(1)).collect();
             cut.push('…');
             cut
         }
-    };
-    format!("{head}{tail}")
+    }
 }
 
 /// 新那件的說明，照固定格式組；`redo` 是 AI 出題時寫的「選另一個要重做哪一段」，沒寫整句省略。
@@ -194,7 +210,9 @@ pub(in crate::store) fn fixed_for(
            SELECT h.job_id, json_extract(h.note, '$.now_key'), json_extract(h.note, '$.now') FROM history h \
             WHERE h.kind = 'repicked_later' AND json_extract(h.note, '$.from') = ?1 \
               AND json_extract(h.note, '$.question') = ?2 \
-           UNION SELECT j.id, picked.now_key, picked.now_text FROM jobs j JOIN picked ON j.came_from = picked.id) \
+           UNION SELECT j.id, picked.now_key, picked.now_text FROM jobs j JOIN picked ON j.came_from = picked.id \
+            WHERE EXISTS (SELECT 1 FROM history h2 WHERE h2.job_id = j.id AND h2.kind = 'reopened' \
+              AND json_extract(h2.note, '$.from') = picked.id)) \
          SELECT j.id, c.letter || c.num, p.now_key, p.now_text, j.status = 'done' FROM picked p JOIN jobs j ON j.id = p.id \
            LEFT JOIN job_codes c ON c.job_id = j.id \
           WHERE j.place <> 'dropped' AND j.status <> 'cancelled' ORDER BY j.id DESC LIMIT 1";

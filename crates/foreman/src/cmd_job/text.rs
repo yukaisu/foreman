@@ -584,7 +584,7 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             now,
             ..
         } => format!(
-            "從工作 {from} 改選另開：「{}」當時照 AI 的建議選「{}」，改成「{}」",
+            "從工作 {from} 改選另開：「{}」當時選「{}」，改成「{}」",
             plain(text),
             plain(was),
             plain(now)

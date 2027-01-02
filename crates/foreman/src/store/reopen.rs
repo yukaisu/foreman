@@ -135,9 +135,13 @@ fn reopen_in(tx: &Transaction, now: Millis, act: &ReopenAct) -> Result<Reopened,
         return Err(Stop::Failed(StoreError::Refused(Refusal::NotNow)));
     }
     let kept = kept(tx, row.id)?;
-    let table = frozen(tx, &row.fingerprint)?.table;
-    if let Some(no) = copyable(tx, row.id, &kept, &table)? {
+    // 先查不用讀步驟表的兩道，再讀凍結的表查統籌：讀不出來的工作照樣先回「已經併進」。
+    if let Some(no) = blocked(tx, row.id, &kept)? {
         return Err(Stop::No(no.reopen_why()));
+    }
+    let table = frozen(tx, &row.fingerprint)?.table;
+    if table.leads() {
+        return Err(Stop::No(NoCopy::Leads.reopen_why()));
     }
     match never_began(tx, row.id, &job)? {
         Some(from) => take_up(tx, now, act, &row, job, from, &kept),
@@ -202,13 +206,18 @@ pub(super) fn copyable(
     kept: &Kept,
     table: &Table,
 ) -> Result<Option<NoCopy>, StoreError> {
+    if let Some(no) = blocked(tx, id, kept)? {
+        return Ok(Some(no));
+    }
+    Ok(table.leads().then_some(NoCopy::Leads))
+}
+
+/// 三道擋裡不用讀步驟表的兩道：併進別件、步驟表改版的工作。只讀。
+fn blocked(tx: &Connection, id: JobId, kept: &Kept) -> Result<Option<NoCopy>, StoreError> {
     if let Some(into) = kept.merged_into {
         return Ok(Some(NoCopy::MergedInto(into)));
     }
-    if is_upgrade(tx, id)? {
-        return Ok(Some(NoCopy::Upgrade));
-    }
-    Ok(table.leads().then_some(NoCopy::Leads))
+    Ok(is_upgrade(tx, id)?.then_some(NoCopy::Upgrade))
 }
 
 /// 從沒開始過就放棄的：回放棄前的去處。看最後一次放棄記的狀態，加上一格都沒進過。

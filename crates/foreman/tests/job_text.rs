@@ -619,7 +619,7 @@ fn every_history_note_reads_as_a_chinese_line() {
                 now: "Excel".into(),
                 now_key: "xlsx".into(),
             },
-            "從工作 713 改選另開：「匯出成哪種格式？」當時照 AI 的建議選「CSV」，改成「Excel」",
+            "從工作 713 改選另開：「匯出成哪種格式？」當時選「CSV」，改成「Excel」",
         ),
         (
             Note::TakenToEditor { step: 1 },

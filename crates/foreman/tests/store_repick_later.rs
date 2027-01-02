@@ -5,14 +5,17 @@
 //! 這裡只走寫入。
 //! 1. 開出的新那件：專案、主線、類型、風險理由、開工作時填的資料照抄，馬上開始，`came_from` 是空的；標題、目的、說明照固定格式；
 //!    新那件記一筆 `RepickedLater`；原本那件的版本、歷史、題目那一列沒變。
-//! 2. 已另開：選一樣的回同一件、不多開；那件還在做時選別的不收；那件放棄後又能另開；那件放棄後被〔重新開啟〕另開的仍算同一件；
-//!    那件做完後選一樣的不收、選第三個能開。
+//! 2. 已另開：選一樣的回同一件、不多開；那件還在做時選別的不收；那件放棄後又能另開；那件放棄後被〔重新開啟〕另開的仍算同一件，
+//!    巡查替它開的補答不算；那件做完後選一樣的不收、選第三個能開。
 //! 3. 不收的：畫面過期、同一個答案、不在選項、別件的題、不是照建議答的、帶去向的、還沒合併、放棄而沒合併過、
 //!    步驟表改版的工作；什麼都沒寫。〔確定改選〕碰到已合併的也不收。
-//! 4. 做完、沒有 PR 的：說明寫「已經做完」、不寫「已經在 main 上」；太長的標題截原標題那段。
+//! 4. 做完、沒有 PR 的：說明寫「已經做完」、不寫「已經在 main 上」；停在收尾的寫「已經收尾」；合併前改選過的，說明與紀錄寫合併時的答案。
+//! 5. 新那件的標題：太長截原標題那段；選項帶換行壓成一行、太長截選項那段，總長不超過上限。原本那件沒寫風險理由、
+//!    照表會跳過核准計畫的，補「風險照原本那件」那句。
 //!
 //! 保護不到：畫面那一塊與按鈕（面板還沒有「AI 替你決定的」那一塊，另一條線做）；專案不能開、步驟表多要資料的原因
-//! 跟〔重新開啟〕共用同一支（`reopen.rs` 的 `given_now`），在 `store_reopen.rs` 守。
+//! 跟〔重新開啟〕共用同一支（`reopen.rs` 的 `given_now`），在 `store_reopen.rs` 守。併進別件與統籌工作兩道擋走不到：
+//! 併進別件的一定是放棄而沒合併過（先回「放棄」那句），統籌工作沒有 AI 格子會問題；兩道留著是跟〔重新開啟〕共用的同一支。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -21,13 +24,14 @@ mod web_store;
 use foreman::store::said::{Gave, Goes, Said, SaidOption, SaidQuestion};
 use foreman::store::{
     Act, Actor, Check, JobId, Millis, PrSaid, QuestionWrite, Readable, ReopenAct, Reopening,
-    RepickLaterAct, StoreError,
+    RepickLaterAct, StoreError, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Note, Refusal, Status, Why};
+use foreman_core::table::Value as Fact;
 use std::collections::BTreeMap;
 use store_common::{readable, snapshot_of};
-use web_store::{World, ago};
+use web_store::{World, ago, left};
 
 /// 寫計畫 → 實作（在這裡問）→ 推 → 合併那關 → 合併 → 收尾。
 const TABLE: &str = r#"format = 5
@@ -88,6 +92,74 @@ kind = "ai"
 prompt = "p/a.md"
 "#;
 
+/// 停在收尾那關的（沒有 PR）：寫計畫 → 量（在這裡問）→ 收尾。
+const WRAPS: &str = r#"format = 7
+name = "repick-wrap"
+title = "量完收尾"
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["leftovers"]
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
+/// 風險低就跳過核准計畫的：另開時原本那件沒寫風險理由，要補一句才開得成。
+const RISKY: &str = r#"format = 5
+name = "repick-risky"
+title = "風險低跳過核准"
+
+[facts.risk]
+type = "string"
+given = true
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["plan"]
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+reject_to = "plan"
+when = [{ fact = "risk", op = "eq", value = "high" }]
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "wrap"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+/// 巡查替欠答的工作開的補答（`prevent.rs` 的 `open_ask`）用的表。
+const ASK_TABLE: &str = r#"format = 5
+name = "prevent-ask"
+title = "補問"
+
+[[step]]
+id = "ask"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
 const TITLE: &str = "搜尋結果標出暢銷榜的書";
 const ASKED: &str = "「暢銷」照哪一個榜算？";
 
@@ -141,9 +213,14 @@ fn question() -> SaidQuestion {
 }
 
 fn ask(w: &World, id: JobId) -> i64 {
+    ask_said(w, id, question())
+}
+
+/// 在現在這格問 `q` 這一題，回題號。
+fn ask_said(w: &World, id: JobId, q: SaidQuestion) -> i64 {
     let run = w.run(id);
     let said = Said::Gave(Gave {
-        questions: vec![question()],
+        questions: vec![q],
         ..Gave::default()
     });
     w.h.apply(Act {
@@ -206,24 +283,27 @@ fn finish(w: &World, id: JobId) {
         match status(w, id) {
             Status::Ready { .. } => w.event(id, Event::Next, Actor::Program),
             Status::Running { .. } => pass(w, id),
-            Status::WaitingYou { why: Why::Gate, .. } => {
-                let seen = now(w, id).row.version;
-                let run = w.run(id);
-                let check = Check::Pr {
-                    number: 7,
-                    head: Some("a1".to_string()),
-                    approve: true,
-                };
-                w.h.apply(Act {
-                    check: Some(check),
-                    ..Act::new(id, Event::Approve { run }, Actor::Web { seen })
-                })
-                .unwrap();
-            }
+            Status::WaitingYou { why: Why::Gate, .. } => approve(w, id),
             _ => return,
         }
     }
     panic!("走了 30 格還沒結束：{:?}", status(w, id));
+}
+
+/// 合併那關按核准。
+fn approve(w: &World, id: JobId) {
+    let seen = now(w, id).row.version;
+    let run = w.run(id);
+    let check = Check::Pr {
+        number: 7,
+        head: Some("a1".to_string()),
+        approve: true,
+    };
+    w.h.apply(Act {
+        check: Some(check),
+        ..Act::new(id, Event::Approve { run }, Actor::Web { seen })
+    })
+    .unwrap();
 }
 
 /// 走到實作那格在跑。
@@ -566,4 +646,172 @@ fn a_done_job_without_a_pr_says_done_and_long_titles_are_cut() {
     let title = now(&w, cut).row.title;
     assert_eq!(title.chars().count(), 100, "{title}");
     assert!(title.ends_with("…｜改成「全通路週榜」"), "{title}");
+}
+
+fn about(w: &World, id: JobId) -> String {
+    let sql = "SELECT about FROM jobs WHERE id = ?1";
+    w.sql.query_row(sql, [id], |r| r.get(0)).unwrap()
+}
+
+/// 另開的那件放棄後，巡查替它開了補答（`came_from` 也指著它）：補答不是改選的重做，原本那件照樣能另開。
+/// 拿掉 `fixed_for` 往下找時「只認〔重新開啟〕開的」那道，這支會紅。
+#[test]
+fn a_prevent_ask_on_the_dropped_one_is_not_the_redo() {
+    let mut w = World::empty("repick_later_ask");
+    let (id, q) = ended(&mut w, "已合併", TABLE);
+    let new = opened(repick_later(&w, id, q, "b", "a"));
+    drop_job(&w, new);
+    let snap = snapshot_of(ASK_TABLE, "補問");
+    w.publish(snap.clone());
+    let ask = (w.h.open_ask(new, snap).unwrap()).expect("放棄的那件欠答，要開得出補答");
+    let sql = "SELECT came_from FROM jobs WHERE id = ?1";
+    let came: Option<JobId> = w.sql.query_row(sql, [ask], |r| r.get(0)).unwrap();
+    assert_eq!(came, Some(new), "補答也填 came_from，這支才測得到");
+
+    let other = opened(repick_later(&w, id, q, "c", "a"));
+    assert!(other != new && other != ask, "選別的要另開，不被補答擋住");
+    assert_eq!(opened(repick_later(&w, id, q, "c", "a")), other, "連按兩下");
+}
+
+/// 合併前用〔確定改選〕把 a 改成 b，合併後再改成 c：說明與紀錄寫的「當時」是合併時的 b。
+#[test]
+fn repicked_before_merge_then_later_starts_from_what_was_merged() {
+    let mut w = World::empty("repick_later_twice");
+    w.publish(snapshot_of(TABLE, "做一件事"));
+    let id = w.open("已合併", TITLE, TABLE, true);
+    to_code(&w, id);
+    let q = ask(&w, id);
+    due(&w, id, q);
+    w.h.question(QuestionWrite::Repick {
+        job: id,
+        question: q,
+        key: "b".to_string(),
+        now_key: "a".to_string(),
+    })
+    .unwrap();
+    finish(&w, id);
+    w.exec("UPDATE prs SET state = 'merged' WHERE job_id = ?1", [id]);
+
+    let new = opened(repick_later(&w, id, q, "c", "b"));
+    let about = about(&w, new);
+    assert!(
+        about.contains("當時照「全通路週榜」做了；你合併後改成「出版社給的榜」"),
+        "{about}"
+    );
+    let was = (notes(&w, new).into_iter()).find_map(|n| match n {
+        Note::RepickedLater { was, .. } => Some(was),
+        _ => None,
+    });
+    assert_eq!(was.as_deref(), Some("全通路週榜"));
+}
+
+/// 停在收尾那關、沒有 PR 的：說明寫「已經收尾」，不寫「已經在 main 上」。
+#[test]
+fn a_job_wrapping_up_says_wrapped() {
+    let mut w = World::empty("repick_later_wrap");
+    w.publish(snapshot_of(WRAPS, "做一件事"));
+    let id = w.open("收尾", TITLE, WRAPS, true);
+    to_code(&w, id);
+    let q = ask(&w, id);
+    due(&w, id, q);
+    if let Status::Ready { .. } = status(&w, id) {
+        w.event(id, Event::Next, Actor::Program);
+    }
+    // 交一件要使用者處理的剩事，才會停在收尾。
+    let said = Said::Gave(Gave {
+        leftovers: Some(vec![left("榜單說明要不要改", "you", "你看過再決定")]),
+        prevent: Some(Box::new(store_common::no_lesson())),
+        ..Gave::default()
+    });
+    let event = Event::Passed {
+        run: w.run(id),
+        facts: BTreeMap::new(),
+        children: None,
+        report: Report::default(),
+    };
+    w.h.apply(Act {
+        said: Some(said),
+        ..Act::new(id, event, Actor::Program)
+    })
+    .unwrap();
+    if let Status::Ready { .. } = status(&w, id) {
+        w.event(id, Event::Next, Actor::Program);
+    }
+    assert!(
+        matches!(
+            status(&w, id),
+            Status::WaitingYou {
+                why: Why::WrapUp,
+                ..
+            }
+        ),
+        "{:?}",
+        status(&w, id)
+    );
+    let new = opened(repick_later(&w, id, q, "b", "a"));
+    let about = about(&w, new);
+    assert!(about.contains("已經收尾。"), "{about}");
+    assert!(about.contains("你之後改成「全通路週榜」"), "{about}");
+    assert!(!about.contains("main"), "{about}");
+}
+
+/// 原本那件沒寫風險理由、照那張表風險低會跳過核准計畫：新那件補一句「風險照原本那件」才開得成。
+/// 拿掉 `copy_new` 碰到 `NoRiskWhy` 時補 `risk_note` 那段，這支會紅（開不成）；改掉那句的字也會紅。
+#[test]
+fn a_job_without_a_risk_reason_gets_one_written() {
+    let mut w = World::empty("repick_later_risk");
+    w.publish(snapshot_of(RISKY, "做一件事"));
+    let id = w.open_with("風險低", TITLE, RISKY, true, |job| {
+        job.given
+            .insert("risk".to_string(), Fact::Str("low".to_string()));
+        job.brief.risk_why = Words::new("只改一段查詢");
+    });
+    to_code(&w, id);
+    let q = ask(&w, id);
+    due(&w, id, q);
+    finish(&w, id);
+    // 以前開的工作沒有這一格：那時的表不會跳過核准。
+    w.exec(
+        "UPDATE jobs SET risk_why = NULL, version = version + 1 WHERE id = ?1",
+        [id],
+    );
+
+    let new = opened(repick_later(&w, id, q, "b", "a"));
+    let sql = "SELECT risk_why FROM jobs WHERE id = ?1";
+    let why: Option<String> = w.sql.query_row(sql, [new], |r| r.get(0)).unwrap();
+    assert_eq!(
+        why.as_deref(),
+        Some(format!("合併後改選另開 #{id}，風險照原本那件").as_str())
+    );
+}
+
+/// 選項文字帶換行、很長：新標題壓成一行、選項那段截到一半長，原標題還看得到，總長不超過 100 字。
+#[test]
+fn option_text_with_newlines_or_too_long_keeps_the_title_one_line() {
+    let cases = [
+        (
+            "換行",
+            "全通路\n  週榜 ".to_string(),
+            format!("{TITLE}｜改成「全通路 週榜」"),
+        ),
+        (
+            "很長",
+            "長".repeat(150),
+            format!("{TITLE}｜改成「{}…」", "長".repeat(49)),
+        ),
+    ];
+    for (key, text, want) in cases {
+        let mut w = World::empty(&format!("repick_later_title_{key}"));
+        w.publish(snapshot_of(REPORT, "做一件事"));
+        let id = w.open("量測", TITLE, REPORT, true);
+        to_code(&w, id);
+        let mut said = question();
+        said.options[1].text = text;
+        let q = ask_said(&w, id, said);
+        due(&w, id, q);
+        finish(&w, id);
+        let title = now(&w, opened(repick_later(&w, id, q, "b", "a"))).row.title;
+        assert_eq!(title, want, "{key}");
+        assert!(title.chars().count() <= 100, "{key}：{title}");
+    }
 }
