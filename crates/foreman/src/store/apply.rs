@@ -298,14 +298,7 @@ pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Appli
         Err(StoreError::CiOnWeb { job: act.job })
     } else if unseen_start(tx, &row, act)? {
         // 小修的〔開始〕同理：沒帶看到的是哪一份就不收。拿掉 tests/small_fix_flow.rs「指令按〔開始〕」會紅。
-        // 替使用者按的另回代按不收：請他到網頁按也一樣，但原因要跟名單那一道講的同一句。
-        Err(match act.actor {
-            Actor::Spoken { .. } => StoreError::SpokenRefused {
-                job: act.job,
-                why: super::spoken::NOT_LISTED.to_string(),
-            },
-            _ => StoreError::StartOnWeb { job: act.job },
-        })
+        Err(StoreError::StartOnWeb { job: act.job })
     } else if let Some(e) = conclusion::unseen(tx, &row, act)? {
         // 看結論那關：沒帶看到的是哪一份、或那一版還沒給他看過就不收。拿掉 tests/conclusion.rs 會紅。
         Err(e)
@@ -565,17 +558,15 @@ fn unseen_merge(tx: &Transaction, row: &Loaded, act: &Act) -> Result<Option<i64>
         .optional()?)
 }
 
-/// 停在小修的〔開始〕，核准卻沒帶「你看到的是哪一份要改什麼」：只有網頁〔開始〕帶，指令（連你本人在終端機下的）都不收。
-/// 編輯器裡的 AI 有辦法裝成你下指令，而小修之後沒有別的地方再對方向。看的是帶了什麼，理由同 `unseen_merge`。
+/// 停在小修的〔開始〕，核准卻沒帶「你看到的是哪一份要改什麼」：只有網頁〔開始〕與編輯器裡代按的帶，指令（連你本人在終端機下的）都不收。
+/// 編輯器裡的 AI 有辦法裝成你下指令，而小修之後沒有別的地方再對方向；代按另外核對過你在 AI 講完這一份之後親手打的話
+/// （`inbox/spoken.rs`）。看的是帶了什麼，理由同 `unseen_merge`。
 fn unseen_start(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, StoreError> {
     let Event::Approve { run } = act.event else {
         return Ok(false);
     };
-    // 替使用者按的也不收：小修的〔開始〕還不能代按（`spoken::BUTTONS` 是第一道）。
-    // 拿掉 tests/spoken_press.rs「小修的〔開始〕」會紅。
     if let Some(Check::Texts(seen)) = &act.check
         && (seen.iter()).any(|(kind, sha)| kind == "direction" && sha.is_some())
-        && !matches!(act.actor, Actor::Spoken { .. })
     {
         return Ok(false);
     }

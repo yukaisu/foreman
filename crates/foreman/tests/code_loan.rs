@@ -566,7 +566,7 @@ fn nothing_is_dispatched_while_lent() {
 }
 
 /// 在編輯器說了、AI 替他按的（`Actor::Spoken`）也算人送的：停在合併那關拿走，代按〔退回去修〕不收，
-/// 什麼都沒寫、核對過的那一列也沒被算成用掉；不改了之後同一列照收。合併那關代按只准退回（`spoken::BUTTONS`）。
+/// 什麼都沒寫、核對過的那一列也沒被算成用掉；不改了之後同一列照收。
 /// 擋的條件是「不是程式送的」，改成只列網頁、指令兩種時這支會紅。
 #[test]
 fn pressing_for_you_waits_for_the_loan_too() {

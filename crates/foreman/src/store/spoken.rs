@@ -6,6 +6,7 @@
 //! - 核准要 AI 先講過現在這一版：給它看內容時印一張票（`ticket`），內容一變票就對不上。退回不用票，只要那句比這一版晚。
 //! - 沒寫編號的「好」只在那一輪從頭到尾只談這件時才算。別件認得出編號才看得到；AI 只講別件的名稱時看不到。
 //! - 問句、猶豫、附帶條件的字只列常見的，核准才查。寧可多問一次，不猜。退回不查：「先不要動首頁」就是退回的內容。
+//! - 放棄跟核准一樣要票，另外要他說出「放棄」、不帶否定的字（`not_dropping`）：收不回來，拿不準就不收。
 //! - 不收的那句話只講少了什麼，不教怎麼過：教了，AI 多半照著繞過去。
 //!
 //! 擋不到：他手打一段別人說的「可以」；AI 改掉自己這段對話的紀錄（`typed.rs` 檔頭）。
@@ -27,46 +28,87 @@ use std::path::Path;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Button {
     pub action: &'static str,
-    pub at: GateKind,
-    /// 核准那類；不是的是退回去改。
-    pub approves: bool,
+    pub at: At,
+    pub kind: Kind,
 }
 
-const fn approve(action: &'static str, at: GateKind) -> Button {
-    Button {
-        action,
-        at,
-        approves: true,
+/// 三種按法，核對的第三、四步照這個分。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// 核准那類：要票、查猶豫。
+    Approve,
+    /// 退回去改：不要票，只要比這一版晚、說了要改什麼。
+    SendBack,
+    /// 放棄：要票，整則要有「放棄」、不帶否定或要晚點的字（`not_dropping`）。
+    Drop,
+}
+
+impl Kind {
+    /// 要 AI 先看、帶票來的那兩種。
+    pub fn needs_ticket(self) -> bool {
+        matches!(self, Kind::Approve | Kind::Drop)
     }
 }
 
-const fn send_back(action: &'static str, at: GateKind) -> Button {
+/// 這件現在在哪，能按的照這個認（算法在 `inbox/spoken.rs` 的 `where_now`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum At {
+    /// 停在這一種關卡。
+    Gate(GateKind),
+    /// 停在合併那格、缺的只是他按〔合併〕：那時不是關卡（`Seen::needs_merge_press`）。
+    MergeStop,
+    /// 卡上畫著〔放棄〕（面板 B23 那列會出現）。
+    Card,
+}
+
+const fn approve(action: &'static str, at: At) -> Button {
     Button {
         action,
         at,
-        approves: false,
+        kind: Kind::Approve,
+    }
+}
+
+const fn send_back(action: &'static str, at: At) -> Button {
+    Button {
+        action,
+        at,
+        kind: Kind::SendBack,
+    }
+}
+
+const fn give_up(action: &'static str, at: At) -> Button {
+    Button {
+        action,
+        at,
+        kind: Kind::Drop,
     }
 }
 
 /// 不在這裡的一律不收。
-/// `direction_ok` 停在 `ConfirmStart` 是小修的〔開始〕：按了就開始改程式，不在這裡。`direction_change` 在那一關
-/// 是退回去重寫、不是取消，所以收。
+/// `direction_ok` 停在 `ConfirmStart` 是小修的〔開始〕：按了就開始改程式，跟別的核准一樣要先看、講過這一版。
+/// `direction_change` 在那一關是退回去重寫、不是取消。
+/// 〔做到好〕這類按一次就一路放行的不在這裡。
 pub const BUTTONS: &[Button] = &[
-    approve("direction_ok", GateKind::ConfirmDirection),
-    approve("mockup_accept", GateKind::Mockup),
-    approve("plan_approve", GateKind::ApprovePlan),
-    send_back("direction_change", GateKind::ConfirmDirection),
-    send_back("direction_change", GateKind::ConfirmStart),
-    send_back("mockup_comment", GateKind::Mockup),
-    send_back("plan_return", GateKind::ApprovePlan),
-    send_back("pr_return", GateKind::Merge),
+    approve("direction_ok", At::Gate(GateKind::ConfirmDirection)),
+    approve("direction_ok", At::Gate(GateKind::ConfirmStart)),
+    approve("mockup_accept", At::Gate(GateKind::Mockup)),
+    approve("plan_approve", At::Gate(GateKind::ApprovePlan)),
+    approve("pr_merge", At::Gate(GateKind::Merge)),
+    approve("pr_merge", At::MergeStop),
+    give_up("place_drop", At::Card),
+    send_back("direction_change", At::Gate(GateKind::ConfirmDirection)),
+    send_back("direction_change", At::Gate(GateKind::ConfirmStart)),
+    send_back("mockup_comment", At::Gate(GateKind::Mockup)),
+    send_back("plan_return", At::Gate(GateKind::ApprovePlan)),
+    send_back("pr_return", At::Gate(GateKind::Merge)),
 ];
 
-/// 名單外的按鈕、停在名單外的關卡（含小修的〔開始〕）不收時的原因。
+/// 名單外的按鈕、停在名單外的關卡不收時的原因。
 pub const NOT_LISTED: &str = "這一關不能代按";
 
-/// 停在 `at` 這一關時，`action` 這顆能不能替他按。
-pub fn button(action: &str, at: GateKind) -> Option<&'static Button> {
+/// 停在 `at` 時，`action` 這顆能不能替他按。
+pub fn button(action: &str, at: At) -> Option<&'static Button> {
     BUTTONS.iter().find(|b| b.action == action && b.at == at)
 }
 
@@ -179,7 +221,7 @@ pub fn check<'a>(ask: &Ask<'a>) -> Result<&'a Message, No> {
     let said = said.max_by_key(|m| scene.at(m)).ok_or(No::NotHis)?;
     let (at, text) = (scene.at(said), his(&said.text));
     // 三、講的是現在這一版。
-    let told = if ask.button.approves {
+    let told = if ask.button.kind.needs_ticket() {
         if ask.ticket != Some(ask.now) {
             return Err(No::Changed);
         }
@@ -189,13 +231,14 @@ pub fn check<'a>(ask: &Ask<'a>) -> Result<&'a Message, No> {
     } else {
         None
     };
-    // 四、核准的不是問句、沒有猶豫；退回的說了別的話。
-    if ask.button.approves {
-        if unsure(&text) {
-            return Err(No::Unsure);
-        }
-    } else if nothing_said(&text, ask.job, ask.code) {
-        return Err(No::Nothing);
+    // 四、核准的不是問句、沒有猶豫；放棄的說了放棄、沒帶否定；退回的說了別的話。
+    let no = match ask.button.kind {
+        Kind::Approve => unsure(&text).then_some(No::Unsure),
+        Kind::Drop => not_dropping(&text).then_some(No::Unsure),
+        Kind::SendBack => nothing_said(&text, ask.job, ask.code).then_some(No::Nothing),
+    };
+    if let Some(no) = no {
+        return Err(no);
     }
     // 五、說得出是哪一件。
     let named = ask.code.is_some_and(|c| codes(&text).any(|n| n == c));
@@ -255,14 +298,15 @@ fn only_this(ask: &Ask, said: &Message, at: Millis, text: &str, told: Option<Mil
         return false;
     }
     // 退回沒有票：最近談的那件要是這件。
-    ask.button.approves || last_command_is_this(ask, at, &other)
+    ask.button.kind.needs_ticket() || last_command_is_this(ask, at, &other)
 }
 
-/// 這張票跟現在的是同一件；核准還要同一顆、同一份內容。
+/// 這張票跟現在的是同一件；要票的還要同一顆、同一份內容。
 fn same_page(ticket: &str, ask: &Ask) -> bool {
     let name = |t: &str| t.split('-').next().map(str::to_string);
     let sha = |t: &str| t.rsplit('-').next().map(str::to_string);
-    name(ticket) == name(ask.now) && (!ask.button.approves || sha(ticket) == sha(ask.now))
+    let needs = ask.button.kind.needs_ticket();
+    name(ticket) == name(ask.now) && (!needs || sha(ticket) == sha(ask.now))
 }
 
 /// `before` 之前最近一道提到工作的 `foreman job` 指令，提到的是這件、沒有別件。
@@ -301,6 +345,51 @@ fn unsure(text: &str) -> bool {
     let asked = text.replace("沒什麼", "");
     ASKING.iter().any(|w| asked.contains(w))
         || (UNSURE.iter().chain(NOT_YES)).any(|w| text.contains(w))
+}
+
+/// 放棄要說的字。
+const DROP: &str = "放棄";
+/// 「放棄」前面的這幾種講法是在說不要這件，不是不要放棄：拿掉再看剩下的。長的放前面，先拿掉。
+const DROP_PHRASES: &[&str] = &["不要做了", "不要了", "不做了", "不用了", "不需要了"];
+/// 拿掉上面那幾種之後，還有任一個就算帶否定。看單字不看詞：一個詞一個詞補，總有換個講法漏掉的
+/// （「不要放棄」「不用放棄」「不放棄」「沒有要放棄」「無需放棄」「勿放棄」）。簡體的「没」也算。
+/// 代價是「沒問題，放棄」「無所謂，放棄」這種也擋，他多說一次。
+const DROP_NOT: &[char] = &[
+    '不', '沒', '没', '別', '别', '免', '甭', '無', '无', '勿', '莫', '毋', '未', '休',
+];
+/// 英文的否定字（整個字、不分大小寫，全形先換成半形）。`can't`、`won't`、`don't` 先把 `n't` 換成 ` not` 再拆字，
+/// 不單認 `t`：「T418 放棄」的 T 是編號。
+const DROP_NOT_EN: &[&str] = &[
+    "no", "not", "dont", "cannot", "never", "nope", "stop", "wait",
+];
+/// 要晚點或捨不得：「明天再放棄」「放棄之前先跟我講」「放棄太可惜了」「暫緩放棄」。
+const DROP_LATER: &[&str] = &[
+    "再", "留", "晚", "之前", "以前", "可惜", "太早", "暫緩", "稍後", "改天", "下週", "下周",
+    "下次", "以後",
+];
+/// 附條件或在選：「如果 CI 一直紅就放棄」「放棄還是繼續」「放棄或繼續做」。
+const DROP_IF: &[&str] = &["如果", "要是", "假如", "萬一", "的話", "還是", "或"];
+
+/// 放棄時不算答應：沒說「放棄」；拿掉「放棄」前面的「不要了」這類之後，在問、猶豫，或帶否定、要晚點、附條件或在選的字。
+/// 只擋得到字面上的，「明天處理掉」這種意思上的擋不到。
+fn not_dropping(text: &str) -> bool {
+    let Some(at) = text.find(DROP) else {
+        return true;
+    };
+    let (head, tail) = text.split_at(at);
+    let head = (DROP_PHRASES.iter()).fold(head.to_string(), |h, p| h.replace(p, ""));
+    let rest = format!("{head}{tail}");
+    let half: String = rest.chars().map(super::apply::chore_home::half).collect();
+    let half = half
+        .to_ascii_lowercase()
+        .replace('’', "'")
+        .replace("n't", " not");
+    let mut english = half.split(|c: char| !c.is_ascii_alphabetic());
+    let english_no = english.any(|w| DROP_NOT_EN.contains(&w));
+    unsure(&rest)
+        || rest.contains(DROP_NOT)
+        || english_no
+        || (DROP_LATER.iter().chain(DROP_IF)).any(|w| rest.contains(w))
 }
 
 /// 退回時他只叫了這件、沒說要改什麼：拿掉開場的「接手」這類字之後，剩下的只有編號
@@ -385,7 +474,7 @@ fn open_here(conn: &Connection, named: Named) -> rusqlite::Result<Option<bool>> 
     found.optional()
 }
 
-/// 停在哪一種關卡；沒停在關卡、讀不出步驟表、沒標種類是 `None`。名單（`button`）照這個認。
+/// 停在哪一種關卡；沒停在關卡、讀不出步驟表、沒標種類是 `None`。名單（`button`）的 `At::Gate` 照這個認。
 pub fn gate_of(r: &Readable) -> Option<GateKind> {
     let Status::WaitingYou {
         step,
