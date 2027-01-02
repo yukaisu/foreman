@@ -2761,9 +2761,11 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
         await tap(() => page.mouse.click(...mid));
         ok((await page.locator('#drawer .reason').count()) > 0, '按第一下沒跳出原因框');
         await tap(() => page.mouse.click(...mid));
+        ok((await page.textContent('#drawer .dfoot')).includes('先寫一句原因再送'), '沒寫原因按第二下，沒看到「先寫一句原因再送」');
         await tap(() => page.click('#drawer .reason button:has-text("取消")'));
         await tap(() => page.mouse.click(...mid));
         ok(new Set(tops).size === 1, `按、空白再按、取消、再按，離頂端 ${tops.join('、')}，該都一樣`);
+        ok(!(await page.textContent('#drawer .dfoot')).includes('先寫一句原因再送'), '取消後再按，還看得到上次的「先寫一句原因再送」');
         const under = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('[data-button]')?.textContent ?? document.elementFromPoint(x, y)?.className, mid);
         ok(under === '確定放棄？', `原地第二下按到的是「${under}」，該是〔確定放棄？〕`);
         ok(p.presses.n === sent0, `沒寫原因，假後端卻收到 ${p.presses.n - sent0} 次`);
@@ -3308,7 +3310,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
   }
 
   // 寫原因的框（寬 1200）：trouble 失敗那件〔放棄〕第一下出框、〔取消〕收回、沒寫字第二下不送且按鈕不移、寫字後〔確定放棄？〕送一次。
-  // normal 470〔放棄〕按、空白再按、取消、再按，按鈕離頂端都一樣、取消後不留上次的提醒、滑鼠底下是〔確定放棄？〕；底部先留著別顆沒成功那行字時再走一次。
+  // normal 470〔放棄〕按、空白再按、取消、再按由「按第一下不移位 放棄」查（三種視窗，含底部先留著別顆沒成功那行字）。
   // 原因框開著時收到新的一件，按鈕與框都不動。
   async function reasonBox(b) {
     const r = { bad: [], consoleErrors: [], n: 0, pages: [] };
@@ -3338,37 +3340,13 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
       ok(await page.waitForSelector('#drawer .res[data-result="ok"]', { timeout: 5000 }).then(() => true, () => false), '寫了原因按〔確定放棄？〕後沒出現成功的結果字');
       ok((await a.count(1)) === 1, `寫了原因按〔確定放棄？〕，假後端共收到 ${a.sent.n} 次，該是 1 次`);
 
-      // 按、空白再按、取消、再按：按鈕從頭到尾不動，新開的框裡沒有上次那句，原地還是〔確定放棄？〕。下面還留著別顆「沒成功」那行字時也一樣。
-      for (const left of [false, true]) {
-        const at = `470${left ? '（下面留著別顆的字）' : ''}`;
-        const p = await twice(b, 'normal', 'B23', (j) => j.id === 470, r, { before: (pg) => pg.route('**/api/press*', (q) => (left && q.request().postDataJSON()?.button === 'B57' ? q.fulfill({ json: { format: 4, ok: false, error: 'server', raw: '先前那顆沒成功' } }) : q.fallback())) });
-        const pg = p.page;
-        if (left) {
-          await pg.click('#drawer [data-button="B57"]');
-          ok(await pg.waitForSelector('#drawer .res[data-result="bad"]', { timeout: 5000 }).then(() => true, () => false), `${at}〔開始〕沒成功那行沒出現，這條等於沒驗`);
-        }
-        await showDrop(pg);
-        const tops = [await top(pg)];
-        const q = await pg.locator(drop).boundingBox();
-        const mid = [q.x + q.width / 2, q.y + q.height / 2];
-        const tap = async (go) => { await p.pass(CONFIRM_GAP_MS + 100); await go(); await pg.waitForSelector(drop); tops.push(await top(pg)); };
-        await tap(() => pg.mouse.click(...mid));
-        await tap(() => pg.mouse.click(...mid));
-        ok((await pg.textContent('#drawer .dfoot')).includes('先寫一句原因再送'), `${at} 沒寫原因按第二下，沒看到「先寫一句原因再送」`);
-        await tap(() => pg.click(`${box} button:has-text("取消")`));
-        await tap(() => pg.mouse.click(...mid));
-        ok(new Set(tops).size === 1, `${at}〔放棄〕：按、空白再按、取消、再按，離頂端 ${tops.join('、')}，該都一樣`);
-        ok(!(await pg.textContent('#drawer .dfoot')).includes('先寫一句原因再送'), `${at} 取消後再按，還看得到上次的「先寫一句原因再送」`);
-        const under = await pg.evaluate(([x, y]) => document.elementFromPoint(x, y)?.textContent, mid);
-        ok(under === '確定放棄？', `${at} 取消後再按，滑鼠底下是「${under}」`);
-      }
-
-      // 開著原因框時收到新的一件：按鈕與框都不動。原本分框在按鈕上面、下面兩種；新面板〔更多〕裡的原因框只排在按鈕下面一種。
+      // 開著原因框時收到新的一件：按鈕與框都不動。原本分框在按鈕上面、下面兩種；新面板〔更多〕裡的原因框只排在按鈕上面一種。
+      // 按、空白再按、取消、再按，按鈕從頭到尾不動，由「按第一下不移位 放棄」查。
       const n = await twice(b, 'normal', 'B23', (j) => j.id === 471, r);
       await (await showDrop(n.page)).click();
       const spot = async () => [(await n.page.locator(drop).boundingBox()).y, (await n.page.locator(box).boundingBox()).y].map(Math.round);
       const was2 = await spot();
-      ok(was2[1] > was2[0], `原因框一開始不在按鈕下面（按鈕 ${was2[0]}、框 ${was2[1]}），這條要照新的排法改`);
+      ok(was2[1] < was2[0], `原因框一開始不在按鈕上面（按鈕 ${was2[0]}、框 ${was2[1]}），這條要照新的排法改`);
       n.box.edit = (s) => { s.jobs.push({ ...structuredClone(s.jobs.find((j) => j.id === 472)), id: 9999 }); };
       await changed(n.page, n.box);
       ok((await n.page.locator('#main [data-id="9999"]').count()) > 0, '開著原因框：新的那件沒畫出來，這條等於沒驗');
@@ -3383,7 +3361,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
   }
 
   // 〔做到好〕（寬 845、1920）：normal 三件（還沒開始、停在示意圖、小修）第一下寫會發生什麼（照規格原句另寫一份，不 import）、正常字色，
-  //   前面的按鈕不移位、沒有橫向捲動；連點兩下不送、停一下再按送一次；送出後在原位置再點一下按不到〔停〕；〔停〕一下就送。
+  //   沒有橫向捲動（前面的按鈕不移位由「按第一下不移位 做到好」查）；連點兩下不送、停一下再按送一次；送出後在原位置再點一下按不到〔停〕；〔停〕一下就送。
   //   trouble 461 開著、465 停在合併：原因在按鈕上面、正常字色；from-store「登入頁多一顆記住我」按〔退回去修〕的回覆說做到好停了。
   //   子工作：421 掛到 430 底下、465 掛到 461 底下，打開那張卡照樣按得到、寫得出停下的原因。
   async function through(b, width) {
@@ -3391,15 +3369,13 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`做到好 寬 ${width}：${what}`); return yes; };
     const b83 = '#drawer [data-button="B83"]';
     const thru = '#drawer .acts .thru';
-    // 〔做到好〕前面那幾顆各在哪、確認句寫什麼、什麼字色。
+    // 〔做到好〕的字、確認句寫什麼、什麼字色。
     const look = (page) => page.evaluate(() => {
-      const all = [...document.querySelectorAll('#drawer .acts > *')];
       const me = document.querySelector('#drawer [data-button="B83"]');
       const due = document.querySelector('#drawer .fa .due.pop');
       const ink = getComputedStyle(document.querySelector('#drawer .drawer')).color;
       return {
         text: me?.textContent, red: !!me?.classList.contains('confirm'),
-        before: all.slice(0, all.indexOf(me)).map((e) => { const q = e.getBoundingClientRect(); return [e.textContent, Math.round(q.left), Math.round(q.top)]; }),
         due: due?.textContent ?? null, plain: due ? getComputedStyle(due).color === ink : null,
         wide: document.documentElement.scrollWidth > document.documentElement.clientWidth,
       };
@@ -3426,7 +3402,6 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
         ok(got.text === '確定做到好？' && got.red, `${id} 按第一下變成「${got.text}」${got.red ? '' : '、沒變紅'}`);
         ok(got.due === want, `${id} 的確認句是「${got.due}」，該是「${want}」`);
         ok(got.plain, `${id} 的確認句不是正常字色`);
-        ok(was.before.length && JSON.stringify(got.before) === JSON.stringify(was.before), `${id} 按第一下前面的按鈕移位了：${JSON.stringify(was.before)} → ${JSON.stringify(got.before)}`);
         ok(!got.wide, `${id} 按第一下之後有橫向捲動`);
         ok((await p.count(0)) === 0, `${id} 按一下就送了 ${p.sent.n} 次`);
         await snap(p.page.locator('#drawer .drawer'), { path: join(out, `work-through-${id}-sure-${width}.png`) });
