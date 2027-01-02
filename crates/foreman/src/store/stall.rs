@@ -803,7 +803,10 @@ pub fn panel(rows: &[StallCheck]) -> Option<serde_json::Value> {
 pub const FINE_MAX: usize = 3;
 
 /// 使用者親手停掉的 AI 格子，交給工人滿幾分鐘才記一筆「可能漏抓」。
+/// 為什麼是 15：上線時跟「15 分鐘沒有新動作」那個標準同值，不到這麼久的停掉多半是改主意、不是卡住；
+/// 12-19～12-30 親手停掉的 2 次都不到 1 分鐘，照這條一次都不會記。
 /// 刻意不跟 `worker::stall::QUIET_MIN` 連動：那個標準放寬之後，漏抓照樣從這裡記，才看得出放寬後漏了多少。
+/// 什麼時候調：漏抓記得太雜（多半是使用者改主意停掉的）、或使用者談標準時說要改。
 pub const MISS_MIN: i64 = 15;
 
 /// 頁頂那則原文最長幾個字（照 `chars().count()` 算）：手機上不蓋掉半個畫面，現有的提醒最長也差不多這麼長。
@@ -879,14 +882,16 @@ fn talk(tx: &Connection, now: Millis, ring: Ring) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// 把同一件工作的幾次併成一項，照第一次出現的先後：（工作編號, 幾次）。
+/// 把同一件工作的幾次併成一項，照最後一次出現的先後：（工作編號, 幾次）。
+/// 照最後一次排，`listed` 只留最新幾項時，最新那次誤判所屬的工作才不會因為很早也誤判過一次被擠掉。
 fn grouped(jobs: &[JobId]) -> Vec<(JobId, usize)> {
     let mut out: Vec<(JobId, usize)> = Vec::new();
     for &job in jobs {
-        match out.iter_mut().find(|(j, _)| *j == job) {
-            Some((_, n)) => *n += 1,
-            None => out.push((job, 1)),
-        }
+        let n = match out.iter().position(|(j, _)| *j == job) {
+            Some(i) => out.remove(i).1 + 1,
+            None => 1,
+        };
+        out.push((job, n));
     }
     out
 }

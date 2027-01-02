@@ -345,7 +345,7 @@ fn seen_all_starts_the_count_over() {
 }
 
 /// 原文（純函式）：三種訊號第一句（到「？」）都在 40 字內；最壞的假資料整則不超過 `TALK_MAX`；
-/// 多了寫「等 N 件」；同一件的幾次併成一項。
+/// 多了寫「等 N 件」；同一件的幾次併成一項，照最後一次排。
 #[test]
 fn talk_raw_fits() {
     let big: Vec<JobId> = (0..9).map(|i| 9_999_000 + i).collect();
@@ -377,6 +377,9 @@ fn talk_raw_fits() {
     assert!(talk_raw(Ring::Long, &big, &[]).starts_with("「每做滿 90 分鐘」"));
     let raw = talk_raw(Ring::Quiet, &[7, 7, 8], &[]);
     assert!(raw.contains("工作 #7（2 次）、#8。"), "{raw}");
+    // 最新一件是很早也誤判過的 #1：照最後一次排，列最新幾項時 #1 不會被擠掉。
+    let raw = talk_raw(Ring::Quiet, &[1, 2, 3, 4, 5, 6, 1], &[]);
+    assert!(raw.contains("#6、#1（2 次）等 7 件"), "{raw}");
     let one = Miss {
         job: 80,
         how: "halted".to_string(),
