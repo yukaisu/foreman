@@ -842,6 +842,25 @@ impl Reader {
             .collect()
     }
 
+    /// 放棄了、從 `before` 或更早就放棄，而且收尾第一段已經存好（`todo` 又有幾點刪）的工作，欄位與排法同 `stopped_before`。
+    /// 放棄的時間看 `place_since`（變成放棄那一筆寫的）。收尾卡住、再試中、還沒存好的不算：收尾出狀況或程式還沒存走。
+    pub fn dropped_saved_before(
+        &self,
+        before: Millis,
+    ) -> Result<Vec<(JobId, String, Millis)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT j.id, j.created_at FROM jobs j JOIN tidies t ON t.job_id = j.id
+               WHERE j.place = 'dropped' AND j.place_since <= ?1
+                 AND t.state = 'todo' AND t.delete_at IS NOT NULL ORDER BY j.id",
+        )?;
+        let rows = stmt
+            .query_map([before], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<(JobId, Millis)>, _>>()?;
+        (rows.into_iter())
+            .map(|(id, at)| Ok((id, label(id, code_of(&self.conn, id)?.as_deref()), at)))
+            .collect()
+    }
+
     /// `local_repo` 提醒開著、但專案沒登記了或沒有遠端的那幾個名字。
     pub fn stray_local_alerts(&self) -> Result<Vec<String>, StoreError> {
         let mut stmt = self.conn.prepare(

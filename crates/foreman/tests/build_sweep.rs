@@ -1,4 +1,4 @@
-//! 工作停著等你滿 2 小時，兩份程式碼的編譯結果會清掉；其他的一個檔都不動。
+//! 工作停著等你滿 2 小時、或放棄滿 2 小時且收尾已經存好，兩份程式碼的編譯結果會清掉；其他的一個檔都不動。
 //!
 //! 邊界：真的資料檔、真的資料夾與 git；時間用傳的。`/proc` 多半換成假的資料夾，另有一支看真的。
 //! 歸屬記號 `j<工作>.owner` 是這裡手寫的；真的由 `worker/watch.rs` 寫，`tests/watch_tick.rs` 守。
@@ -18,7 +18,7 @@ mod workspace_common;
 
 use foreman::build_sweep::{BuildSweep, IDLE, LOOK, TRASH};
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, JobId, Millis, Move, Shelf, WaitOn, WaitWrite};
+use foreman::store::{Actor, JobId, Millis, Move, Shelf, TidyState, TidyWrite, WaitOn, WaitWrite};
 use foreman::workspace::Places;
 use foreman_core::decide::Event;
 use rusqlite::Connection;
@@ -138,6 +138,37 @@ impl Rig {
         assert_eq!(n, 1, "{sql}");
     }
 
+    /// 一件停在核准的，放棄掉；`saved` 時收尾第一段也做完了（存好、記了幾點刪）。
+    fn dropped(&self, saved: bool) -> JobId {
+        let job = self.waiting();
+        drop_job(&self.h(), job, "不做了", P).unwrap();
+        if saved {
+            self.tidy(job, TidyState::Todo);
+        }
+        job
+    }
+
+    /// 照收尾工人的寫法記一筆；`todo` 時帶存好之後那句與一天後刪。
+    fn tidy(&self, job: JobId, state: TidyState) {
+        let kept = (state == TidyState::Todo).then(|| ("存好了".to_string(), LONG_AFTER * 2));
+        let w = TidyWrite {
+            job,
+            state,
+            detail: None,
+            now: NOW,
+            pr_state: None,
+            next_at: (state == TidyState::Retry).then_some(LONG_AFTER * 2),
+            kept,
+        };
+        self.h().tidy(w).unwrap();
+    }
+
+    fn dropped_at(&self, job: JobId) -> Millis {
+        let sql = "SELECT place_since FROM jobs WHERE id = ?1 AND place = 'dropped'";
+        let conn = Connection::open(&self.db).unwrap();
+        conn.query_row(sql, [job], |r| r.get(0)).unwrap()
+    }
+
     fn since(&self, job: JobId) -> Millis {
         let sql = "SELECT waiting_since FROM jobs WHERE id = ?1";
         let conn = Connection::open(&self.db).unwrap();
@@ -179,6 +210,10 @@ fn cleared(job: JobId) -> String {
     format!("{job} 停著等你滿 2 小時，清掉編譯結果 2 份")
 }
 
+fn cleared_dropped(job: JobId) -> String {
+    format!("{job} 放棄滿 2 小時，清掉編譯結果 2 份")
+}
+
 const NOTHING: Vec<String> = Vec::new();
 
 /// 差 1 毫秒什麼都不動；剛好到就清，而且只少編譯結果，其他每個檔（含 `.git`）一字不差。
@@ -206,6 +241,29 @@ fn two_hours_of_waiting_clears_only_the_builds() {
     assert_eq!(both.map(|c| fingerprint(&c)), want);
     assert_eq!(r.trash(), 0, "搬走的刪掉了");
     assert_eq!(look(&mut s, due, at + LOOK * 2), NOTHING, "沒東西就不說話");
+}
+
+/// 放棄、收尾已經存好：從放棄那刻算，差 1 毫秒不動；剛好滿 2 小時就清，只少編譯結果，程式碼資料夾照樣留著。
+#[test]
+fn two_hours_after_a_saved_drop_clears_only_the_builds() {
+    let r = rig("sweep-dropped");
+    let job = r.dropped(true);
+    let due = r.dropped_at(job) + IDLE;
+    let both = [r.places.ai(job), r.places.control(job)];
+    let before = both.clone().map(|c| fingerprint(&c));
+    let at = Instant::now();
+    let mut s = r.sweep();
+    assert_eq!(look(&mut s, due - 1, at), NOTHING);
+    assert_eq!(both.clone().map(|c| fingerprint(&c)), before);
+
+    assert_eq!(look(&mut s, due, at + LOOK), [cleared_dropped(job)]);
+    let want = before.map(|mut all| {
+        all.retain(|p, _| p != "target/debug" && !p.starts_with("target/debug/"));
+        assert!(all.contains_key("src/lib.rs"), "程式碼照樣留著");
+        all
+    });
+    assert_eq!(both.map(|c| fingerprint(&c)), want);
+    assert_eq!(r.trash(), 0, "搬走的刪掉了");
 }
 
 #[test]
@@ -254,8 +312,12 @@ fn only_jobs_stopped_for_you_are_cleared() {
         "INSERT INTO waits (job_id, kind, until, set_by, at) VALUES (?1, 'date', 9999999999999, 'you', 0)",
         dated,
     );
-    let given_up = r.waiting();
-    drop_job(&h, given_up, "不做了", P).unwrap();
+    // 放棄了、收尾還沒存好：剛放棄、存好之後又卡住、存好之後又在再試（程式還沒存走，或存走後又出錯）。
+    let given_up = r.dropped(false);
+    let stuck = r.dropped(true);
+    r.tidy(stuck, TidyState::Stuck);
+    let retry = r.dropped(true);
+    r.tidy(retry, TidyState::Retry);
     assert!(
         r.since(paused) < LONG_AFTER - IDLE,
         "暫停的那件還記著等的時間"
@@ -275,7 +337,9 @@ fn only_jobs_stopped_for_you_are_cleared() {
         ("等你時移到以後", later),
         ("等你又在等外部", blocked),
         ("等你又在等日期", dated),
-        ("放棄了", given_up),
+        ("放棄了、收尾還沒存好", given_up),
+        ("放棄了、存好後卡住", stuck),
+        ("放棄了、存好後在再試", retry),
     ] {
         assert_eq!(r.left(job), [true; 2], "{what}");
     }
