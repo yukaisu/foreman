@@ -1081,6 +1081,7 @@ fn a_light_label_does_not_pass_the_plan_while_switched_off() {
 }
 
 /// 卡上那行字只在按下去真的會放行時出現；不出現的硬送整筆不收。本來就不會停的（開著〔做到好〕、風險低）略過記號照常核准、不另外勾。
+/// 照標籤放行關著時標籤一律不算，前四段擋不住「拿掉某一道判斷」；打開時才驗得到。
 #[test]
 fn the_label_only_counts_when_pressing_would_tick() {
     let mut w = World::empty("label-when");
