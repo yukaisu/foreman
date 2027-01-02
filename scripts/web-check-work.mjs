@@ -1763,6 +1763,10 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.waitForSelector(`.drawer[data-job="${made.id}"]`, { timeout: 5000 }).catch(() => {});
     const opened = sent.at(-1);
     ok(opened?.button === 'B92' && opened.input.note === nid && opened.input.start === false && (await count('dialog.nw')) === 0 && (await count(`.drawer[data-job="${made.id}"]`)) === 1, `送出該帶 note、關掉表、打開新的那件：${JSON.stringify(opened)}`);
+    // 真的後端寫完會發整頁的通知（清單少一條），這裡的假回應沒有：照那樣通知一次，整包重抓。
+    await changed(page, box);
+    // 新那件的說明在手機寬度蓋滿整頁：先關掉再打開清單。
+    await page.click('[data-k="bar:close"]');
     await page.click('[data-k="entry:notes"]');
     await page.locator('.drawer[data-other="notes"]').waitFor({ timeout: 5000 }).catch(() => {});
     ok((await count(`.nt-g:not(.nt-gone) li[data-note="${nid}"]`)) === 0, '開成工作的那條該從清單不見');
