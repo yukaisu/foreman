@@ -171,7 +171,7 @@ test('反應鈕送的是按完要開還是關；〔現在就想試〕真的新�
   await open();
   reply = { ...OK, job: { id: 78, title: '看看 2 則值不值得用', place: 'later' }, joined: true };
   await press('1-now');
-  assert.match(text(), /已併入當日的工作（#78），與當日其他項目一併討論/);
+  assert.match(text(), /已加進那天的那件（#78），跟那天其他幾則一起談/);
   assert.doesNotMatch(text(), /已放到/);
 });
 

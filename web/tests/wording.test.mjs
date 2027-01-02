@@ -158,7 +158,7 @@ const SPOKEN = {
   剩下的事: '遺留事項', 剩事: '遺留事項', 子線: '子工作', 沒成功: '操作失敗', 卡在哪: '阻礙', 接下來: '後續步驟', 接著走: '繼續', 照樣: '仍要', 往下走: '繼續', 往下做: '繼續',
   按兩下: '按兩次確認', 按了會變成: '需再按一次', 停下: '停止', 不能按: '無法操作', 這件: '此工作',
 };
-const PANEL = ['work-act.js', 'work-data.js', 'work-entry.js', 'work-new.js', 'work-notes.js', 'work-other.js', 'work-small.js', 'work-view.js', 'work.js', 'text.js', 'views.js', 'rows.js', 'act.js', 'quiz.js', 'topbar.js', 'wrap.js', 'paused.js', 'lists.js'];
+const PANEL = ['work-act.js', 'work-data.js', 'work-entry.js', 'work-new.js', 'work-notes.js', 'work-other.js', 'work-small.js', 'work-view.js', 'work.js', 'text.js', 'views.js', 'rows.js', 'act.js', 'quiz.js', 'topbar.js', 'wrap.js', 'paused.js', 'lists.js', 'work-opinion.js'];
 // 准留著的整段：[檔, 原文, 理由]。理由只有三種；沒用到的也算錯，清單才不會越積越多。
 const HOME = '只在舊版首頁出現';
 const PASTE = '複製給 AI';

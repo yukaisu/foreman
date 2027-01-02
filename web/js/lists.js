@@ -565,7 +565,7 @@ function digestBody(env, s, tab, at) {
 }
 
 // 〔現在就想試〕按完那句：新開的說放在哪；加進那天已有的那件（同一天按的攢成一件一起談）說加進哪件。
-const nowDone = (reply) => (reply.joined ? `已併入當日的工作（#${reply.job?.id ?? '?'}），與當日其他項目一併討論` : reply.job ? '已放到「延後」，按〔開始〕才會查' : null);
+const nowDone = (reply) => (reply.joined ? `已加進那天的那件（#${reply.job?.id ?? '?'}），跟那天其他幾則一起談` : reply.job ? '已放到「延後」，按〔開始〕才會查' : null);
 
 function digestRow(env, it, date, at) {
   const scope = `digest:${it.id}`;

@@ -52,7 +52,7 @@ export function opinionBlock(job, view, env) {
   if (job?.you?.kind !== 'first_take' || !opinion || typeof opinion.conclusion !== 'string') return null;
   const list = opinionQuestions(opinion);
   const head = h('header', {}, h('h4', {}, opinion.conclusion),
-    h('p', {}, list.length ? `有 ${list.length} 題待回覆。未回覆不視為同意，將持續等待。` : '此次沒有需要決定的事項。'));
+    h('p', {}, list.length ? `有 ${list.length} 題待回覆。未回覆不視為同意，將持續等待。` : '本次沒有需要決定的事項。'));
   if (!list.length) return h('section', { class: 'opn', 'data-row': 'opinion' }, head);
   const picks = picksOf(job);
   const done = list.filter((_, i) => picks[i] !== undefined).length;

@@ -1727,7 +1727,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     if (await page.locator('.drawer').count()) await page.keyboard.press('Escape');
     empty = true;
     await open();
-    ok((await text('.opn header p')) === '此次沒有需要決定的事項。', '沒有題時該寫此次沒有需要決定的事項');
+    ok((await text('.opn header p')) === '本次沒有需要決定的事項。', '沒有題時該寫本次沒有需要決定的事項');
     ok((await page.locator('[data-k="opn:send"], [data-k="opn:all"]').count()) === 0, '沒有題時兩顆按鈕不該出現');
     ok(!(await text('.drawer')).includes('題未送出'), '沒有題時〔結束討論〕旁不該多那句');
     await look('沒有題');

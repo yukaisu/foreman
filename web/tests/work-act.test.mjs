@@ -666,7 +666,7 @@ test('討論交看法的題：都不先點好，〔全部採用建議〕不送�
   panel({ conclusion: '不用換', questions: [] });
   jobOf(460).version += 1;
   await loadJob(jobOf(460));
-  assert.match(block().textContent, /此次沒有需要決定的事項/);
+  assert.match(block().textContent, /本次沒有需要決定的事項/);
   assert.equal(byK(block(), 'opn:send'), null);
   assert.doesNotMatch(foot(460).textContent, /題未送出/);
   // 換了一版、面板還在重抓：畫的還是上一版的題，〔送出選擇〕跟〔結束討論〕一樣先按不動。
