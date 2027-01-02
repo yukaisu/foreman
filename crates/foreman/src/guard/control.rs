@@ -185,7 +185,7 @@ pub const CHANGES: &[(&str, &str)] = &[
         " new start approve reject retry give drop switch switch-back criteria settle take-back split talk said settled attach detach wait hold-plan edit conclusion-seen press take-code hand-back drop-code ",
     ),
     ("prevent", " add decide back merge split again waive "),
-    ("note", " drop open "),
+    ("note", " open drop "),
     ("small", " drop "),
     ("mainline", " set "),
     ("subproject", " set "),
