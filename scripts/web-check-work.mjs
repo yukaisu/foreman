@@ -2234,10 +2234,20 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
         // 底下要有一件沒結束的，說明裡才有〔只看底下〕。
         const kid = s.jobs.find((j) => j.id === 418);
         if (lead && kid) kid.parent = { id: lead.id, code: lead.code, title: lead.title };
+        // 一件找書的工作點得到〔改子專案〕（B103），看〔更多〕裡那一格。
+        const one = s.jobs.find((j) => j.id === box.pick);
+        if (one) one.buttons = { ...one.buttons, B103: { can: true } };
         if (box.long) s.subprojects[0].names.push(...Array.from({ length: 12 }, (_, i) => ({ name: `${'很長的子專案名字'.repeat(6)}${i}`, scopes: [] })));
       },
     };
-    const p = await openWork(b, width, 'normal', { before: serve(box) });
+    const { snapshot: base } = await loadFx('normal');
+    box.pick = base.jobs.find((j) => j.kind !== 'umbrella' && j.sub?.project === 'findmybook' && !j.sub.picked)?.id;
+    // 點開那件會送「看過了」：假後端回的那件沒有上面加的 B103，疊回來就把〔改子專案〕蓋掉了。這段不看「看過了」，回不收。
+    const before = async (page) => {
+      await serve(box)(page);
+      await page.route('**/api/press*', (x) => (x.request().postDataJSON()?.action === 'job_seen' ? x.fulfill({ json: { format: 4, ok: false, error: 'refused', reason: 'not_now' } }) : x.fallback()));
+    };
+    const p = await openWork(b, width, 'normal', { before });
     const { page } = p;
     const count = (sel) => page.locator(sel).count();
     const cards = async () => {
@@ -2283,6 +2293,21 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     } else ok(false, '假資料該有一條 findmybook 的指揮線');
     for (const f of await page.evaluate(layoutFaults)) ok(false, f);
     await snap(page, { path: join(out, `work-subs-${width}.png`) });
+    // 〔更多〕裡的子專案：選單第一項是「自動（照標題：…）」、後面是那個專案登記的三個，沒改之前〔改子專案〕按不下去。
+    if (box.pick) {
+      await page.locator(`#main [data-id="${box.pick}"]`).first().click();
+      await page.click('[data-k="pop:more"]');
+      const pick = page.locator('#drawer select[aria-label="子專案"]');
+      const opts = await pick.locator('option').allInnerTexts();
+      ok(JSON.stringify(opts) === JSON.stringify(['自動（照標題：找書本體）', '後台', '找書本體', '室內定位']), `〔更多〕的子專案選單該是自動加三個，現在 ${opts}`);
+      ok(await page.locator('#drawer [data-button="B103"]').isDisabled(), '還沒改之前〔改子專案〕該按不下去');
+      await pick.selectOption({ label: '後台' });
+      ok(!(await page.locator('#drawer [data-button="B103"]').isDisabled()), '選了別的〔改子專案〕該按得下去');
+      for (const f of await page.evaluate(layoutFaults)) ok(false, `〔更多〕：${f}`);
+      await snap(page, { path: join(out, `work-subs-more-${width}.png`) });
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+    } else ok(false, '假資料該有一件照標題分到找書子專案的工作');
     box.long = true;
     await changed(page, box);
     ok((await count('.subbar .sub')) === 15, `塞了長名字該有 15 顆，現在 ${await count('.subbar .sub')}`);
