@@ -20,6 +20,8 @@
 //! 專案登記了「改到就一定要本人按」的檔：三種自動過關都停在「可以合併」那關，按了才合、只合一次；停下之後才登記的由合併那格擋；
 //! 按過之後主分支往前走、併好的那一版紅了又綠都不用再按，
 //! 按過又退回或按〔停〕的要再按（拿掉 `merge.rs` 那道、`waits_for_your_press`、`pressed_head` 的退回那段會紅）。
+//! 面板〔工具自己合〕開著、專案標成自己的工具、用問「有沒有放鬆」的題目審過：沒按〔做到好〕也自己合一次，改到指定的檔也一樣；
+//! 開關關著照停在「可以合併」；過關後、合併那格等檢查時關掉開關：那次執行收掉，檢查綠了也不合，按〔合併〕才合一次。
 //! 審程式時只差檢查結果的完成條件：等檢查那格由程式回答、不停下來問，開著〔做到好〕的自己合，沒開的停在合併。
 //! 檢查沒過退回實作時，題目有沒過那一版的紀錄；之後推了新的一版，寫明那是舊的（各種搭配印什麼在 `ci_in_prompt.rs`）。
 //! GitHub 沒開機器時，「跑檢查」那格的結果經資料檔、派工單帶到等檢查與合併（各種不成立的在 `github_local_pass.rs`）。
@@ -3197,6 +3199,78 @@ fn with_the_new_review_stopping_keeps_your_files_from_merging() {
         "{step}：{why}"
     );
     r.press_and_merge_once(job, "停過");
+}
+
+impl Rig {
+    /// demo 標成自己的工具（沒有寫入的路，只有資料檔改版標得了，這裡直接寫），面板〔工具自己合〕照 `on` 開或關。
+    fn own_tool(&self, on: bool) {
+        let sql = rusqlite::Connection::open(&self.db).unwrap();
+        sql.execute("UPDATE projects SET own_tool = 1 WHERE name = 'demo'", [])
+            .unwrap();
+        self.h.own_switch(on).unwrap();
+    }
+}
+
+/// 〔工具自己合〕開著、demo 標成自己的工具、用新題目審過：沒按〔做到好〕、沒勾、沒按〔合併〕也合一次，合併那格沒停過；
+/// 改到指定的檔也一樣（使用者選的「只有放鬆才停」）。開關關著的停在「可以合併」，按了才合。
+#[test]
+fn own_tools_merge_by_themselves_even_touching_your_files() {
+    for (what, on, listed) in [
+        ("開著", true, false),
+        ("開著、改到指定的檔", true, true),
+        ("關著", false, false),
+    ] {
+        let mut r = Rig::new(&format!("ghf-own-{on}-{listed}"));
+        r.screens_known();
+        if listed {
+            r.only_you("demo", &["src/"]);
+        }
+        r.own_tool(on);
+        let table = snap_of(&loosened_first());
+        r.publish_snap(table.clone());
+        let job = r.open_with(table);
+        if on {
+            r.until_gate(job, "after");
+            assert_eq!(r.calls("merged "), 1, "{what}");
+        } else {
+            r.until_gate(job, "approve-merge");
+            assert_eq!(r.calls("merged "), 0, "{what}");
+            r.press_and_merge_once(job, what);
+        }
+        assert!(r.reasons(job, "merge").is_empty(), "{what}：停過合併那格");
+    }
+}
+
+/// 〔工具自己合〕讓它過了合併那關、合併那格在背景等重跑的檢查時關掉開關：那次執行被收掉，檢查綠了也不合，
+/// 停在合併寫「你關了〔工具自己合〕」；按〔合併〕才合一次。
+#[test]
+fn turning_own_merge_off_while_the_merge_waits_keeps_it_from_merging() {
+    let mut r = Rig::new("ghf-own-off");
+    r.screens_known();
+    r.own_tool(true);
+    r.sys.behind.borrow_mut().hub = Some(r.site.hub());
+    let table = snap_of(&loosened_first());
+    r.publish_snap(table.clone());
+    let job = r.open_with(table);
+    r.until_merging();
+    assert_eq!(r.calls("merged "), 0);
+    r.h.own_switch(false).unwrap();
+    r.tick_until("合併那格被收掉", |r| {
+        r.sys.behind.borrow().running.is_none()
+    });
+    r.hub_ci(fake::Ci::Green);
+    for _ in 0..30 {
+        r.engine.tick(cmd_job::now()).unwrap();
+        // 秒數證明沒發生：關掉開關之後檢查綠了，巡查跑幾輪也不會送出合併
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(r.calls("merged "), 0);
+    let (step, why) = r.stopped(job);
+    assert!(
+        step == "merge" && why.contains("你關了〔工具自己合〕"),
+        "{step}：{why}"
+    );
+    r.press_and_merge_once(job, "關過");
 }
 
 /// 合併那格直接叫：改到指定的檔、本人沒按過時，派工單的 `through`（〔做到好〕過合併那關的那一版）就是這一版才合；
