@@ -1,10 +1,12 @@
 //! 記下的事（`notes` 表，`078_notes.sql`）：想到、還沒決定要不要做的一句話。新面板〔還沒開成工作的事〕列的就是它。
-//! 網頁記一句（B01 `note_add`）、劃掉（B48 `note_delete`）、三天內拿回來（B48 `note_restore`），寫入都在這裡，
-//! 只收寫入的執行緒開好的連線。
+//! 網頁記一句（B01 `note_add`）、劃掉（B48 `note_delete`）、三天內拿回來（B48 `note_restore`）、從一條開成工作（B92 `job_new` 帶 `note`），
+//! 指令 `foreman note drop`／`open`，寫入都在這裡，只收寫入的執行緒開好的連線。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 不掛在哪件工作上，所以不寫 `history`（那張表每列都要有工作）：誰劃掉、誰拿回來記在這張表自己的欄位。
 //! - 不動 `jobs`、不加任何版本號：清單在整包的外層，畫面靠寫入執行緒發的整頁通知重抓。
+//! - 「只有還在清單上的能開成工作」只在 `open_in` 判：網頁開工作那條路（`lane.rs` 的 `open_new`）與指令都呼叫它，
+//!   同一條在兩個分頁各按一次〔開成工作〕，第二次整筆退回、不會多開一件。
 //! - 「三天內拿得回來」只在 `restore` 判；「最近劃掉的」列到哪天用同一個 `RESTORE_DAYS`，兩邊不各寫一份。
 //! - 寫入這側不擋「同一句記兩次」：隔久了記同一句是正常的。網頁連按靠 `web/press/dedupe.rs` 擋 5 秒內內容一字不差的。
 //!   所以 5 秒內「劃掉 → 拿回來 → 再劃掉」第三下會回上一次劃掉的成功、其實沒劃；「記一句 → 劃掉 → 再記同一句」
@@ -15,8 +17,9 @@
 //! 每條規則拿掉，`tests/store_notes.rs` 都有一列會紅。
 
 use super::read::Reader;
-use super::{By, Millis, StoreError};
+use super::{By, JobId, Millis, StoreError};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 
 /// 一句最多幾個字（照字元算，不是位元組）。一句話用不到這麼長；超過多半是貼錯東西。沒有量過。
 /// 之後帶舊看板那批過來、有整段的原文要放進 `text` 而被擋時再放寬。
@@ -28,6 +31,8 @@ const DAY: Millis = 86_400_000;
 
 /// 網頁按〔劃掉〕時記的原因（畫面沒有地方寫）。
 pub const DROPPED_ON_WEB: &str = "你在網頁按了〔劃掉〕";
+/// 開成工作時記的原因；開成哪件在 `job_id`。
+pub const OPENED_WHY: &str = "開成工作";
 
 /// 對記下的事做的一件事。`by` 是誰按的，照 `history.actor` 的寫法存。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +47,8 @@ pub enum NoteWrite {
     Drop { note: i64, why: String, by: By },
     /// 三天內劃掉的拿回清單。
     Restore { note: i64, by: By },
+    /// 記成開成哪件工作（剛開的或早就在做的）；只收還在清單上的。
+    Open { note: i64, job: JobId, by: By },
 }
 
 impl NoteWrite {
@@ -49,13 +56,15 @@ impl NoteWrite {
         match self {
             NoteWrite::Add { by, .. }
             | NoteWrite::Drop { by, .. }
-            | NoteWrite::Restore { by, .. } => *by,
+            | NoteWrite::Restore { by, .. }
+            | NoteWrite::Open { by, .. } => *by,
         }
     }
 }
 
-/// 不收的原因。畫面照 `Display` 那句寫。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 不收的原因。畫面與指令照 `Display` 那句寫。指令開著控制程式時這個會走通道（`inbox/wire.rs` 的 `FORMAT`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NoteRefusal {
     Empty,
     TooLong,
@@ -64,6 +73,7 @@ pub enum NoteRefusal {
     NotOpen,
     NotDropped,
     TooOld,
+    NoSuchJob,
 }
 
 impl std::fmt::Display for NoteRefusal {
@@ -76,12 +86,14 @@ impl std::fmt::Display for NoteRefusal {
             NoteRefusal::NotOpen => write!(f, "這一條已經不在清單上了"),
             NoteRefusal::NotDropped => write!(f, "這一條沒有被劃掉"),
             NoteRefusal::TooOld => write!(f, "劃掉超過 {RESTORE_DAYS} 天了，拿不回來"),
+            NoteRefusal::NoSuchJob => write!(f, "沒有這件工作"),
         }
     }
 }
 
 /// 做完的結果：寫了哪一條，或不收的原因（什麼都沒寫）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NoteDone {
     Done(i64),
     Refused(NoteRefusal),
@@ -98,6 +110,7 @@ pub(super) fn write(
         NoteWrite::Add { text, project, by } => add(&tx, now, text, project.as_deref(), *by)?,
         NoteWrite::Drop { note, why, by } => drop_note(&tx, now, *note, why, *by)?,
         NoteWrite::Restore { note, by } => restore(&tx, now, *note, *by)?,
+        NoteWrite::Open { note, job, by } => open_in(&tx, now, *note, *job, *by)?,
     };
     if matches!(done, NoteDone::Done(_)) {
         tx.commit()?;
@@ -140,6 +153,12 @@ fn state_of(conn: &Connection, note: i64) -> Result<Option<(String, Option<Milli
     Ok(row.optional()?)
 }
 
+/// 開成哪件；沒開成過是 `None`。
+fn opened_as(conn: &Connection, note: i64) -> Result<Option<JobId>, StoreError> {
+    let sql = "SELECT job_id FROM notes WHERE id = ?1";
+    Ok(conn.query_row(sql, [note], |r| r.get(0))?)
+}
+
 fn drop_note(
     conn: &Connection,
     now: Millis,
@@ -172,6 +191,37 @@ fn restore(conn: &Connection, now: Millis, note: i64, by: By) -> Result<NoteDone
         "UPDATE notes SET state = 'open', closed_at = NULL, closed_by = NULL, closed_why = NULL, \
          restored_at = ?2, restored_by = ?3 WHERE id = ?1",
         params![note, now, by.as_str()],
+    )?;
+    Ok(NoteDone::Done(note))
+}
+
+/// 把還在清單上的一條記成開成 `job` 那件。劃掉的、開成別件的不收（`NotOpen`），工作不在不收（`NoSuchJob`），都什麼都沒寫。
+/// 早就記成開成同一件的回照做了、不重寫：斷線後重送（網頁 10 分鐘內重送回原本那件、指令經通道逾時重下）不該說「沒有開」。
+/// 不自己開交易：`write` 的 `Open` 與網頁開工作（`lane.rs` 的 `open_new`，開工作與記成開成同一筆）都在交易裡呼叫它。
+pub(super) fn open_in(
+    conn: &Connection,
+    now: Millis,
+    note: i64,
+    job: JobId,
+    by: By,
+) -> Result<NoteDone, StoreError> {
+    match state_of(conn, note)? {
+        None => return Ok(NoteDone::Refused(NoteRefusal::NoSuchNote)),
+        Some((state, _)) if state == "opened" && opened_as(conn, note)? == Some(job) => {
+            return Ok(NoteDone::Done(note));
+        }
+        Some((state, _)) if state != "open" => return Ok(NoteDone::Refused(NoteRefusal::NotOpen)),
+        Some(_) => {}
+    }
+    let sql = "SELECT 1 FROM jobs WHERE id = ?1";
+    let found: Option<i64> = conn.query_row(sql, [job], |r| r.get(0)).optional()?;
+    if found.is_none() {
+        return Ok(NoteDone::Refused(NoteRefusal::NoSuchJob));
+    }
+    conn.execute(
+        "UPDATE notes SET state = 'opened', closed_at = ?2, closed_by = ?3, closed_why = ?4, job_id = ?5 \
+         WHERE id = ?1",
+        params![note, now, by.as_str(), OPENED_WHY, job],
     )?;
     Ok(NoteDone::Done(note))
 }
@@ -224,6 +274,12 @@ impl Reader {
     pub fn notes(&self) -> Result<Vec<NoteRow>, StoreError> {
         let sql = format!("{COLUMNS} WHERE n.state = 'open' ORDER BY n.at DESC, n.id DESC");
         rows(self.conn(), &sql, [])
+    }
+
+    /// 一條，不管還在不在清單上；沒有這條是 `None`。
+    pub fn note(&self, id: i64) -> Result<Option<NoteRow>, StoreError> {
+        let sql = format!("{COLUMNS} WHERE n.id = ?1");
+        Ok(rows(self.conn(), &sql, [id])?.pop())
     }
 
     /// 三天內劃掉的（還拿得回來的），最近劃掉的在前。

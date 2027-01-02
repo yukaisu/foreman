@@ -12,7 +12,7 @@
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、`Brief`、
 //! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、`Project`、`ProjectPick`、
 //! `Published`、`PublishOutcome`、`UpgradeOpening`、`NoUpgrade`、`DropTrial`、`Dropped`、`TableRefusal`、
-//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`、`SortLine`、`SortDone`、`MainlineSet`、`MainlineDone`、`SubprojectSet`、`SubprojectDone`、`SettledLine`、`SettledDone`、`PreventWrite`、`PreventDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
+//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`、`SortLine`、`SortDone`、`MainlineSet`、`MainlineDone`、`SubprojectSet`、`SubprojectDone`、`SettledLine`、`SettledDone`、`PreventWrite`、`PreventDone`、`NoteAsk`、`NoteDone`、`NoteRefusal`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
 //! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。下指令的是誰不信要求裡寫的，
@@ -28,10 +28,11 @@
 //! （一行最多 16 MiB，本機送幾毫秒）。
 
 use crate::store::SettledLine;
+use crate::store::notes::NoteWrite;
 use crate::store::schema;
 use crate::store::sorted::SortLine;
 use crate::store::{
-    BlockWrite, Brief, DropTrial, Edit, JobId, MainlineSet, Millis, Move, NewJob, Opening,
+    BlockWrite, Brief, By, DropTrial, Edit, JobId, MainlineSet, Millis, Move, NewJob, Opening,
     OutputsMove, PreventWrite, Project, Publish, Rearrange, SettleHow, StoreError, SubprojectSet,
     SwitchHow, Words,
 };
@@ -102,7 +103,8 @@ use std::collections::BTreeMap;
 /// 56：多了改截止日的要求（`SetDue`，回 `DueSet`），開工作的 `Brief` 多 `due`，`StoreError` 多 `DueRefused`。
 /// 57：多了對「避免再犯」做事的要求（`PreventWrite`，回 `PreventDone`），`StoreError` 多 `NoSuchPrevent`、`PreventStale`、`PreventRefused`。
 /// 58：多了拿程式到編輯器改、交還、不改了的要求（`Loan`，回 `LoanReply`）。
-pub const FORMAT: u32 = 58;
+/// 59：多了對記下的事做事的要求（`Note`，回 `NoteDone`）。
+pub const FORMAT: u32 = 59;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -342,6 +344,26 @@ pub enum Ask {
     /// 拿程式到編輯器改、交還、不改了（`job take-code`、`job hand-back`）。在哪段對話、是不是他開著的分頁
     /// 由收的一方從連進來那支程式的環境認（`inbox/loan.rs`），不寫在要求裡。
     Loan(LoanAsk),
+    /// 記下的事：劃掉、記成開成哪件（`foreman note drop`／`open`）。少了「是誰」，收的一方一律記成指令。
+    Note(NoteAsk),
+}
+
+/// 對記下的事做的事，對到 `store::notes::NoteWrite` 的 `Drop`、`Open`；少了「是誰」。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum NoteAsk {
+    Drop { note: i64, why: String },
+    Open { note: i64, job: JobId },
+}
+
+impl NoteAsk {
+    /// 補上「是誰」交給寫入那層。指令那頭自己寫與控制程式收到都走這裡，對法只有一份。
+    pub fn write(self, by: By) -> NoteWrite {
+        match self {
+            NoteAsk::Drop { note, why } => NoteWrite::Drop { note, why, by },
+            NoteAsk::Open { note, job } => NoteWrite::Open { note, job, by },
+        }
+    }
 }
 
 /// 拿到編輯器改的四種要求，對到 `store::LoanWrite` 那四種；少了「哪個分頁」。
@@ -426,6 +448,7 @@ impl Ask {
             | Ask::TakeBack { .. }
             | Ask::Block(_)
             | Ask::Prevent { .. }
+            | Ask::Note(_)
             | Ask::SmallDrop { .. }
             | Ask::ReleaseAccount { .. } => None,
             Ask::Move { job, .. }
@@ -509,6 +532,8 @@ impl Ask {
                 PreventWrite::Add { .. } => "送進避免再犯",
                 PreventWrite::Again { .. } | PreventWrite::Waive { .. } => "處理沒補答到的",
             },
+            Ask::Note(NoteAsk::Drop { .. }) => "劃掉記下的事",
+            Ask::Note(NoteAsk::Open { .. }) => "記下的事記成開成工作",
             Ask::JobTalk { .. } => "記下這件談到哪",
             Ask::ConclusionSeen { .. } => "記下結論給你看過了",
             Ask::Sorted { .. } => "分類使用者的話",
@@ -547,6 +572,7 @@ impl Ask {
             | Ask::TakeBack { .. }
             | Ask::Block(_)
             | Ask::Prevent { .. }
+            | Ask::Note(_)
             | Ask::JobTalk { .. }
             | Ask::ConclusionSeen { .. }
             | Ask::Sorted { .. }

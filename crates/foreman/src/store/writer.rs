@@ -47,10 +47,10 @@ use super::{
     MainlineSet, MarkAct, Marked, Millis, MoveAct, NewChild, NewJob, NoUpgrade, OpenChildren,
     OpenDigest, Opened, Opening, PaceWrite, PickAct, PreventAct, PreventDone, Project, Publish,
     PublishOutcome, Published, PullDone, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct,
-    Reopening, SeenWrite, SettleAct, Settled, SettledDone, SettledWrite, StoreError,
-    SubprojectDone, SubprojectSet, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState,
-    TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite,
-    WaitDone, WaitWrite, Words, apply, probe,
+    Reopening, RepickLaterAct, SeenWrite, SettleAct, Settled, SettledDone, SettledWrite,
+    StoreError, SubprojectDone, SubprojectSet, SwitchAct, SwitchBack, TableRefusal, TakeBackAct,
+    TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening,
+    UpgradeWrite, WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -134,7 +134,12 @@ enum Request {
         SyncSender<Result<Option<DigestOpened>, StoreError>>,
     ),
     /// 新面板開一件工作、把一件升級成子專案（規則在 `lane.rs`）。
-    LaneNew(Box<LaneNew>, SyncSender<Result<LaneOpened, StoreError>>),
+    /// 新面板開一件；第二格是從哪一條記下的事開的（〔開成工作〕），一般開的是 `None`。
+    LaneNew(
+        Box<LaneNew>,
+        Option<i64>,
+        SyncSender<Result<LaneOpened, StoreError>>,
+    ),
     LaneWrap(Box<LaneWrap>, SyncSender<Result<LaneWrapped, StoreError>>),
     /// 把處理過的一件拿回來（規則在 `leftovers.rs`）。
     TakeBack(Box<TakeBackAct>, SyncSender<Result<TookBack, StoreError>>),
@@ -175,6 +180,8 @@ enum Request {
     Pace(Box<PaceWrite>, SyncSender<Result<bool, StoreError>>),
     /// 已結束的重新開啟（規則在 `reopen.rs`）。
     Reopen(ReopenAct, SyncSender<Result<Reopening, StoreError>>),
+    /// 合併後改選另開一件（規則在 `repick_later.rs`）。
+    RepickLater(RepickLaterAct, SyncSender<Result<Reopening, StoreError>>),
     /// 改版工作拿不準的那件選做法（規則在 `apply.rs` 的 `pick_upgrade`）。
     PickUpgrade(Box<PickAct>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作核准前把一件留在舊版（規則在 `apply.rs` 的 `keep_upgrade`）。
@@ -589,7 +596,17 @@ impl Handle {
 
     /// 新面板開一件工作；剛開過一樣的回那件、不再開。不收回 `LaneRefused`。新開的發那件與它上面那件的通知。
     pub fn open_lane_job(&self, act: LaneNew) -> Result<LaneOpened, StoreError> {
-        self.ask(|reply| Request::LaneNew(Box::new(act), reply))
+        self.open_lane_job_from(act, None)
+    }
+
+    /// 同上，從記下的事的 `note` 那條開：開好同一筆把那條記成開成這件；那條已經不在清單上回 `LaneRefused`、不開。
+    /// 有 `note` 的另發整頁的通知（清單少一條）。
+    pub fn open_lane_job_from(
+        &self,
+        act: LaneNew,
+        note: Option<i64>,
+    ) -> Result<LaneOpened, StoreError> {
+        self.ask(|reply| Request::LaneNew(Box::new(act), note, reply))
     }
 
     /// 把一件升級成子專案。修改次數對不上回 `Stale`，不收回 `LaneRefused`，都什麼都沒寫。成功發兩件的通知。
@@ -684,6 +701,12 @@ impl Handle {
     /// 版本號對不上回 `Stale`、還沒結束回 `Refused(NotNow)`、開不回來回 `Reopening::Refused`，都什麼都沒寫、不發通知。
     pub fn reopen(&self, act: ReopenAct) -> Result<Reopening, StoreError> {
         self.ask(|reply| Request::Reopen(act, reply))
+    }
+
+    /// 合併後（或收尾、做完後）改選一題：另開一件照新選的重做，馬上開始；原本那件不動。回新那件（另開過、選一樣的回那件）。
+    /// 畫面看到的答案對不上回 `Stale`、題不對或還沒合併回 `Refused(NotNow)`、不能另開回 `Reopening::Refused`，都什麼都沒寫、不發通知。
+    pub fn repick_later(&self, act: RepickLaterAct) -> Result<Reopening, StoreError> {
+        self.ask(|reply| Request::RepickLater(act, reply))
     }
 
     /// 改版工作停在「先看 AI 怎麼判」時，替一件拿不準的舊工作選做法；核准時才照它換。改版工作的修改次數
@@ -1056,12 +1079,13 @@ fn serve(
                         .collect()
                 });
             }
-            Request::LaneNew(act, reply) => {
-                let result = apply::lane::open_new(&mut conn, clock(), &act);
+            Request::LaneNew(act, note, reply) => {
+                let result = apply::lane::open_new(&mut conn, clock(), &act, note);
                 out.answer(&mut conn, reply, result, |o| {
                     let own = o.new.then(|| job_changed(o.job, o.version));
                     let lead = o.lead.map(|(id, version)| job_changed(id, version));
-                    own.into_iter().chain(lead).collect()
+                    let page = note.map(|_| Changed::Page);
+                    own.into_iter().chain(lead).chain(page).collect()
                 });
             }
             Request::LaneWrap(act, reply) => {
@@ -1192,12 +1216,11 @@ fn serve(
             }
             Request::Reopen(act, reply) => {
                 let result = apply::reopen::reopen(&mut conn, clock(), &act);
-                out.answer(&mut conn, reply, result, |r| match r {
-                    Reopening::Done(d) => {
-                        d.wrote.iter().map(|(id, v)| job_changed(*id, *v)).collect()
-                    }
-                    Reopening::Refused(_) => Vec::new(),
-                });
+                out.answer(&mut conn, reply, result, reopen_told);
+            }
+            Request::RepickLater(act, reply) => {
+                let result = apply::repick_later::open_for_pick(&mut conn, clock(), &act);
+                out.answer(&mut conn, reply, result, reopen_told);
             }
             Request::PickUpgrade(act, reply) => {
                 let result = apply::pick_upgrade(&mut conn, &act);
@@ -1587,6 +1610,14 @@ fn job_changed(job: JobId, version: i64) -> Changed {
     Changed::Job { job, version }
 }
 
+/// 重新開啟、改選另開寫完要發的通知：寫到的每一件；不收的沒寫，不發。
+fn reopen_told(r: &Reopening) -> Vec<Changed> {
+    match r {
+        Reopening::Done(d) => d.wrote.iter().map(|(id, v)| job_changed(*id, *v)).collect(),
+        Reopening::Refused(_) => Vec::new(),
+    }
+}
+
 /// 分類、交代存完要發的通知：讓停在收尾的結束了（`done` 是結束後的版本）發那件；還停在收尾發整頁；其他不發。
 fn settle_told(job: JobId, done: Option<i64>, at_wrap_up: bool) -> Vec<Changed> {
     match done {
@@ -1772,6 +1803,7 @@ impl Request {
                 PaceWrite::Read { .. } | PaceWrite::Missed { .. } => By::Program,
             },
             Request::Reopen(a, _) => a.actor.by(),
+            Request::RepickLater(..) => By::Web,
             Request::PickUpgrade(a, _) => a.by,
             Request::KeepUpgrade(a, _) => a.by,
             Request::UndoUpgrade(a, _) => a.by,
@@ -1881,6 +1913,7 @@ impl Request {
             | Request::Wait(..)
             | Request::Pace(..)
             | Request::Reopen(..)
+            | Request::RepickLater(..)
             | Request::PickUpgrade(..)
             | Request::KeepUpgrade(..)
             | Request::Note(..)

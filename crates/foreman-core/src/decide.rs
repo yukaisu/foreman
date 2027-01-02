@@ -607,6 +607,18 @@ pub enum Note {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         left: Option<i64>,
     },
+    /// 這件是合併後（或做完後）改選另開的：工作 `from` 的第 `question` 題（題目原文 `text`）當時的答案是 `was`
+    /// （AI 先照建議選的；合併前被〔確定改選〕改過就是改過的那個，所以畫面不寫成「AI 的建議」），
+    /// 使用者改成 `now`（key 是 `now_key`，認「連按兩下還是換了選項」拿它比，字只給人看）。不記成從 `from` 重新開啟的
+    /// （`came_from` 是空的），原本那件靠這筆查「已另開」。資料檔那層記的，`decide` 不發。
+    RepickedLater {
+        from: i64,
+        question: i64,
+        text: String,
+        was: String,
+        now: String,
+        now_key: String,
+    },
     /// 標題改了。資料檔那層記的，`decide` 不發。
     Retitled {
         from: String,
