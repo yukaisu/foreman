@@ -7,9 +7,11 @@
 //! 3. 不收的：畫面過期、同一個答案、不在選項、別件的題、沒照預設答過、暫停中、一般入口直接送 `Redo`；什麼都沒寫。
 //! 4. 選到帶去向的：回到那一格時照去向做、還沒輪到時立刻照做；照做被擋整筆不寫。
 //! 5. 停在合併那關、合併那格出錯、合併那格不過：〔做到好〕收回；別的格子不收回；按過〔合併〕之後改選，那一下不算了。
-//! 6. 改選過的同一題 AI 又問：一直等，期限過了也不答。
+//! 6. 改選過的同一題 AI 又問：照你改選的答（沿用），另一題照建議答。
 //! 7. 接手看的「你說過的話」與合併前那段都收到「問「…」，答「…」」。
 //! 8. 派工單「AI 先替使用者選的」那段讀到的：照建議的、改選過的；問那題那次進格的不列。
+//! 9. 改選沿用你之前選的那題：給 AI 的那句與派工單那段不把你之前選的寫成 AI 的建議。
+//! 10. 又問同一題還在等：較舊那列在後面的格子、工作退回前面又問同一題停著等你，舊那列不給改，答完新那題也一樣（改最新那筆）。
 //!
 //! 保護不到：那段印成什麼字（`prompt_parts.rs`）、真的走一遍時每一格都帶（`picks_flow.rs`）；畫面（這張還沒有，面板與〔改選〕按鈕另一張做，測試跟著放 `web/tests/`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -104,7 +106,7 @@ fn option(key: &str, goes: Option<Goes>) -> SaidOption {
     }
 }
 
-/// 退得掉、不用你動手、建議 a：沒人答就到期照 a 做。`c` 帶去向（有給的話）。
+/// 退得掉、不用你動手、建議 a：交出來當場照 a 答掉。`c` 帶去向（有給的話）。
 fn question(text: &str, goes: Option<Goes>) -> SaidQuestion {
     let mut options = vec![option("a", None), option("b", None)];
     if let Some(g) = goes {
@@ -121,6 +123,26 @@ fn question(text: &str, goes: Option<Goes>) -> SaidQuestion {
         why: Some("店員每天看的就是這個".to_string()),
         redo: Some("抓榜單那段".to_string()),
     }
+}
+
+/// 同 `question`，但要你動手：交出來停著等你答。
+fn yours(text: &str) -> SaidQuestion {
+    SaidQuestion {
+        needs_you: Some(true),
+        ..question(text, None)
+    }
+}
+
+/// 在網頁上選 `key` 答掉還在等的那題。
+fn choose(w: &World, id: JobId, question: i64, key: &str) {
+    w.h.question(QuestionWrite::Answer(foreman::store::Answer {
+        job: id,
+        question,
+        key: key.to_string(),
+        how: foreman::store::AnswerHow::Chosen(foreman::store::By::Web),
+        text: None,
+    }))
+    .unwrap();
 }
 
 /// 在跑的那格問這幾題，回題目的編號。
@@ -216,7 +238,7 @@ fn go(w: &World, id: JobId, until: &str) {
     panic!("走了 20 格還沒到 {until}");
 }
 
-/// 開一件、在實作那格問一題、到期照建議 a 答掉、走到 `until`。
+/// 開一件、在實作那格問一題（當場照建議 a 答掉；`due` 只剩撥時鐘）、走到 `until`。
 fn asked(w: &mut World, key: &'static str, goes: Option<Goes>, until: &str) -> (JobId, i64) {
     let id = w.open(key, "搜尋結果標出暢銷榜的書", TABLE, true);
     go(w, id, "code");
@@ -360,17 +382,13 @@ fn repicking_only_records_when_the_ai_has_not_used_the_answer_yet() {
     let id = w.open("同一次", "兩題", TABLE, true);
     go(&w, id, "code");
     let run = w.run(id);
-    let qs = ask(
-        &w,
-        id,
-        vec![question("第一題", None), question("第二題", None)],
-    );
-    due(&w, id, qs[0]);
+    // 第一題當場照建議答掉，第二題要你動手、停著等。
+    let qs = ask(&w, id, vec![question("第一題", None), yours("第二題")]);
     repick(&w, id, qs[0], "b", "a").unwrap();
     assert_eq!(status(&w, id), Status::Running { step: CODE, run });
     assert!(redone(&w, id).is_empty());
     assert_eq!(row(&w, qs[0]).0, "b");
-    due(&w, id, qs[1]);
+    choose(&w, id, qs[1], "a");
     assert!(matches!(status(&w, id), Status::Running { step: CODE, run: r } if r > run));
     assert_eq!(row(&w, qs[0]).0, "b", "另一題答完不會蓋回預設");
 
@@ -395,7 +413,7 @@ fn refused_repicks_write_nothing() {
     let (id, q) = asked(&mut w, "不收", None, "review");
     let other = w.open("別件", "別件", TABLE, true);
     go(&w, other, "code");
-    let open = ask(&w, other, vec![question("還沒答", None)])[0];
+    let open = ask(&w, other, vec![yours("還沒答")])[0];
     let version = now(&w, id).row.version;
     let history = notes(&w, id).len();
     let not_now = |r: Result<(), StoreError>| {
@@ -566,13 +584,15 @@ fn repicking_after_pressing_merge_takes_the_press_back() {
     assert_eq!(w.reader.pressed_head(id).unwrap(), None);
 }
 
-/// 改選過的同一題 AI 又一字不差問回來：存成一直等，期限過了也不照建議答。拿掉 `write_asked` 的 `!repicked` 會紅。
+/// 改選過的同一題 AI 又一字不差問回來：照你改選的字答（沿用，記從哪一題來），另一題照建議答，AI 接著做。
+/// 拿掉 `go_on` 認網頁改選過的那列（`answered_by IN ('web', 'cli')`）會紅。
 #[test]
-fn the_same_question_asked_again_after_a_repick_waits_for_you() {
+fn the_same_question_asked_again_after_a_repick_keeps_your_pick() {
     let mut w = World::empty("repick_again");
     let (id, q) = asked(&mut w, "又問", None, "review");
     repick(&w, id, q, "b", "a").unwrap();
     go(&w, id, "code");
+    let run = w.run(id);
     let again = ask(
         &w,
         id,
@@ -581,26 +601,110 @@ fn the_same_question_asked_again_after_a_repick_waits_for_you() {
             question("別的題", None),
         ],
     );
-    let undoable = |q: i64| -> bool {
-        let sql = "SELECT undoable FROM questions WHERE id = ?1";
-        w.sql.query_row(sql, [q], |r| r.get(0)).unwrap()
+    let got = |q: i64| -> (Option<String>, Option<i64>) {
+        let sql = "SELECT answer, kept_from FROM questions WHERE id = ?1";
+        w.sql
+            .query_row(sql, [q], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
     };
-    assert!(!undoable(again[0]));
-    assert!(undoable(again[1]), "別的題照舊到期照建議答");
-    let late: Millis = ago(0) + 480 * 3_600_000;
-    let r = w.h.question(QuestionWrite::Due {
-        job: id,
-        question: again[0],
-        now: late,
-    });
-    assert!(!matches!(r, Ok(QuestionDone::Answered(_))), "{r:?}");
-    let sql = "SELECT answer FROM questions WHERE id = ?1";
-    let answer: Option<String> = w.sql.query_row(sql, [again[0]], |r| r.get(0)).unwrap();
-    assert_eq!(answer, None);
+    assert_eq!(got(again[0]), (Some("b".to_string()), Some(q)));
+    assert_eq!(
+        got(again[1]),
+        (Some("a".to_string()), None),
+        "別的題照建議答"
+    );
+    assert!(
+        matches!(status(&w, id), Status::Running { step: CODE, run: r } if r > run),
+        "兩題都答掉，AI 接著做：{:?}",
+        status(&w, id)
+    );
+}
+
+/// 又問同一題還在等：審程式那格問的題當場答掉，之後改選實作那格的題、退回實作，AI 在那裡又問同一題、這次停著等你。
+/// 舊那列在後面的格子（還沒輪到），不擋的話會放行，你一答新那題剛改的就被蓋掉；要改就改新那筆
+/// （拿掉 `picks::asked_again_now` 會紅）。
+#[test]
+fn an_old_copy_waits_while_the_same_question_is_open_again() {
+    let mut w = World::empty("repick_open_again");
+    let (id, first) = asked(&mut w, "又問還在等", None, "review");
+    let later = ask(&w, id, vec![question("審的時候照哪個榜", None)])[0];
+    assert_eq!(row(&w, later).0, "a", "當場照建議答");
+    repick(&w, id, first, "b", "a").unwrap();
+    go(&w, id, "code");
+    let open = ask(&w, id, vec![yours("審的時候照哪個榜")])[0];
+    assert!(matches!(status(&w, id), Status::Running { step: CODE, .. }));
+    let version = now(&w, id).row.version;
+    let refused = repick(&w, id, later, "b", "a");
+    assert!(
+        matches!(refused, Err(StoreError::Refused(Refusal::NotNow))),
+        "{refused:?}"
+    );
+    assert_eq!(row(&w, later).0, "a");
+    assert_eq!(now(&w, id).row.version, version);
+    // 答完新那題，新那列就是最新答了的，舊那列照樣不能改（改最新那筆）。
+    choose(&w, id, open, "b");
+    assert!(repick(&w, id, later, "b", "a").is_err());
+}
+
+/// 沿用你之前選的那題再改選：給 AI 的那句寫「原本沿用他之前選的」與 AI 真正的建議，派工單那段也分開寫；
+/// 不把你之前選的當成 AI 的建議（拿掉 `repickable` 讀 `default_answer`、改回讀 `coalesce(was, answer)` 會紅）。
+#[test]
+fn repicking_a_kept_answer_does_not_call_it_the_ai_suggestion() {
+    use foreman::store::said::Picked;
+    let mut w = World::empty("repick_kept");
+    let (id, q) = asked(&mut w, "改沿用的", None, "review");
+    repick(&w, id, q, "b", "a").unwrap();
+    go(&w, id, "code");
+    let kept = ask(&w, id, vec![question("「暢銷」照哪一個榜算？", None)])[0];
+    assert_eq!(row(&w, kept).0, "b", "沿用你改選的 b");
+    // 這一格「你問過的題」那段（`answered_in`）：沿用的記 kept，改選之後記 chosen（拿掉那句 SQL 的兩支 `CASE` 會紅）。
+    let how_now = |w: &World| -> Option<String> {
+        let sql = "SELECT r.entry FROM runs r JOIN questions q ON q.job_id = r.job_id AND q.run = r.run WHERE q.id = ?1";
+        let entry: u32 = w.sql.query_row(sql, [kept], |r| r.get(0)).unwrap();
+        let answered = w.reader.answered_in(id, CODE, entry).unwrap();
+        answered.last().map(|a| a.how.clone())
+    };
+    assert_eq!(how_now(&w).as_deref(), Some(foreman::store::HOW_KEPT));
+    let said = |w: &World| -> String {
+        let feedback = now(w, id).row.job.feedback;
+        (feedback.iter().find(|f| f.from == CODE))
+            .map(|f| f.reason.clone())
+            .unwrap_or_default()
+    };
+
+    // AI 建議 a、沿用的是 b：改成 a 時，原本那個寫成沿用的 b，建議寫 a。
+    repick(&w, id, kept, "a", "b").unwrap();
+    let text = said(&w);
+    assert!(
+        text.contains("原本沿用他之前選的「選 b」，你的建議是「選 a」"),
+        "{text}"
+    );
+    assert!(!text.contains("原本照你的建議是「選 b」"), "{text}");
+    assert_eq!(how_now(&w).as_deref(), Some("chosen"));
+
+    // 再改回 b：寫改回他之前選的，不寫改回你原本的建議。
+    repick(&w, id, kept, "b", "a").unwrap();
+    let text = said(&w);
+    assert!(text.contains("改回他之前選的「選 b」"), "{text}");
+    assert!(!text.contains("改回你原本建議的"), "{text}");
+
+    // 走到審程式那格：派工單那段列最新那列（沿用、改選過、最後選回 b），較舊那列不列。
+    go(&w, id, "review");
+    let sql = "SELECT entry FROM runs WHERE job_id = ?1 AND run = ?2";
+    let run = i64::try_from(w.run(id)).unwrap();
+    let entry: u32 = w.sql.query_row(sql, (id, run), |r| r.get(0)).unwrap();
+    let listed = w.reader.picks_for_order(id, 3, entry).unwrap();
+    let expect = Picked {
+        text: "「暢銷」照哪一個榜算？".to_string(),
+        picked: "選 b".to_string(),
+        was: Some("選 b".to_string()),
+        kept: true,
+    };
+    assert_eq!(listed, [expect]);
 }
 
 /// 派工單「AI 先替使用者選的」那段讀的：照建議的列「還沒改」，改選過的帶原本的字；問那題的那一格同一次進格不列
-/// （那幾題在「你問過的題」那段）。
+/// （那幾題在「你問過的題」那段；拿掉 `picks::for_order` 排除同一次進格那句會紅）。
 #[test]
 fn orders_list_what_the_ai_picked() {
     use foreman::store::said::Picked;
@@ -617,6 +721,7 @@ fn orders_list_what_the_ai_picked() {
         text: text.clone(),
         picked: "選 a".to_string(),
         was: None,
+        kept: false,
     };
     assert_eq!(review, [first]);
     assert!(w.reader.picks_for_order(id, CODE, 1).unwrap().is_empty());
@@ -626,6 +731,7 @@ fn orders_list_what_the_ai_picked() {
         text,
         picked: "選 b".to_string(),
         was: Some("選 a".to_string()),
+        kept: false,
     };
     assert_eq!(again, [changed]);
 }

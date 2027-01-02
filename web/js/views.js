@@ -15,9 +15,10 @@ import {
 import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
 import { pausedReady, pausedRows, pausedText } from './paused.js';
+import { afterSend, opinionNote } from './work-opinion.js';
 
 // 面板摘要的十五個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
-export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'deleted', 'take', 'conclusion', 'report', 'cancelled', 'others', 'steps', 'did', 'scope'];
+export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'deleted', 'take', 'opinion', 'conclusion', 'report', 'cancelled', 'others', 'steps', 'did', 'scope'];
 
 // openList：打開左欄某一類清單（lists.js 的 openList；由 main.js 交進來，這支不 import lists.js，免得兩支互相 import）。
 // flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。
@@ -870,6 +871,12 @@ function pushMine(key, text, reply) {
   if (Number.isFinite(reply?.job?.version)) entry.version = reply.job.version;
 }
 
+// 〔送出選的〕（work-opinion.js）送完跟〔回一句〕一樣接在對話最後、切到對話分頁。
+afterSend.said = (job, text, reply) => {
+  pushMine(`job:${job.id}`, text, reply);
+  showTab('chat');
+};
+
 // 寫一段話的格子（送意見、提意見、改方向、對話）：字存在 act.js，重畫照填回。
 function textBox(key, label, placeholder) {
   return h('textarea', {
@@ -1189,7 +1196,7 @@ export function footParts(job, ctx, entry = null) {
       line.push(b(back, say.back, sayTo(job, k, rs)));
       line.push(b('B22', '暫停', { okText: () => '完成：移到「暫停」' }), b('B23', '放棄', { reason: true }));
       if (kind === 'conclusion') notes.push(...conclusionNotes(job, entry?.data?.chat, ctx.tz));
-      else if (job.buttons?.B19) notes.push(say.note);
+      else if (job.buttons?.B19) notes.push(say.note + opinionNote(entry?.data?.summary?.opinion));
       notes.push(...dropNotes(job, ctx));
       break;
     }

@@ -20,6 +20,7 @@ pub mod denials;
 pub mod facts;
 pub mod helpers;
 pub mod notes;
+pub mod opinion;
 pub mod picks;
 pub mod prevent_rows;
 pub mod private;
@@ -346,6 +347,9 @@ pub struct OpenDigest {
     /// 沒有是空字串。
     pub url: String,
     pub brief: crate::digest::Brief,
+    /// 按〔現在就想試〕開的是 true：同一天還沒開始的那件有的話加進去，不另開（`store/digest.rs` 的 `open`）。
+    /// 按〔變成工作〕是 false：使用者點名要單獨開一件。
+    pub gather: bool,
 }
 
 /// 從新面板開一件工作（`store/lane.rs`）。字照使用者打的，寫法對不對由那裡判。
@@ -390,12 +394,13 @@ pub struct LaneWrapped {
     pub lane_version: i64,
 }
 
-/// 開好的、或本來就開過的那件。
+/// 開好的、或本來就開過的那件。`new` 是剛開的，`joined` 是剛加進同一天那件的；兩個都不是就是本來就開過。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DigestOpened {
     pub job: JobId,
     pub version: i64,
     pub new: bool,
+    pub joined: bool,
 }
 
 /// 開一批子工作的結果。
@@ -2168,7 +2173,7 @@ impl FireAct {
     }
 }
 
-/// 答 AI 問的一題（`apply.rs` 的 `answer`：網頁〔選項〕到時送出、巡查到期照預設，都走這一支）。
+/// 答 AI 問的一題（`apply.rs` 的 `answer`：網頁〔選項〕到時送出、巡查到期照預設、交題目當下程式答，都走這一支）。
 /// 寫答案、版本號加一、歷史記一筆 `QuestionAnswered`；這次執行的題全答完，同一筆交易送 `Event::Answered`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answer {
@@ -2182,27 +2187,48 @@ pub struct Answer {
     pub text: Option<String>,
 }
 
-/// 這一題是怎麼答的。資料檔 `questions.answered_as` 的兩個字見 `as_str`。
+/// 這一題是怎麼答的。寫進資料檔 `questions.answered_as` 的字見 `column`，寫進歷史 `QuestionAnswered.how` 的見 `history`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnswerHow {
     /// 人選的（網頁、指令）。
     Chosen(By),
     /// 沒回，到期照預設。
     Default,
+    /// 交題目當下由程式照 AI 的建議答掉（改得回來又不用你動手的題，`picks::go_on`）。
+    Auto,
+    /// 交題目當下由程式照你之前選的答掉：同一件裡你親手選過一字不差的同一題，`from` 是那一題的 `questions.id`。
+    Kept { from: i64 },
 }
 
+/// 歷史 `QuestionAnswered.how` 的兩種新寫法：交題目當下照建議答、沿用你之前選的。
+/// 讀「使用者說過什麼」的幾處只認 `chosen`，這兩種不會被當成你又說了一次。
+/// 舊的 `chosen`、`default` 還是字面值，散在 stats、said、sorted、brief、apply 幾處，不要模仿；新加的寫法照這裡做成常數。
+pub const HOW_AUTO: &str = "auto";
+pub const HOW_KEPT: &str = "kept";
+
 impl AnswerHow {
-    pub fn as_str(&self) -> &'static str {
+    /// 寫進 `questions.answered_as`（CHECK 只收 `chosen`、`default`）：照建議答的算 `default`、沿用的算 `chosen`。
+    pub fn column(&self) -> &'static str {
+        match self {
+            AnswerHow::Chosen(_) | AnswerHow::Kept { .. } => "chosen",
+            AnswerHow::Default | AnswerHow::Auto => "default",
+        }
+    }
+
+    /// 寫進歷史 `QuestionAnswered.how`：只有 `chosen` 算使用者說的。
+    pub fn history(&self) -> &'static str {
         match self {
             AnswerHow::Chosen(_) => "chosen",
             AnswerHow::Default => "default",
+            AnswerHow::Auto => HOW_AUTO,
+            AnswerHow::Kept { .. } => HOW_KEPT,
         }
     }
 
     pub fn by(&self) -> By {
         match self {
             AnswerHow::Chosen(by) => *by,
-            AnswerHow::Default => By::Program,
+            AnswerHow::Default | AnswerHow::Auto | AnswerHow::Kept { .. } => By::Program,
         }
     }
 }

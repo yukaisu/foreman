@@ -874,6 +874,8 @@ fn answers_are_printed_with_who_picked_them() {
     o.answers = vec![
         answered("匯出格式", "CSV", "chosen"),
         answered("已完成的要不要一起", "一起匯出", "default"),
+        answered("檔名帶不帶日期", "帶", foreman::store::HOW_AUTO),
+        answered("分隔用逗號還是分號", "逗號", foreman::store::HOW_KEPT),
     ];
     has(
         &prompt_text(&o),
@@ -881,6 +883,8 @@ fn answers_are_printed_with_who_picked_them() {
             "## 你問過的題，使用者的答案\n",
             "- 匯出格式 → CSV（使用者選的）\n  背景：你只說「表格檔」\n",
             "- 已完成的要不要一起 → 一起匯出（使用者沒回，先照你的建議做，之後可能改選）\n",
+            "- 檔名帶不帶日期 → 帶（程式先照你的建議答了，使用者之後可能改選）\n",
+            "- 分隔用逗號還是分號 → 逗號（使用者之前選過同一題，照他上次選的）\n",
         ],
     );
 }
@@ -904,17 +908,39 @@ fn picks_are_printed_after_the_answers() {
             text: "「暢銷」照哪一個榜算？".to_string(),
             picked: "全通路週榜".to_string(),
             was: Some("這家門市近 30 天賣最多的".to_string()),
+            kept: false,
         },
         Picked {
             text: "排序放第幾個".to_string(),
             picked: "放第二個".to_string(),
             was: None,
+            kept: false,
         },
         // 改選過又改回 AI 原本的建議：`was` 跟現在的一樣，不寫成「原本是」自己。
         Picked {
             text: "要不要附封面".to_string(),
             picked: "要".to_string(),
             was: Some("要".to_string()),
+            kept: false,
+        },
+        Picked {
+            text: "「暢銷」要不要算預購".to_string(),
+            picked: "不算".to_string(),
+            was: None,
+            kept: true,
+        },
+        // 沿用的題改選過：原本是使用者之前選的，不寫成 AI 的建議。
+        Picked {
+            text: "書名要不要加副標".to_string(),
+            picked: "不加".to_string(),
+            was: Some("加".to_string()),
+            kept: true,
+        },
+        Picked {
+            text: "作者要不要列譯者".to_string(),
+            picked: "列".to_string(),
+            was: Some("列".to_string()),
+            kept: true,
         },
     ];
     let text = prompt_text(&o);
@@ -925,6 +951,9 @@ fn picks_are_printed_after_the_answers() {
             "- 「暢銷」照哪一個榜算？ → 全通路週榜（使用者改選的，原本是「這家門市近 30 天賣最多的」）\n",
             "- 排序放第幾個 → 放第二個（照建議，使用者還沒改）\n",
             "- 要不要附封面 → 要（使用者改選過，最後選回你原本的建議）\n",
+            "- 「暢銷」要不要算預購 → 不算（沿用使用者之前選的）\n",
+            "- 書名要不要加副標 → 不加（使用者改選的，原本沿用他之前選的「加」）\n",
+            "- 作者要不要列譯者 → 列（使用者改選過，最後選回他之前選的）\n",
             "使用者改選過的照他選的做，不要再問同一題",
         ],
     );
