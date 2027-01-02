@@ -3,18 +3,21 @@
 //!
 //! 刻意這樣，改之前先讀：
 //! - 抄來的跟 foreman 自己談定的放同一張表，比誰算數照 `settled.rs` 同一套（檔頭）。這裡只負責三件事：
-//!   認得抄過沒（代號與整列三格的指紋）、舊看板表裡不見了就記 `gone_at`（又出現改回空的）、新抄的記 `over`。
+//!   認得抄過沒（代號與整列三格的指紋）、舊看板表裡不見了就記 `gone_at`（又出現改回空的）、新抄的記 `over` 或 `under`。
 //! - 重跑幾次都一樣：指紋一樣的不再抄、已經記過不見的不再改時間，所以第二次抄什麼都不動。
 //! - 新抄的那列只在「這個主題當下算數的是 foreman 寫的、而且新列不比它早」才記 `over`。
 //!   不記的話舊看板之後拿掉這列，被它蓋過的 foreman 舊定案會回來；
 //!   當下算數的是另一列抄來的就不記，不然同一條主線裡兩列抄來的同主題，晚的那列不見時早的會跟著消失，
 //!   而早的那列還在舊看板的表裡。拿掉這個判斷 `tests/store_settled.rs` 會紅。
+//! - 當下算數的是 foreman 寫的、新列比它早：記進新列的 `under`（舊看板放回來的也照這兩條補記）。他之後改口 foreman 那列（或一路換掉它的那列），
+//!   這列也不回來（`settled.rs` 的 `covered`），跟先抄、後寫時靠 `over` 擋住的結果一樣。記在列上、不照主線現查：
+//!   那件工作之後換主線，原本那條照樣擋、換進去那條不受影響。
 //! - 比先後用的時間：出處寫的那天 23:59:59.999（台北）與抄的時間較早的那個；出處沒寫日期是空的（排最舊）。
 //!   同一天兩邊都定同一個主題，多半算舊看板的：舊看板只有日期，分不出同一天誰先。
 //! - 不套 AI 寫的字數上限（舊看板最長一條三千多字）；不加工作的版本號、不寫歷史（沒有工作）；網頁還沒有地方列，不發通知。
 
 use super::mainline;
-use super::settled::{Scope, now, said_at, topic_key};
+use super::settled::{Scope, latest_recanted, now, said_at, topic_key};
 use crate::store::{Millis, StoreError};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -133,13 +136,15 @@ fn pull_one(
     let mut stmt = conn.prepare(sql)?;
     let had = stmt.query_map([code], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     let had: Vec<(i64, String, Option<Millis>)> = had.collect::<Result<_, _>>()?;
+    let scope = Scope::Line(mainline::named(conn, code)?);
     let mut known = BTreeSet::new();
+    let mut back = Vec::new();
     for (id, fp, gone_at) in had {
         let here = seen.contains(&fp);
         known.insert(fp);
         let set = match (here, gone_at) {
             (true, Some(_)) => {
-                count.back += 1;
+                back.push(id);
                 None
             }
             (false, None) => {
@@ -153,7 +158,11 @@ fn pull_one(
             params![set, id],
         )?;
     }
-    let scope = Scope::Line(mainline::named(conn, code)?);
+    // 放回來的跟新抄的一樣，跟當下算數的 foreman 那列比一次：不見的那段時間 foreman 可能定了同主題。
+    count.back = back.len();
+    for id in back {
+        relate(conn, &scope, id)?;
+    }
     for (fp, row) in rows {
         if known.contains(&fp) {
             continue;
@@ -164,7 +173,7 @@ fn pull_one(
     Ok(count)
 }
 
-/// 新增一列抄來的，照檔頭那條記 `over`。
+/// 新增一列抄來的，照檔頭那兩條記 `over` 或 `under`。
 fn insert_row(
     conn: &Connection,
     now_ms: Millis,
@@ -176,7 +185,6 @@ fn insert_row(
     let topic = row.topic.trim();
     let key = topic_key(topic);
     let on = row.day.map(|d| (d + DAY - 1).min(now_ms));
-    let top = now(conn, scope, &key, &[])?;
     let sql = "INSERT INTO mainline_settled (job_id, topic, key, body, at, board, source, said_at, fp) \
          VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
     conn.execute(
@@ -192,15 +200,40 @@ fn insert_row(
             fp
         ],
     )?;
-    let id = conn.last_insert_rowid();
-    let Some(top) = top else {
-        return Ok(());
-    };
+    relate(conn, scope, conn.last_insert_rowid())
+}
+
+/// 這列（新抄的或舊看板放回來的）跟這個主題當下算數的那列（不算它自己）比：那列是 foreman 寫的才記，
+/// 不比它早記 `over`、比它早記 `under`；已經記過的不蓋掉（只補空的）。
+/// 當下算數的不是 foreman 寫的（或沒有）時，範圍裡他改口過、比它晚的 foreman 列記進 `under`：
+/// 他說過不要那個定案，不代表要回到更早的，晚一點才抄進來（或放回來）的舊條也一樣。
+fn relate(conn: &Connection, scope: &Scope, id: i64) -> Result<(), StoreError> {
+    let key: String = conn.query_row(
+        "SELECT key FROM mainline_settled WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    let top = now(conn, scope, &key, &[id])?;
     let sql = "SELECT job_id IS NOT NULL FROM mainline_settled WHERE id = ?1";
-    let ours: Option<bool> = conn.query_row(sql, [top], |r| r.get(0)).optional()?;
-    if ours == Some(true) && said_at(conn, id)? >= said_at(conn, top)? {
-        let sql = "UPDATE mainline_settled SET over = ?1 WHERE id = ?2";
-        conn.execute(sql, params![top, id])?;
-    }
+    let ours = |row: i64| -> Result<bool, StoreError> {
+        Ok(conn.query_row(sql, [row], |r| r.get(0)).optional()? == Some(true))
+    };
+    let top = match top {
+        Some(t) if ours(t)? => t,
+        _ => {
+            if let Some(r) = latest_recanted(conn, scope, &key, &[id])?
+                && said_at(conn, r)? > said_at(conn, id)?
+            {
+                let sql = "UPDATE mainline_settled SET under = ?1 WHERE id = ?2 AND under IS NULL";
+                conn.execute(sql, params![r, id])?;
+            }
+            return Ok(());
+        }
+    };
+    let sql = match said_at(conn, id)? >= said_at(conn, top)? {
+        true => "UPDATE mainline_settled SET over = ?1 WHERE id = ?2 AND over IS NULL",
+        false => "UPDATE mainline_settled SET under = ?1 WHERE id = ?2 AND under IS NULL",
+    };
+    conn.execute(sql, params![top, id])?;
     Ok(())
 }

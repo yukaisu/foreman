@@ -273,8 +273,11 @@ fn settled_lines(found: &MainSettled) -> Vec<String> {
 /// 「12/29，C1090，他說「…」「…」」；從舊看板抄來的寫「11/16，舊看板 T12，出處：…」（出處照原文，沒寫日期印「日期沒寫」）。
 fn where_said(f: &MainFact) -> String {
     let (at, by) = (f.day(), f.by());
-    if let Some(source) = &f.source {
-        return format!("{at}，{by}，出處：{}", plain(source));
+    if let Some(source) = f.source.as_deref() {
+        return match plain(source).trim() {
+            "" => format!("{at}，{by}，出處沒寫"),
+            s => format!("{at}，{by}，出處：{s}"),
+        };
     }
     let quotes: Vec<String> = (f.said.iter())
         .map(|(q, _)| format!("「{}」", short_quote(q)))

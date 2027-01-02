@@ -31,7 +31,7 @@
 //!
 //! - 從舊看板抄來的列（`board` 有值、沒有 `job_id`，抄的那一步在 `settled_pull.rs`）沒有人引它，上面兩種不算數的判法對它都是假的：
 //!   範圍照登記的舊代號現查（`rows_in`），他說的時間用抄的時候記下的（`said_at`），舊看板表裡不見了（`gone_at`）算他改口（`recanted`）。
-//!   其餘判法不分兩種，靠抄進來時記好的 `over` 認得。
+//!   其餘判法不分兩種，靠抄進來時記好的 `over`、`under` 認得（`covered`）。
 //!
 //! 這規則在規劃時拿最小原型隨機跑過幾千組操作，`tests/store_settled.rs` 的隨機那支照同樣的方式比。
 
@@ -520,15 +520,11 @@ pub(super) fn now(
     skip: &[i64],
 ) -> Result<Option<i64>, StoreError> {
     let gone = covered(conn, key, skip)?;
-    let here = past(conn, scope, key, skip)?;
-    let floor = recanted_floor(conn, &here)?;
     let mut rows = Vec::new();
-    for id in here {
-        let at = said_at(conn, id)?;
-        if gone.contains(&id) || (floor.is_some_and(|f| at <= f) && from_board(conn, id)?) {
-            continue;
+    for id in past(conn, scope, key, skip)? {
+        if !gone.contains(&id) {
+            rows.push((said_at(conn, id)?, id));
         }
-        rows.push((at, id));
     }
     rows.sort_unstable_by(|a, b| b.cmp(a));
     for (_, id) in rows {
@@ -539,44 +535,69 @@ pub(super) fn now(
     Ok(None)
 }
 
-/// 範圍裡被他改口的 foreman 列，他說得最晚的時間；沒有是 `None`。
-/// 從舊看板抄來、比它早的列也不回來（`now`）：抄進來時 foreman 那列已經在、比抄來的晚，抄來的沒辦法記進誰的 `over`，
-/// 不這樣擋，他改口之後比它早的舊看板定案會跑回來；先抄、後寫的那種靠 `over` 就擋得住，兩種順序結果一樣。
-/// 只看範圍裡的：別條主線上他改口的，不動這條抄來的。舊看板拿掉的（`gone_at`）不算，同一條主線裡早的那列照樣算數。
-fn recanted_floor(conn: &Connection, rows: &[i64]) -> Result<Option<Millis>, StoreError> {
-    let mut floor = None;
-    for &id in rows {
-        if !from_board(conn, id)? && recanted(conn, id)? {
-            floor = floor.max(Some(said_at(conn, id)?));
+/// 範圍裡這個主題被他改口的 foreman 列，他說得最晚的那列；沒有是 `None`（`settled_pull.rs` 抄進來時記 `under` 用）。
+pub(super) fn latest_recanted(
+    conn: &Connection,
+    scope: &Scope,
+    key: &str,
+    skip: &[i64],
+) -> Result<Option<i64>, StoreError> {
+    let mut best = None;
+    for id in past(conn, scope, key, skip)? {
+        let sql = "SELECT job_id IS NOT NULL FROM mainline_settled WHERE id = ?1";
+        let ours: bool = conn.query_row(sql, [id], |r| r.get(0))?;
+        if ours && recanted(conn, id)? {
+            let at = said_at(conn, id)?;
+            if best.is_none_or(|(b, _)| at > b) {
+                best = Some((at, id));
+            }
         }
     }
-    Ok(floor)
-}
-
-/// 這列是從舊看板抄來的。
-fn from_board(conn: &Connection, row: i64) -> Result<bool, StoreError> {
-    let sql = "SELECT board IS NOT NULL FROM mainline_settled WHERE id = ?1";
-    Ok(conn.query_row(sql, [row], |r| r.get(0))?)
+    Ok(best.map(|(_, id)| id))
 }
 
 /// 這個主題裡，被他改口的那幾列寫入當下換掉的列，再一路往前追它們換掉的。
 /// 不分現在算在哪條主線：寫的那件之後換了主線，他不要的舊定案也不會在原本那條跑回來。
+/// 他改口的是 foreman 寫的（不是舊看板拿掉的）時，路上另外帶兩種抄來的列、也接著往前追：
+/// 抄進來時壓在路上哪一列底下的（`under`），與路上抄來的列同一個舊看板代號、比它早的（抄來的互相不記 `over`）。
+/// 舊看板拿掉的只帶 `over`：同一條主線裡早的那列照樣算數。
 fn covered(conn: &Connection, key: &str, skip: &[i64]) -> Result<BTreeSet<i64>, StoreError> {
-    let sql = "SELECT id, over FROM mainline_settled WHERE key = ?1";
+    let sql =
+        "SELECT id, over, under, board, coalesce(said_at, 0) FROM mainline_settled WHERE key = ?1";
     let mut stmt = conn.prepare(sql)?;
-    let all = stmt.query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    let over: BTreeMap<i64, Option<i64>> = all.collect::<Result<_, _>>()?;
+    let all = stmt.query_map([key], |r| {
+        Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+    })?;
+    type Row = (Option<i64>, Option<i64>, Option<String>, Millis);
+    let rows: BTreeMap<i64, Row> = all.collect::<Result<_, _>>()?;
     let mut out = BTreeSet::new();
-    for &id in over.keys() {
+    for (&id, (_, _, board, _)) in &rows {
         if skip.contains(&id) || !recanted(conn, id)? {
             continue;
         }
-        let mut at = over.get(&id).copied().flatten();
-        while let Some(o) = at {
-            if !out.insert(o) {
-                break;
+        let his = board.is_none();
+        let mut path = vec![id];
+        let mut i = 0;
+        while let Some(&x) = path.get(i) {
+            i += 1;
+            let Some((over, _, code, on)) = rows.get(&x) else {
+                continue;
+            };
+            let mut next: Vec<i64> = over.iter().copied().collect();
+            if his {
+                for (&b, (_, under, b_code, b_on)) in &rows {
+                    let older_same = code.is_some() && b_code == code && b_on <= on;
+                    if b != x && (*under == Some(x) || older_same) {
+                        next.push(b);
+                    }
+                }
             }
-            at = over.get(&o).copied().flatten();
+            for n in next {
+                if !path.contains(&n) {
+                    out.insert(n);
+                    path.push(n);
+                }
+            }
         }
     }
     Ok(out)

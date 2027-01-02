@@ -1137,7 +1137,7 @@ fn check_left(d: &Desk, book: &Book, job: JobId, shown: &BTreeSet<String>, seed:
         if let Some(row) = c.and_then(|c| c.4) {
             let k = key_of(d, row);
             let why = book.flag.iter().any(|m| *m > row && key_of(d, *m) == k)
-                || (board_gone(d).iter()).any(|(m, mk, _)| *m > row && *mk == k);
+                || board_banned(d).contains(&row);
             assert!(shown.contains(&k) || why, "種子 {seed}：交代了卻查不到 {k}");
         }
     }
@@ -1402,6 +1402,48 @@ fn ai_writing_a_board_topic_needs_replace_and_a_recant_keeps_it_gone() {
     assert_eq!(gone.len(), 1, "列在現在沒有定案的主題：{gone:?}");
 }
 
+/// 抄進一條比 foreman 早的、舊看板又拿掉：foreman 那條照樣算數（沒被它蓋過）。
+/// 先寫、後抄進比它早的，他改口之後那件工作換主線：原本那條照樣擋；帶著改口那列換進別條，那條抄來的照樣算數。
+#[test]
+fn an_older_board_row_only_hides_under_what_it_was_pulled_under() {
+    let mut d = Desk::new("pull-under");
+    d.t.set(20 * DAY);
+    let job = d.job("a", Some("P7"));
+    d.say(job, 1, SETTLED);
+    d.settle(job, vec![main(&[1], STOCK, "foreman 版", false)]);
+    d.pull(vec![board(
+        "P7",
+        vec![board_row(STOCK, "舊看板版", Some(taipei_day(10)))],
+    )]);
+    assert_eq!(d.pull(vec![board("P7", vec![])]), [(0, 0, 1)]);
+    assert_eq!(
+        d.bodies("P7"),
+        ["foreman 版"],
+        "拿掉比它早的，foreman 那條照樣算數"
+    );
+
+    let mut d = Desk::new("pull-under-move");
+    d.t.set(20 * DAY);
+    let job = d.job("a", Some("P7"));
+    d.say(job, 1, SETTLED);
+    d.settle(job, vec![main(&[1], STOCK, "foreman 版", false)]);
+    d.pull(vec![
+        board(
+            "P7",
+            vec![board_row(STOCK, "舊看板版", Some(taipei_day(10)))],
+        ),
+        board("P9", vec![board_row(STOCK, "P9 的", Some(taipei_day(10)))]),
+    ]);
+    d.say(job, 1, DROPPED);
+    move_to(&d, job, Some("P9"));
+    assert_eq!(
+        d.bodies("P7"),
+        Vec::<String>::new(),
+        "換走之後原本那條照樣擋"
+    );
+    assert_eq!(d.bodies("P9"), ["P9 的"], "換進去那條抄來的不受影響");
+}
+
 /// 舊看板表裡不見了的標成不算數：更早的不回來，連 foreman 先定、被它蓋過的也不回來；放回來就恢復。
 /// 換掉一條：新的算數、舊的在換掉過；再拿掉新的，舊的不回來。抄兩次第二次什麼都不動。
 #[test]
@@ -1411,7 +1453,7 @@ fn a_row_gone_from_the_board_does_not_bring_back_the_older() {
     d.say(job, 1, SETTLED);
     d.settle(job, vec![main(&[1], STOCK, "foreman 版", false)]);
     let first = board_row(STOCK, "舊看板版", Some(taipei_day(10)));
-    let table = board("P7", vec![first.clone(), board_row("排序", "照書名", None)]);
+    let table = board("P7", vec![first, board_row("排序", "照書名", None)]);
     assert_eq!(d.pull(vec![table.clone()]), [(2, 0, 0)]);
     assert_eq!(d.pull(vec![table.clone()]), [(0, 0, 0)], "第二次沒有新的");
     assert_eq!(d.bodies("P7"), ["舊看板版", "照書名"]);
@@ -1425,7 +1467,7 @@ fn a_row_gone_from_the_board_does_not_bring_back_the_older() {
         d.pull(vec![board("P7", vec![board_row("排序", "照書名", None)])]),
         [(0, 0, 0)]
     );
-    assert_eq!(d.pull(vec![table.clone()]), [(0, 1, 0)]);
+    assert_eq!(d.pull(vec![table]), [(0, 1, 0)]);
     assert_eq!(d.bodies("P7"), ["舊看板版", "照書名"], "放回來就恢復");
 
     // 換掉一條：新的進表、舊的不見。
@@ -1461,10 +1503,7 @@ fn two_board_rows_on_one_topic() {
 
     let d = Desk::new("pull-two-codes");
     d.olds(&["P7", "P8"]);
-    d.pull(vec![
-        board("P7", vec![early.clone()]),
-        board("P8", vec![late.clone()]),
-    ]);
+    d.pull(vec![board("P7", vec![early]), board("P8", vec![late])]);
     assert_eq!(d.bodies(LINE), ["照乙"]);
     assert_eq!(d.bodies("P8"), ["照乙"], "用舊代號查也查得到");
     assert_eq!(d.pull(vec![board("P8", vec![])]), [(0, 0, 1)]);
@@ -1483,7 +1522,7 @@ fn a_bad_pull_keeps_nothing() {
             "P7 第 1 列的主題或定案是空的",
         ),
         (
-            vec![board("P7", vec![board_row("x", "", None)]), ok.clone()],
+            vec![board("P7", vec![board_row("x", "", None)]), ok],
             "P7 第 1 列的主題或定案是空的",
         ),
         (

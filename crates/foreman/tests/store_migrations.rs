@@ -365,7 +365,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "080_settled_board",
-        "73dee3cec18e46217263bda6e6b351337263755151f3c4fdb71474460be9cfdd",
+        "3cb06c670b18a7f5a8f311029cae2b7d1462a045f2f31f59033f7748b3f7ada9",
     ),
 ];
 
@@ -2347,6 +2347,10 @@ fn rebuilding_settled_keeps_every_row_and_takes_board_rows() {
     let db = temp_dir("mig-settled-board").join("foreman.db");
     load_sample_then_upgrade(&db, 79, &MIGRATIONS[..79]);
     let mut conn = Connection::open(&db).unwrap();
+    // 樣本只有一列、`over` 空、主題與鍵一樣：多塞一列，漏搬 `over`、主題與鍵對調才看得出來。
+    let sql = "INSERT INTO mainline_settled (id, job_id, topic, key, body, at, over) \
+         VALUES (7, 5, '**手機版**', '手機版', '手機版改成平板也要', 8, 1)";
+    conn.execute(sql, []).unwrap();
     const OLD: &str =
         "SELECT id, job_id, topic, key, body, at, over FROM mainline_settled ORDER BY id";
     const TO: &str = "SELECT * FROM settled_to ORDER BY id";
@@ -2356,7 +2360,7 @@ fn rebuilding_settled_keeps_every_row_and_takes_board_rows() {
     assert_eq!(dump(&conn, OLD), old);
     assert_eq!(dump(&conn, TO), to);
     let blank = "SELECT count(*) FROM mainline_settled WHERE board IS NOT NULL OR source IS NOT NULL \
-         OR said_at IS NOT NULL OR fp IS NOT NULL OR gone_at IS NOT NULL";
+         OR said_at IS NOT NULL OR fp IS NOT NULL OR gone_at IS NOT NULL OR under IS NOT NULL";
     assert_eq!(
         conn.query_row(blank, [], |r| r.get::<_, i64>(0)).unwrap(),
         0
@@ -2374,7 +2378,7 @@ fn rebuilding_settled_keeps_every_row_and_takes_board_rows() {
     let id: i64 = conn
         .query_row("SELECT max(id) FROM mainline_settled", [], |r| r.get(0))
         .unwrap();
-    assert!(id > 1, "號碼接著數");
+    assert!(id > 7, "號碼接著數");
     for (job, board, source, fp, why) in [
         (
             None,
@@ -2397,6 +2401,9 @@ fn rebuilding_settled_keeps_every_row_and_takes_board_rows() {
         let e = put(job, board, source, fp);
         assert!(e.is_err(), "{why}：不該收");
     }
+    let sql = "UPDATE mainline_settled SET under = 1 WHERE id = 1";
+    let e = conn.execute(sql, []);
+    assert!(e.is_err(), "foreman 寫的壓在別列底下：不該收");
 }
 
 /// 升到一半失敗（後面一號寫壞、磁碟沒有空間）：整筆退回，停在第 44 版、內容一樣。升到一半被砍由 `migrate_kill.rs` 走。
