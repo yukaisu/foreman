@@ -3,6 +3,7 @@
 import { fill, h, icon } from './dom.js';
 import { toClipboard } from './wrap.js';
 import { autoArea, choices, priorityButton, renderAct, reopenRow } from './work-act.js';
+import { opinionBlock } from './work-opinion.js';
 import { COLUMN_NAME as COLUMN, COLUMNS, effort, haltText, kidsLine, leadsShown, visible } from './work-data.js';
 
 const $ = (id) => document.getElementById(id);
@@ -302,6 +303,11 @@ export function renderDrawer(d, it, nav, env, enter) {
   const box = $('drawer');
   const top = box.querySelector('.cards')?.scrollTop ?? 0;
   const old = box.querySelector('.drawer')?.dataset.job;
+  // 浮框（〔更多〕這類）內容太高會自己捲；整個重畫後捲動回到 0，上面長出原因框時按鈕會被往下推。
+  // 記下離底部還有多遠，重畫後同一件的同一個浮框照樣離底部那麼遠，貼著底部的按鈕那排就留在原地。
+  const pop0 = box.querySelector('.dfoot>.pop');
+  const popKey = pop0 ? `${old} ${pop0.className}` : null;
+  const fromEnd = pop0 ? pop0.scrollHeight - pop0.clientHeight - pop0.scrollTop : 0;
   $('scrim').hidden = !d;
   if (!d) return fill(box);
   const ib = (k, name, cls, fn, text = null, off = false) => h('button', { class: `ib${cls}`, type: 'button', 'aria-label': text ? null : name, disabled: off, 'data-k': `bar:${k}`, on: { click: fn } }, icon(`w-${k}`, ''), text);
@@ -318,7 +324,9 @@ export function renderDrawer(d, it, nav, env, enter) {
     h('div', { class: 'cards' }, h('section', { class: `story${need ? ' mine' : ''}` },
       h('div', { class: 'now-h' }, state({ ...d.status, turn: d.turn }), age(d.age)), h('dl', {}, d.rows.map(line)),
       d.left ? h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'left', on: { click: () => env.on.other('wrap') } }, '看剩下的事')) : null, underBtn(it, env), choices(it.job, env),
-      d.note ? h('div', { class: 'memo', 'data-row': 'note' }, h('span', {}, '備註'), h('p', {}, d.note)) : null), sheet(it.view, it.tab, env)),
+      d.note ? h('div', { class: 'memo', 'data-row': 'note' }, h('span', {}, '備註'), h('p', {}, d.note)) : null), opinionBlock(it.job, it.view, env), sheet(it.view, it.tab, env)),
     renderAct(it.job, it.view, it.tab, env)));
   if (old === String(d.id)) box.querySelector('.cards').scrollTop = top;
+  const pop = box.querySelector('.dfoot>.pop');
+  if (pop && popKey === `${d.id} ${pop.className}`) pop.scrollTop = pop.scrollHeight - pop.clientHeight - fromEnd;
 }

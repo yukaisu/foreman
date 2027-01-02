@@ -2,7 +2,8 @@
 //!
 //! 邊界：真的資料檔與寫入的執行緒；時間是測試自己撥的時鐘（不真的等期限、不真的等 10 秒）。
 //! 題目由「問了題」那件事（程式送、帶 AI 交的題目）寫進去；答題、再討論、到期走 `QuestionWrite`，
-//! 等 10 秒的〔選項〕走 `HeldWrite`，跟網頁、巡查叫的是同一支。
+//! 等 10 秒的〔選項〕走 `HeldWrite`，跟網頁、巡查叫的是同一支。題目交進去後改成升級前存的樣子（`questions_as_before`），
+//! 守住「升級前就存著、還沒答的舊題照舊規則走完」；不用動手的題交出來當場答掉那條路在 `store_picks.rs`。
 //! 1. 問了題：題目各一列（期限夾在 12 小時到 7 天）、「在問什麼」那句、那次執行收成 asked、工作照樣在跑。
 //! 2. 答一題不叫 AI；兩題都答完，同一筆換編號叫 AI；每答一題版本號加一、歷史記一筆是誰選了什麼。
 //! 3. 入口：從一般入口送「答完」、人送「問了題」、asked 之後同編號再交結果，都拒絕，什麼都沒動。
@@ -38,7 +39,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use store_common::{
-    NOW, drop_job, move_to, passed, send, snapshot_of, started_walk_job, temp_dir, to_children,
+    NOW, drop_job, move_to, passed, questions_as_before, send, snapshot_of, started_walk_job,
+    temp_dir, to_children,
 };
 
 const HOUR: Millis = 3_600_000;
@@ -83,8 +85,9 @@ fn ask(text: &str, due_hours: u32, undoable: bool) -> SaidQuestion {
         default: "csv".to_string(),
         due_hours,
         undoable,
-        // 這個檔測的是「退得掉的到期照預設」那條路，一律答不用動手；要動手、沒答的在 store_picks.rs。
-        needs_you: Some(false),
+        // 這個檔測的是升級前存下、還沒答的舊題那條路（退得掉的到期照預設）：交題目時先標要動手讓它停著，
+        // 交完再把那幾列改回舊樣子。不用動手的題現在交出來就當場答掉，那條路在 store_picks.rs。
+        needs_you: Some(true),
         why: None,
         redo: None,
     }
@@ -100,7 +103,7 @@ fn asked(t: &T, questions: Vec<SaidQuestion>) -> JobId {
     job
 }
 
-/// 讓 `job` 第 1 次執行問 `questions`。
+/// 讓 `job` 第 1 次執行問 `questions`，存成升級前的舊樣子（`questions_as_before`）。
 fn ask_in(t: &T, job: JobId, questions: Vec<SaidQuestion>) {
     let count = u32::try_from(questions.len()).unwrap();
     let said = Said::Gave(Gave {
@@ -116,6 +119,7 @@ fn ask_in(t: &T, job: JobId, questions: Vec<SaidQuestion>) {
         ..Act::new(job, Event::Asked { run: 1, count }, Actor::Program)
     })
     .unwrap();
+    questions_as_before(&t.db, job, 1);
 }
 
 /// AI 把題目與答案都寫成「風險是低」：答案只存成文字，工作的資料一項都不變。
@@ -706,6 +710,7 @@ fn a_new_run_only_waits_for_its_own_questions() {
         ..Act::new(job, Event::Asked { run: 2, count: 1 }, Actor::Program)
     })
     .unwrap();
+    questions_as_before(&t.db, job, 2);
     let runs = run_effects(&t.db, job);
     choose(&t, job, 3, "csv", THIRD).unwrap();
     assert_eq!(answers(&t.db)[1].1, None, "上一次執行的第二題照舊沒答");

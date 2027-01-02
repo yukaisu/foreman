@@ -340,7 +340,7 @@ fn press(
             };
             let done = h.move_job(moved(job, mv, actor, grasp)).map(ver);
             if settle && done.is_ok() {
-                settle_dropped(&reader, h, job, &reason);
+                settle_dropped(&reader, h, job, &reason, actor.by());
             }
             done
         }
@@ -542,9 +542,9 @@ fn press(
     back(&reader, job, version, now, gate)
 }
 
-/// 工作 `job` 剛被放棄、意思是「這件事不做了」：變成它的剩事都記成不用做，原因同一句。
+/// 工作 `job` 剛被放棄、意思是「這件事不做了」：變成它的剩事都記成不用做，原因同一句，記成跟放棄同一個人（代按是指令）。
 /// 刻意跟放棄分兩筆寫：這裡沒成功時工作已經放棄，那件剩事照現有規則回到「收尾」等人，不會不見，所以只印一行、不重試。
-fn settle_dropped(reader: &Reader, h: &Handle, job: JobId, why: &Words) {
+fn settle_dropped(reader: &Reader, h: &Handle, job: JobId, why: &Words, by: By) {
     let missed = |what: String, e: StoreError| {
         say(&format!(
             "網頁：工作 {job} 放棄了，{what}沒登記成不用做：{e}"
@@ -559,7 +559,7 @@ fn settle_dropped(reader: &Reader, h: &Handle, job: JobId, why: &Words) {
             item,
             how: SettleHow::Dropped { why: why.clone() },
             said: None,
-            by: By::Web,
+            by,
         };
         if let Err(e) = h.settle(act) {
             missed(format!("剩事 {item} "), e);

@@ -15,9 +15,10 @@ import {
 import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
 import { pausedReady, pausedRows, pausedText } from './paused.js';
+import { afterSend, opinionNote } from './work-opinion.js';
 
 // 面板摘要的十五個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
-export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'deleted', 'take', 'conclusion', 'report', 'cancelled', 'others', 'steps', 'did', 'scope'];
+export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'deleted', 'take', 'opinion', 'conclusion', 'report', 'cancelled', 'others', 'steps', 'did', 'scope'];
 
 // openList：打開左欄某一類清單（lists.js 的 openList；由 main.js 交進來，這支不 import lists.js，免得兩支互相 import）。
 // flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。
@@ -375,7 +376,7 @@ function criteriaFold(job, c, stale, stopped, ctx) {
   const k = `critall:${job.id}`;
   const fold = allMet(c, stale);
   const all = ctx.isOpen(k);
-  const toggle = fold ? h('button', { class: 'btn ghost sm', type: 'button', 'data-crit': 'toggle', 'aria-expanded': String(all), on: { click: () => ctx.toggle(k) } }, all ? '收起' : '看每一條') : null;
+  const toggle = fold ? h('button', { class: 'btn ghost sm', type: 'button', 'data-crit': 'toggle', 'data-k': k, 'aria-expanded': String(all), on: { click: () => ctx.toggle(k) } }, all ? '收起' : '看每一條') : null;
   if (fold && !all) return h('div', { class: 'r' }, h('span', {}, `${items.length} 條，它判都達到`), toggle, criteriaEdit(job, c, ctx));
   const merge = job.you?.kind === 'merge';
   return h('div', {}, stale ? h('div', { class: 'crit-stale' }, '判完之後程式又改過') : null, criteriaBlock(job, c, ctx, merge), toggle ? h('div', { class: 'r crit-act' }, toggle) : null);
@@ -493,7 +494,8 @@ function deniedBlock(job, d, ctx) {
   const k = `denied:${job.id}`;
   const open = ctx.isOpen(k);
   const line = kv('被擋', h('div', { class: 'r' }, h('b', {}, `${d.total} 次`),
-    h('button', { class: 'btn ghost sm', type: 'button', 'data-denied': 'toggle', 'aria-expanded': String(open), on: { click: () => ctx.toggle(k) } }, open ? '收起' : '看被擋了什麼')));
+    // data-k：新面板重畫後靠它把焦點還給這顆（work.js 的 remember）；data-denied 給原本首頁與檢查用。
+    h('button', { class: 'btn ghost sm', type: 'button', 'data-denied': 'toggle', 'data-k': k, 'aria-expanded': String(open), on: { click: () => ctx.toggle(k) } }, open ? '收起' : '看被擋了什麼')));
   if (!open) return [line];
   const list = objects(d.recent);
   const order = d.total > list.length ? `下面是最近 ${list.length} 次，新的在上。` : list.length > 1 ? '新的在上。' : '';
@@ -870,6 +872,12 @@ function pushMine(key, text, reply) {
   if (Number.isFinite(reply?.job?.version)) entry.version = reply.job.version;
 }
 
+// 〔送出選的〕（work-opinion.js）送完跟〔回一句〕一樣接在對話最後、切到對話分頁。
+afterSend.said = (job, text, reply) => {
+  pushMine(`job:${job.id}`, text, reply);
+  showTab('chat');
+};
+
 // 寫一段話的格子（送意見、提意見、改方向、對話）：字存在 act.js，重畫照填回。
 function textBox(key, label, placeholder) {
   return h('textarea', {
@@ -1074,6 +1082,8 @@ async function copyText(jobId, key, text, done, failed) {
   copied = { key, say, over: resultFor(jobId) };
   const el = document.querySelector(`[data-copy="${key}"]`);
   if (el) showCopied(el, say);
+  // 新面板那格沒字時不在畫面上：重畫一次，copyRaw 照 copied 把字寫上去。
+  else redrawPanel();
 }
 
 // 〔複製原文〕（B75，只在畫面上動）：讀不出來那件的錯誤原文複製起來；複製不了寫一句。
@@ -1189,7 +1199,7 @@ export function footParts(job, ctx, entry = null) {
       line.push(b(back, say.back, sayTo(job, k, rs)));
       line.push(b('B22', '暫停', { okText: () => '完成：移到「暫停」' }), b('B23', '放棄', { reason: true }));
       if (kind === 'conclusion') notes.push(...conclusionNotes(job, entry?.data?.chat, ctx.tz));
-      else if (job.buttons?.B19) notes.push(say.note);
+      else if (job.buttons?.B19) notes.push(say.note + opinionNote(entry?.data?.summary?.opinion));
       notes.push(...dropNotes(job, ctx));
       break;
     }

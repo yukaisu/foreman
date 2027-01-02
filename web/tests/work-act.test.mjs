@@ -59,6 +59,7 @@ const { h } = await import('../js/dom.js');
 const { LISTS } = await import('../js/lists.js');
 const { openOther, otherView } = await import('../js/work-other.js');
 const { wrapOf, wrapRows } = await import('../js/wrap.js');
+const { opinionBlock, opinionReply } = await import('../js/work-opinion.js');
 const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, laneNote, NOT_DRAWN, priorityButton, renderAct, reopenRow, sessionText, SETTLE_MS, waitInput, WAITS, WHAT_MAX } = await import('../js/work-act.js');
 
 const DAY = 86_400_000;
@@ -635,6 +636,50 @@ test('清單與改版報告裡，好幾件都有的同一顆按鈕認得出是�
   one(draw('rev:9'), ['B61', 'B67']);
 });
 
+test('討論交看法的題：都不先點好，〔全部照建議〕不送出，送出的那句寫每題選了什麼與沒回的；0 題不畫按鈕；〔談完了〕旁多一句', async () => {
+  show(structuredClone(fixtures.find(([n]) => n === 'review')[1]));
+  const q = (text, rec) => ({ text, options: [{ key: 'yes', text: '要', outcome: '開一件', recommended: rec === 'yes' }, { key: 'no', text: '先不做', outcome: '記下來', recommended: rec === 'no' }] });
+  const panel = (opinion) => { globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: { summary: { take: '全文', opinion }, chat: [] } }) }); };
+  panel({ conclusion: '只有打錯字那項值得做', questions: [q('打錯字也找得到，要不要做？', 'yes'), q('用說的找書，要不要做？', 'no')] });
+  await loadJob(jobOf(460));
+  const block = () => opinionBlock(jobOf(460), jobView(460), env);
+  const checked = (root) => root.all.filter((e) => e.attrs?.['aria-checked'] === 'true').length;
+  assert.equal(checked(block()), 0, '不先點好');
+  assert.equal(byK(block(), 'opn:send').disabled, true, '一題都沒選、框也空：停用');
+  assert.match(foot(460).textContent, /這一版的 2 題還沒從這裡送出/);
+  assert.match(foot(460).textContent, /〔談完了〕按兩下才送出/, '原本那句還在');
+  byK(block(), 'opn:all').click();
+  assert.equal(checked(block()), 2);
+  assert.deepEqual(sent, [], '全部照建議只點起來，不送出');
+  byK(block(), 'opn:1:no').click();
+  byK(block(), 'opn:0:no').click();
+  setDraft('take:460', '另外想問價錢');
+  await press(byK(block(), 'opn:send'));
+  assert.deepEqual(sent.map((b) => [b.button, b.input.text]), [['B20', '回你問的題：\n打錯字也找得到，要不要做？ → 先不做\n用說的找書，要不要做？ → 先不做\n\n另外想問價錢']]);
+  assert.equal(jobView(460).data.chat.at(-1)?.text, sent[0].input.text, '跟〔回一句〕一樣，送出的那句接在對話最後');
+  assert.equal(opinionReply([q('甲？', 'yes'), q('乙？\n', 'no')], { 0: 'yes' }), '回你問的題：\n甲？ → 要\n乙？ → 沒回（不算同意）', '頭尾換行不拆散一題一行');
+  const wrapped = [{ text: '丙？', options: [{ key: 'a', text: '\n要\n', outcome: '', recommended: true }, { key: 'b', text: '不要', outcome: '', recommended: false }] }];
+  assert.equal(opinionReply(wrapped, { 0: 'a' }), '回你問的題：\n丙？ → 要', '選項頭尾換行也去掉');
+  panel({ conclusion: '不用換', questions: [] });
+  jobOf(460).version += 1;
+  await loadJob(jobOf(460));
+  assert.match(block().textContent, /這次沒有要你決定的/);
+  assert.equal(byK(block(), 'opn:send'), null);
+  assert.doesNotMatch(foot(460).textContent, /還沒從這裡送出/);
+  // 換了一版、面板還在重抓：畫的還是上一版的題，〔送出選的〕跟〔談完了〕一樣先按不動。
+  panel({ conclusion: '舊的', questions: [q('舊題？', 'yes')] });
+  jobOf(460).version += 1;
+  await loadJob(jobOf(460));
+  // 框裡先打字：不然〔送出選的〕本來就因為沒選也沒打字而停用，測不出重抓時的停用。
+  setDraft('take:460', '有打字');
+  assert.equal(byK(block(), 'opn:send').disabled, false, '有打字、面板抓好了：按得動');
+  globalThis.fetch = () => new Promise(() => {});
+  jobOf(460).version += 1;
+  loadJob(jobOf(460));
+  assert.equal(jobView(460).state, 'loading');
+  for (const k of ['opn:send', 'opn:all', 'opn:0:yes']) assert.equal(byK(block(), k).disabled, true, `${k} 重抓中按不動`);
+});
+
 // 停下後另一個 AI 還在查原因（checking）：分組在做組，點開的按鈕照等你的失敗卡給，〔重試〕（B21）照樣按得到。
 test('另一個 AI 在查停下的原因：點開的按鈕跟停下等你時一樣，有〔重試〕', () => {
   const fx = structuredClone(fixtures.find(([n]) => n === 'trouble')[1]);
@@ -661,4 +706,60 @@ test('另一個 AI 在查停下的原因：總表那列沒有類別標籤，寫�
   // 同一件列給你之後才有紅色標籤。
   const failed = jobRow({ ...jobOf(471), state: 'failed' }, 'you', ctx);
   assert.equal(failed.querySelector('.kind')?.textContent, '失敗了');
+});
+
+// 按兩下的按鈕第一下之後不移位（真的位置由 web-check-work.mjs 量；這裡守排的順序與留位置的那格在不在）。
+const kidIndex = (root, pred) => root.kids.findIndex((k) => k instanceof El && (pred(k) || k.all.some(pred)));
+
+test('〔更多〕裡按第一下〔放棄〕：原因框排在那排按鈕上面，浮框往上長、按鈕不被推走', async () => {
+  show(normal());
+  closePop();
+  byK(foot(470), 'pop:more').click();
+  await press(foot(470).querySelector('[data-button="B23"]'));
+  const pop = foot(470).querySelector('.pop');
+  const reason = kidIndex(pop, (e) => e.classList.contains('reason'));
+  const btn = kidIndex(pop, (e) => e.attrs['data-button'] === 'B23');
+  assert.ok(reason >= 0, '按第一下後有原因框');
+  assert.ok(reason < btn, `原因框（第 ${reason} 格）要在〔放棄〕那排（第 ${btn} 格）前面`);
+});
+
+test('按第一下收掉的結果字與提醒：那一行還在、帶著舊字留位置，底部那塊不縮', async () => {
+  show(normal());
+  const j = jobOf(470);
+  // 提醒：「先寫一句」之後他改了那格，提醒收掉但留位置。
+  setDraft('chat:470', '');
+  (await import('../js/act.js')).hint(j, '你打的字還沒送出', 'chat:470');
+  setDraft('chat:470', '改了');
+  const tip = foot(470).querySelector('[data-room="你打的字還沒送出"]');
+  assert.ok(tip, '提醒收掉時那行還在');
+  assert.equal(tip.textContent, '');
+  // 結果字：上一顆成功的「完成」，按別顆第一下時收掉，那格照樣畫出來。
+  await press(popped(421, 'wait').querySelector('[data-button="B22"]'));
+  const done = resultFor(421);
+  assert.equal(done?.phase, 'ok');
+  const b23 = () => foot(421).querySelector('[data-button="B23"]') ?? popped(421, 'more').querySelector('[data-button="B23"]');
+  await press(b23());
+  const said = foot(421).querySelector(`[data-room="${done.text}"]`);
+  assert.ok(said, '收掉的結果字那格還在');
+  assert.equal(said.textContent, '');
+});
+
+test('做到好開著時「做到好中」與〔停〕排在〔更多〕後面；沒開時照原位', () => {
+  show(normal());
+  const acts = () => foot(421).querySelector('.acts');
+  const off = acts();
+  assert.equal(off.querySelector('.thr-on'), null);
+  assert.ok(kidIndex(off, (e) => e.attrs['data-button'] === 'B83') < kidIndex(off, (e) => e.attrs['data-k'] === 'pop:more'));
+  jobOf(421).through = { at: view.now - DAY / 24, stopped: null };
+  const on = acts();
+  const box = on.querySelector('.thr-on');
+  assert.ok(box, '開著時有 .thr-on');
+  assert.ok(box.querySelector('[data-button="B83"]'), '〔停〕在 .thr-on 裡');
+  assert.match(box.textContent, /做到好中/);
+  assert.ok(on.kids.indexOf(box) > kidIndex(on, (e) => e.attrs['data-k'] === 'pop:more'), '排在〔更多〕後面');
+  assert.ok(on.kids.indexOf(box) < kidIndex(on, (e) => e.attrs['data-k'] === 'session'), '〔到編輯器處理〕緊接在後');
+  // 停下來、後端沒給〔停〕（暫停、已結束）：沒東西可搬，不畫空的靠右框把〔到編輯器處理〕擠走。
+  jobOf(421).through = { at: view.now - DAY / 24, stopped: { why: 'look_first' } };
+  delete jobOf(421).buttons.B83;
+  assert.equal(acts().querySelector('.thr-on'), null);
 });
