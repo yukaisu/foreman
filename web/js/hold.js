@@ -6,7 +6,7 @@ export const LONGEST_MS = 10_000;
 // 放開後等 click 多久，沒等到就是拖到別處放開：舊的手機瀏覽器為了等第二下，click 最多晚約 300 毫秒。量到有人的更晚才調大。
 export const NO_CLICK_MS = 300;
 // 下拉選單（select）刻意不算：選單打開後，瀏覽器不一定會說放開了。
-const PRESSABLE = 'button, a[href], summary, label, input[type="checkbox"]';
+const PRESSABLE = 'button, [role="button"], a[href], summary, label, input[type="checkbox"]';
 
 let held = null; // {by: 'pointer'|'key', id}
 let cap = null;
