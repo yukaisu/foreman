@@ -276,7 +276,6 @@ function showCopied(root) {
   }
 }
 
-// 一顆複製的按鈕：acts 放標題右邊，raw 是複製不了時才出現的那句原文。
 // 別處的〔帶我討論〕（記下的事每一組）也走這裡：剪貼簿只放得下一句，整頁只有最後按的那顆寫「已複製」。
 // key 要跟收尾的 job:、block: 分得開。回複製成功沒。
 export async function copyAndShow(key, text) {
@@ -286,6 +285,7 @@ export async function copyAndShow(key, text) {
 }
 export { showCopied };
 
+// 一顆複製的按鈕：acts 放標題右邊，raw 是複製不了時才出現的那句原文。
 function talk(cx, code, label, what, cls) {
   const key = 'job' in what ? `job:${what.job}` : `block:${what.block}`;
   const onClick = async () => {

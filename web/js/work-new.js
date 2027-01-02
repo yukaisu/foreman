@@ -251,7 +251,7 @@ function noteLine(view) {
   const notes = Array.isArray(view.snapshot?.notes) ? view.snapshot.notes : null;
   const busy = ['start', 'hold'].some((key) => isPending({ code: 'B92', scope: SCOPE, key }));
   // 表開著時那條被別處處理掉（AI 劃掉、另一個分頁開成別件）：不自己拿掉連結，不然接著送出就多開一件；
-  // 照樣連著讓後端整筆退回，這行寫明，要當一般工作送出由你按〔不連這條〕。送出中不算：這一送本來就會讓它離開清單。
+  // 照樣連著讓後端決定（別件就整筆退回，剛才那一送其實開好了就回原本那件），這行寫明，要當一般工作送出由你按〔不連這條〕。送出中不算：這一送本來就會讓它離開清單。
   const missing = Boolean(form.note && notes && !busy && !notes.some((n) => n?.id === form.note.id));
   if (asking && notes && !notes.some((n) => n?.id === asking.id)) asking = null;
   const unlink = () => act('不連這條', 'unlink', () => { form = { ...form, note: null }; paint(); });
@@ -260,7 +260,7 @@ function noteLine(view) {
   const line = asking ? say(`表裡還有沒送出的字。要換成「${short(noteForm(form, asking).note.line)}」嗎？`,
     act('換成這條', 'swap', () => { form = noteForm(form, asking); asking = null; bad = {}; open.keys = {}; refill(); paint(); }),
     act('保留原本的', 'keep', () => { asking = null; paint(); }))
-    : missing ? say(`連的「${short(form.note.line)}」已經不在清單上了，送出會被退回；要當一般工作送出，按〔不連這條〕`, unlink())
+    : missing ? say(`連的「${short(form.note.line)}」已經不在清單上了（被劃掉、開成別件，或剛才送出時其實已經開好了），送出可能會被退回；要當一般工作送出，按〔不連這條〕`, unlink())
       : form.note ? say(`這張是從記下的事開的：「${short(form.note.line)}」，送出後它會從清單拿掉`, unlink()) : null;
   once('note', [asking?.id ?? null, form.note?.id ?? null, missing], () => fill(open.parts.note, line));
   open.parts.note.hidden = !line;

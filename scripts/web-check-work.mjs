@@ -1768,10 +1768,25 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.click(`[data-k="note:open:${nid}"]`);
     await page.locator('dialog.nw[open]').waitFor({ timeout: 5000 }).catch(() => {});
     ok((await noteSaid()).includes('表裡還有沒送出的字') && (await page.inputValue('#nw-title')) === xline, '表裡有別的字時不該蓋掉、要問換不換');
+    await page.click('[data-k="new:note:keep"]');
+    ok((await noteSaid()) === '' && (await page.inputValue('#nw-title')) === xline, '按〔保留原本的〕該收掉那行、字留著');
+    await page.click('dialog.nw [aria-label="關閉"]');
+    await page.click(`[data-k="note:open:${nid}"]`);
+    await page.locator('dialog.nw[open]').waitFor({ timeout: 5000 }).catch(() => {});
     await page.click('[data-k="new:note:swap"]');
     ok((await page.inputValue('#nw-title')) === nline && (await page.inputValue('#nw-project')) === 'findmybook' && (await text('.nw-note')).includes('這張是從記下的事開的'), `〔開成工作〕該打開填好那條的表，現在標題「${await page.inputValue('#nw-title').catch(() => '')}」`);
     await page.locator('.nw-type', { hasText: '功能開發' }).click();
     await lookNew(page, r, at, '開成工作', width);
+    // 表開著時那條被別處處理掉（AI 劃掉、另一個分頁開成別件）：連結留著、寫明不在清單上了，不自己拿掉（拿掉了接著送出就多開一件）。
+    const kept = cur.notes.find((n) => n.id === nid);
+    cur.notes = cur.notes.filter((n) => n !== kept);
+    await changed(page, box);
+    ok((await noteSaid()).includes('已經不在清單上了') && (await count('[data-k="new:note:unlink"]')) === 1, `那條被別處處理掉時該寫不在清單上了、留〔不連這條〕，現在寫「${await noteSaid()}」`);
+    await lookNew(page, r, at, '連的那條不在清單上', width);
+    // 那條又回來（例如劃掉後拿回來）：照樣連著，送出帶 note。
+    cur.notes = [kept, ...cur.notes];
+    await changed(page, box);
+    ok((await noteSaid()).includes('這張是從記下的事開的'), '那條回來後該照樣連著');
     await page.click('[data-k="new:hold"]');
     await page.waitForSelector(`.drawer[data-job="${made.id}"]`, { timeout: 5000 }).catch(() => {});
     const opened = sent.at(-1);
