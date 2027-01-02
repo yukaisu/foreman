@@ -206,7 +206,7 @@ pub const OTHER: &str = "AI 正在等你答另一題，先答那題再改";
 pub const NEWER: &str = "這題 AI 後來又問了一次，改最新那筆";
 
 /// 「同一句題目有較新、而且答了的一列」（表名要叫 `q`）：`superseded`、`for_order`、合併卡（`facts.rs` 的 `defaulted`）共用，
-/// 三處對「較新的列」說法才一致。不算還沒答的：還在等的那列輪不到改舊的（`where_to` 會說先答那題），
+/// 三處對「較新的列」說法才一致。不算還沒答的：現在這次執行還在等的那列由 `asked_again_now` 另外擋，
 /// 永遠不會答的（那次執行停了、移出本週）不該讓舊答案卡住、派工單也要照舊列舊的
 /// （拿掉 `n.answer IS NOT NULL` `tests/store_picks.rs`「還沒答的新一列不蓋掉舊的」會紅）。
 pub(super) const NEWER_ANSWERED: &str = "EXISTS (SELECT 1 FROM questions n WHERE n.job_id = q.job_id \
@@ -222,6 +222,26 @@ pub(super) fn superseded(
         "SELECT EXISTS (SELECT 1 FROM questions q WHERE q.id = ?1 AND q.job_id = ?2 AND {NEWER_ANSWERED})"
     );
     Ok(conn.query_row(&sql, rusqlite::params![id, job], |r| r.get(0))?)
+}
+
+/// 同一句題目 AI 後來又問了、現在在跑的這次執行還在等你答：舊那列先不給改（`apply.rs` 的 `repick_at` 在 `superseded` 之後問）。
+/// 不擋的話舊列在後面的格子、工作退回前面又問同一題時，`where_to` 會回「還沒輪到」放行，你一答新那題剛改的就被蓋掉
+/// （拿掉這道 `tests/store_repick.rs`「又問同一題還在等」會紅）。
+pub(super) fn asked_again_now(
+    conn: &Connection,
+    job: super::JobId,
+    id: i64,
+    now: &foreman_core::decide::Job,
+) -> Result<bool, StoreError> {
+    let foreman_core::decide::Status::Running { run, .. } = now.status else {
+        return Ok(false);
+    };
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM questions q JOIN questions n ON n.job_id = q.job_id AND n.question = q.question \
+         AND n.id > q.id WHERE q.id = ?1 AND q.job_id = ?2 AND n.run = ?3 AND n.answer IS NULL)",
+        rusqlite::params![id, job, super::apply::sql_int(run)?],
+        |r| r.get(0),
+    )?)
 }
 
 /// 照預設答掉（或改選過）的一題，現在改選的話工作怎麼走。畫面（要不要畫〔改選〕、寫什麼原因）與寫入（`apply.rs` 的 `repick`）

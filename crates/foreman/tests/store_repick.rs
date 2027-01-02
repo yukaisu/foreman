@@ -11,6 +11,7 @@
 //! 7. 接手看的「你說過的話」與合併前那段都收到「問「…」，答「…」」。
 //! 8. 派工單「AI 先替使用者選的」那段讀到的：照建議的、改選過的；問那題那次進格的不列。
 //! 9. 改選沿用你之前選的那題：給 AI 的那句與派工單那段不把你之前選的寫成 AI 的建議。
+//! 10. 又問同一題還在等：較舊那列在後面的格子、工作退回前面又問同一題停著等你，舊那列先不給改，答完新那題才放行。
 //!
 //! 保護不到：那段印成什麼字（`prompt_parts.rs`）、真的走一遍時每一格都帶（`picks_flow.rs`）；畫面（這張還沒有，面板與〔改選〕按鈕另一張做，測試跟著放 `web/tests/`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -617,6 +618,32 @@ fn the_same_question_asked_again_after_a_repick_keeps_your_pick() {
         "兩題都答掉，AI 接著做：{:?}",
         status(&w, id)
     );
+}
+
+/// 又問同一題還在等：審程式那格問的題當場答掉，之後改選實作那格的題、退回實作，AI 在那裡又問同一題、這次停著等你。
+/// 舊那列在後面的格子（還沒輪到），不擋的話會放行，你一答新那題剛改的就被蓋掉；要先答新那題
+/// （拿掉 `picks::asked_again_now` 會紅）。
+#[test]
+fn an_old_copy_waits_while_the_same_question_is_open_again() {
+    let mut w = World::empty("repick_open_again");
+    let (id, first) = asked(&mut w, "又問還在等", None, "review");
+    let later = ask(&w, id, vec![question("審的時候照哪個榜", None)])[0];
+    assert_eq!(row(&w, later).0, "a", "當場照建議答");
+    repick(&w, id, first, "b", "a").unwrap();
+    go(&w, id, "code");
+    let open = ask(&w, id, vec![yours("審的時候照哪個榜")])[0];
+    assert!(matches!(status(&w, id), Status::Running { step: CODE, .. }));
+    let version = now(&w, id).row.version;
+    let refused = repick(&w, id, later, "b", "a");
+    assert!(
+        matches!(refused, Err(StoreError::Refused(Refusal::NotNow))),
+        "{refused:?}"
+    );
+    assert_eq!(row(&w, later).0, "a");
+    assert_eq!(now(&w, id).row.version, version);
+    // 答完新那題，新那列就是最新答了的，舊那列照樣不能改（改最新那筆）。
+    choose(&w, id, open, "b");
+    assert!(repick(&w, id, later, "b", "a").is_err());
 }
 
 /// 沿用你之前選的那題再改選：給 AI 的那句寫「原本沿用他之前選的」與 AI 真正的建議，派工單那段也分開寫；

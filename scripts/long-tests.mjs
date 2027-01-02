@@ -319,7 +319,7 @@ const TESTS = {
   store_read_each: [`${CORE}needs_you.rs`, `${CORE}progress.rs`, `${SRC}store/read.rs`],
   store_rearrange: [`${SRC}store/apply.rs`, `${SRC}store/rearrange.rs`],
   store_reopen: [`${SRC}store/apply.rs`, `${SRC}store/leftovers`, `${SRC}store/reopen.rs`, `${SRC}web/press/mod.rs`, `${SRC}web/press/table.rs`, 'tables/code-change.toml'],
-  store_repick: [`${CORE}decide.rs`, `${SRC}store/apply.rs`, `${SRC}store/grant.rs`, `${SRC}store/picks.rs`, `${SRC}store/said.rs`],
+  store_repick: [`${CORE}decide.rs`, `${SRC}store/apply.rs`, `${SRC}store/grant.rs`, `${SRC}store/picks.rs`, `${SRC}store/read.rs`, `${SRC}store/said.rs`],
   store_reserved: ['crates/foreman/migrations/', `${SRC}store/schema.rs`],
   store_runs: [`${SRC}store/apply.rs`, `${SRC}store/read.rs`, `${SRC}store/writer.rs`],
   store_stage_four: ['README.md', `${CORE}said.rs`, 'crates/foreman/migrations/', `${SRC}store/mod.rs`, `${SRC}store/schema.rs`, `${SRC}store/writer.rs`],
