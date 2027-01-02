@@ -13,6 +13,7 @@
 //! - 拿掉會怎樣（`Off`）先算給畫面看，按下去走的是同一組判斷：方向確認那關問 `lowers`，停在核准計畫問 `grant::plan_would_pass`。
 //!   兩邊各寫一套的話，畫面會說「會開始做」、實際卻沒開始。
 //!
+//! - 照標籤放行現在關著（`PASSING_DEPTHS` 是空的）：使用者沒同意打開，每件計畫都照舊停下。下面講的是打開之後的走法。
 //! - 標「不用管」「抓重點」的（`by_label`），使用者在方向確認卡上看到「計畫審過就直接做」那行字、按了〔方向對〕，
 //!   同一筆替他勾上〔計畫審過就直接做〕（`grant.rs` 的 `tick_by_label`）。畫面、寫入、題目、編輯器的提醒都問這裡的
 //!   `label_ahead`、`label_pass`，各寫一套的話卡上說不停、實際卻停。標上就算數的話等於開工作的 AI 替他放行，所以要等他按。
@@ -29,7 +30,7 @@ use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why, replaces_lock
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::place::Place;
 use foreman_core::plan_gate::{PlanGate, plan_gate};
-use foreman_core::said::{DEPTH, LOOK_FIRST, LOOK_FIRST_NO};
+use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, Table, Value};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -42,6 +43,10 @@ pub const REVIEW: &str = "review";
 
 /// 審計畫的 AI 沒答時寫的原因。
 const NO_ANSWER: &str = "審計畫的 AI 沒回答要不要先給你看";
+
+/// 標了哪幾種「要懂到多深」的，按〔方向對〕會一起勾上〔計畫審過就直接做〕。空的＝沒有任何標籤會放行。
+/// 打開要使用者本人同意（這是放寬核准）：改回 `&["skip", "gist"]`（「不用管」「抓重點」）。
+const PASSING_DEPTHS: &[&str] = &[];
 
 /// `plan_looks` 的一列。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -503,7 +508,7 @@ pub(in crate::store) fn plan_will_stop(
     })
 }
 
-/// 照標籤會替使用者勾〔計畫審過就直接做〕的那兩種：`jobs.depth` 是「不用管」「抓重點」、審計畫的每一格都問過
+/// 照標籤會替使用者勾〔計畫審過就直接做〕的：`jobs.depth` 在 `PASSING_DEPTHS` 裡、審計畫的每一格都問過
 /// 「要不要先給使用者看」（跟統籌工作的勾一樣嚴，`every_review_asks`）、他沒取消過這件的〔計畫審過就直接做〕。
 /// 跟停在哪一關無關；三個都成立才回 `skip`／`gist`。
 pub(in crate::store) fn by_label(
@@ -513,8 +518,8 @@ pub(in crate::store) fn by_label(
 ) -> Result<Option<&'static str>, StoreError> {
     let depth: Option<String> =
         conn.query_row("SELECT depth FROM jobs WHERE id = ?1", [job], |r| r.get(0))?;
-    // `DEPTH` 前兩個是不用管、抓重點。
-    let Some(label) = (DEPTH[..2].iter().copied()).find(|d| depth.as_deref() == Some(*d)) else {
+    let Some(label) = (PASSING_DEPTHS.iter().copied()).find(|d| depth.as_deref() == Some(*d))
+    else {
         return Ok(None);
     };
     if !every_review_asks(frozen) {

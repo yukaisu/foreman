@@ -1608,8 +1608,8 @@ fn the_risk_line_knows_about_marks_and_the_plan_tick() {
     }
 }
 
-/// 標「不用管」「抓重點」的：寫按了〔方向對〕之後不會停、範圍要寫清楚，補審計畫的例外。另外兩種標籤、標了要使用者看、
-/// 審計畫的題目沒問過的，照舊寫會停（後兩種照它們原本的寫）。
+/// 照標籤放行關著時，標「不用管」「抓重點」的跟另外兩種一樣寫會停，不能寫「按了〔方向對〕之後不會停」；
+/// 標了要使用者看的照它原本的寫。
 #[test]
 fn the_risk_line_knows_about_a_light_label() {
     let stops = "計畫寫好後會停在「核准計畫」給使用者看。\n";
@@ -1623,8 +1623,8 @@ fn the_risk_line_knows_about_a_light_label() {
     let (gist, skip) = (label("抓重點"), label("不用管"));
     // （名字, 標籤, 標了沒, 題目, 停不停那句, 有沒有例外）
     let cases = [
-        ("gist", "gist", false, "asks.md", gist.as_str(), true),
-        ("skip", "skip", false, "asks.md", skip.as_str(), true),
+        ("gist", "gist", false, "asks.md", stops, false),
+        ("skip", "skip", false, "asks.md", stops, false),
         ("edit", "edit", false, "asks.md", stops, false),
         ("deep", "deep", false, "asks.md", stops, false),
         ("gist-marked", "gist", true, "asks.md", marked, false),
