@@ -2,7 +2,7 @@
 //! 派一個只准讀檔的 AI 去看（`checkup::order_with` 帶 `NOTE`），讀回「卡住了／沒卡住／看不出來」與查到的、建議
 //! （`checkup::answer_with` 帶 `Look::ALL`）。說明在 `stall.md`。
 //!
-//! 什麼時候響（`rings`、`repeat_rings`）也在這裡；排進去、派它、收答案在 `worker/watch/stall_round.rs`，考試在 `tests/claude_real.rs` 的 `stall_exam`。
+//! 什麼時候響（`rings`、`repeat_rings`、`long_words`）也在這裡；排進去、派它、收答案在 `worker/watch/stall_round.rs`，考試在 `tests/claude_real.rs` 的 `stall_exam`。
 //!
 //! 規矩：
 //! - 整理 AI 格子那幾份、遮字、讀不到寫原因，跟查停下原因的那份（`checkup.rs`）共用，照它的規矩。
@@ -141,6 +141,16 @@ fn steps(text: &str, upto: Option<Millis>) -> String {
 /// 照那些紀錄回推一次都不會響。什麼時候調：判成「沒卡住」的同一種累積多了、使用者說要改時。
 pub const QUIET_MIN: i64 = 15;
 
+/// 一格每做滿幾分鐘派人去看一次，從交給工人那刻算。使用者 2026-12-31 定，取代「AI 格子沒寫時限就做滿 120 分鐘停下」
+/// （`engine/mod.rs` 的 `ai_limit`）；2026-12-19～12-29 共 214 次 AI 執行最久 117 分鐘，照那些紀錄回推約 2 次會響、都做完了。
+/// 什麼時候調：判成「沒卡住」的這種累積多了、使用者說要改時。
+pub const LONG_MIN: i64 = 90;
+
+/// 同一次執行，每做滿 `LONG_MIN` 分鐘那種連續幾回都沒派出去（排了太久沒派出去、查的 AI 自己撞額度），就停下等你。
+/// 2026-12-31 定：派不出去等於看不出來，看不出來就停下等你（使用者定的）；不設的話擋多久，卡住的 AI 就跑多久。
+/// 3 回約 4.5 小時，沒有量過（那時這張表還沒上線）。什麼時候調：正常做很久的常因這條停下、又查得到是額度擋太久時。
+pub const UNSEEN_MAX: usize = 3;
+
 /// 同一個動作得到同樣結果出現滿幾次就派人去看（怎麼算同一種見 `repeat.rs`）。使用者 2026-12-31 定；
 /// 2026-12-19～12-29 共 214 次 AI 執行最多 4 次，照那些紀錄回推一次都不會響。
 /// 什麼時候調：判成「沒卡住」的這種累積多了、使用者說要改時。
@@ -161,23 +171,34 @@ pub struct Live {
     pub last_output_at: Option<Millis>,
 }
 
-/// 這一輪該排的：每支在跑的 AI 看有沒有安靜太久，回（工作, 執行, 訊號, 第幾回）。純函式，不讀檔、不看系統，測試直接餵時刻。
+/// 這一輪該排的：每支在跑的 AI 看有沒有安靜太久、做滿幾個 `LONG_MIN` 分鐘，回（工作, 執行, 訊號, 第幾回）。
+/// 純函式，不讀檔、不看系統，測試直接餵時刻。
 ///
 /// 安靜從「最後一次有動作，沒有過用交給工人的時刻」算；但最早只算到 `back_at`（控制程式停過、剛起來那一刻）：
 /// 停著的時間工人的回報沒人讀，不算成 AI 沒動作。第幾回用安靜開始的時刻，不含 `back_at`：同一段安靜重開後還是同一列。
+///
+/// 做滿幾分鐘從交給工人那刻算，不看 `back_at`、不扣電腦擠（算早了只是早一點看一眼）；第幾回是做滿了幾個 `LONG_MIN`，
+/// 只回現在這一回：控制程式停了一陣子才回來，中間錯過的不補。
 pub fn rings(now: Millis, back_at: Millis, live: &[Live]) -> Vec<(JobId, u64, Ring, Millis)> {
     let quiet = QUIET_MIN * 60_000;
-    live.iter()
-        .filter_map(|l| {
-            let since = l.last_output_at.unwrap_or(l.handed_at).max(l.handed_at);
-            (now.saturating_sub(since.max(back_at)) >= quiet).then_some((
-                l.job,
-                l.run,
-                Ring::Quiet,
-                since,
-            ))
-        })
-        .collect()
+    let mut out = Vec::new();
+    for l in live {
+        let since = l.last_output_at.unwrap_or(l.handed_at).max(l.handed_at);
+        if now.saturating_sub(since.max(back_at)) >= quiet {
+            out.push((l.job, l.run, Ring::Quiet, since));
+        }
+        let k = now.saturating_sub(l.handed_at) / (LONG_MIN * 60_000);
+        if k >= 1 {
+            out.push((l.job, l.run, Ring::Long, k));
+        }
+    }
+    out
+}
+
+/// 做滿第 `k` 回那一列存的細節，帶給查的 AI、停下原因與 `job show` 用（存下來，之後改了 `LONG_MIN` 舊紀錄照樣對）。
+/// 跟考查的 AI 時的題目同字（`stall_exam` 的「這一格做滿 90 分鐘」），改了寫法要重考。
+pub fn long_words(k: Millis) -> String {
+    format!("這一格做滿 {} 分鐘", k.saturating_mul(LONG_MIN))
 }
 
 /// 一支在跑的 AI 回報的重複裡，每一種滿 `REPEAT_MIN` 次的各回一筆（工作, 執行, 訊號, 第幾回）。純函式。

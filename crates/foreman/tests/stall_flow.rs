@@ -1,7 +1,8 @@
 //! AI 還在跑、但看起來卡住時派另一個 AI 去看（`worker/watch/stall_round.rs`，寫入在 `store/stall.rs`）：
 //! 滿 15 分鐘沒動作排一列、做事那支照常跑；有新動作、還沒交給工人、程式格子、紅隊練習不排；同一段安靜每秒重算只寫一次；
 //! 重開不重排、控制程式停著的時間不算；看完 3 次再響記 `capped`；同一個動作同樣的結果滿 6 次也排一列（一種一列、帶細節、
-//! 一直有新動作照樣派）；派查的 AI、收答案、各種沒看成；
+//! 一直有新動作照樣派）；每做滿 90 分鐘也排一列（帶做滿幾分鐘、一直有新動作照樣派、判沒卡住再做滿 90 分鐘排下一列）；
+//! 派查的 AI、收答案、各種沒看成；
 //! 查的 AI 跟做事的 AI 同時在，不擋也不收做事那支；兩種查的 AI 合起來同時最多 2 支（兩個方向）；同一次執行一次只看一列。
 //!
 //! 邊界：
@@ -28,7 +29,7 @@ use foreman::worker::message::{
 };
 use foreman::worker::repeat::Repeat;
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
-use foreman::worker::stall::{Look, Why};
+use foreman::worker::stall::{LONG_MIN, Look, Why, long_words};
 use foreman::worker::watch::{Checkups, Config, Stalls, Watcher, stall_dir};
 use foreman_core::decide::{Event, Status};
 use rusqlite::Connection;
@@ -232,6 +233,19 @@ impl Rig {
             let gap = left.min(STEP);
             for &(job, run) in runs {
                 self.beat(job, run, self.t + gap, last);
+            }
+            self.tick_after(gap);
+            left -= gap;
+        }
+    }
+
+    /// 往後走 `total`，每 `STEP` 巡一輪；每輪之前做事那幾支各交一份回報，最後一次有動作就是回報那一刻（一直在動）。
+    pub(crate) fn busy(&mut self, runs: &[(JobId, u64)], total: Millis) {
+        let mut left = total;
+        while left > 0 {
+            let gap = left.min(STEP);
+            for &(job, run) in runs {
+                self.beat(job, run, self.t + gap, Some(self.t + gap));
             }
             self.tick_after(gap);
             left -= gap;
@@ -443,6 +457,15 @@ impl Rig {
         if state != State::Running {
             assert!(self.h.stall(set(state)).unwrap());
         }
+    }
+}
+
+pub(crate) fn long_key(job: JobId, run: u64, k: Millis) -> Key {
+    Key {
+        job,
+        run,
+        ring: Ring::Long,
+        mark: k,
     }
 }
 
@@ -1148,4 +1171,74 @@ fn a_repeat_row_ends_with_the_run_and_counts_toward_three() {
         .insert((job, run), vec![kind(6, first, first, "Bash ls")]);
     r.ticks(&[(job, run)], 1, Some(r.t));
     assert_eq!(r.state(repeat_key(job, run, first)), State::Capped);
+}
+
+/// 一直有新動作、做滿 90 分鐘：排一列第 1 回、帶「這一格做滿 90 分鐘」，照樣派出去（不當成安靜被打斷），
+/// 帶給查的 AI 的起算時刻是交給工人那刻。判沒卡住不打斷，做滿 180 分鐘排第 2 回、那包帶著第 1 回的判斷。
+/// 把 `stall_round.rs` 的 `interrupted` 裡做滿幾分鐘那種改成跟安靜一樣，這裡派不出去而紅。
+#[test]
+fn a_long_row_is_sent_while_the_ai_keeps_moving() {
+    let mut r = rig("long-send");
+    let (job, run) = r.handed(AI1);
+    let handed = r.t;
+    r.busy(&[(job, run)], LONG_MIN * MIN - SEC);
+    assert!(
+        r.rows(job, run).is_empty(),
+        "不到 90 分鐘就排了：{:?}",
+        r.rows(job, run)
+    );
+    r.busy(&[(job, run)], SEC);
+    let key = long_key(job, run, 1);
+    let sent = |r: &Rig, key: Key| {
+        r.rows(key.job, key.run)
+            .iter()
+            .any(|c| c.key == key && c.state == State::Running)
+    };
+    let end = Instant::now() + Duration::from_secs(5);
+    while !sent(&r, key) {
+        // 秒數只防卡死：等另一條執行緒把紀錄整理完。
+        assert!(
+            Instant::now() < end,
+            "做滿 90 分鐘那列沒派出去：{:?}",
+            r.rows(job, run)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        r.busy(&[(job, run)], SEC);
+    }
+    let rows = r.rows(job, run);
+    assert!(
+        rows.iter().all(|c| c.key.ring == Ring::Long),
+        "一直在動還排了別種：{rows:?}"
+    );
+    assert_eq!(rows[0].detail.as_deref(), Some("這一格做滿 90 分鐘"));
+    let why = std::fs::read_to_string(stall_dir(&r.runs, &key).join("pack/why.txt")).unwrap();
+    assert_eq!(why, format!("這一格做滿 90 分鐘\n{handed}"));
+
+    r.answer(key, json!({"kind": "passed"}), "判斷：沒卡住\n再等等");
+    r.busy(&[(job, run)], SEC);
+    assert_eq!(r.state(key), State::Done);
+    assert_eq!(r.running(job).1, run, "判沒卡住卻打斷了");
+
+    r.busy(&[(job, run)], handed + 2 * LONG_MIN * MIN - r.t);
+    let second = long_key(job, run, 2);
+    let end = Instant::now() + Duration::from_secs(5);
+    while !sent(&r, second) {
+        // 秒數只防卡死：等另一條執行緒把紀錄整理完。
+        assert!(
+            Instant::now() < end,
+            "做滿 180 分鐘那列沒派出去：{:?}",
+            r.rows(job, run)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        r.busy(&[(job, run)], SEC);
+    }
+    let why = std::fs::read_to_string(stall_dir(&r.runs, &second).join("pack/why.txt")).unwrap();
+    assert!(why.starts_with(&long_words(2)), "{why}");
+    let before =
+        std::fs::read_to_string(stall_dir(&r.runs, &second).join("pack/before.txt")).unwrap();
+    assert!(
+        before.contains("這一格做滿 90 分鐘") && before.contains("判斷：沒卡住"),
+        "{before}"
+    );
+    assert_eq!(r.running(job).1, run);
 }
