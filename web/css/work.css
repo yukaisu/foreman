@@ -120,8 +120,15 @@ main{padding-bottom:calc(var(--footh) + 20px)}
 .through{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px 0 7px;border:1px solid var(--edge-3);border-radius:11px;background:rgba(170,198,224,.12);font-size:12px;font-weight:600;white-space:nowrap}
 .through .ic{width:12px;height:12px}
 .through.stopped{border-style:dashed;background:none}
+/* 名字不叫 due：rows.js 畫進右側說明的幾段字已經叫 due。
+   截止日框（剩 3 天以內紅底）與「後面 N 件在等它」（沒有框，靠鏈結圖示跟截止日分開） */
+.dline,.behind{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px 0 6px;border:1px solid var(--edge-3);border-radius:5px;font-size:12px;font-weight:600;color:var(--ink);white-space:nowrap}
+:is(.dline,.behind) .ic{width:12px;height:12px}
+.dline.soon{border-color:#FF9C94;background:#7A2B28;color:#fff}
+.behind{border:0;padding:0 2px}
+.fold-h .soon-n{color:#FFB0A8;font-weight:600}
 /* 有標示、一行放不下時換到下一行 */
-:is(.m2,.nmc):has(.through){flex-wrap:wrap;row-gap:5px}
+:is(.m2,.nmc):has(.through,.dline){flex-wrap:wrap;row-gap:5px}
 .step{font-size:12.5px;font-weight:600;white-space:nowrap}
 .id{flex:none;font-size:12.5px;font-variant-numeric:tabular-nums;color:var(--ink-2);white-space:nowrap}
 .ttl{min-width:0;font-weight:600;overflow-wrap:anywhere}
@@ -223,7 +230,7 @@ main{padding-bottom:calc(var(--footh) + 20px)}
 .lrow:focus-visible{outline-offset:-2px}
 .nmc{display:flex;align-items:center;gap:10px;min-width:0}
 .lrow :is(.tag,.through){height:20px;flex:none}
-.stc{display:flex;align-items:center;justify-content:flex-end;gap:10px;min-width:0}
+.stc{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:5px 10px;min-width:0}
 .stc .need{padding:0 8px;border:1px solid var(--gold-line);border-radius:5px;background:rgba(226,183,100,.1);font-size:12.5px;line-height:20px}
 .waited{min-width:52px;text-align:right;font-size:12.5px;white-space:nowrap}
 .waited.d3{color:var(--gold-hi);font-weight:700}
@@ -366,7 +373,8 @@ dt::before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;
   .scope{grid-area:s;justify-self:start;max-width:100%}
   .board{grid-template-columns:repeat(2,minmax(0,1fr))}
   .tray{min-height:190px}
-  .lrow{grid-template-columns:46px minmax(0,1fr) auto;grid-template-areas:"i n s" ". c c";row-gap:7px;padding-top:9px;padding-bottom:10px}
+  /* 狀態那格最多佔半列：狀態字很長（例如談定沒交代的第一條）時在格子裡換行，不把標題擠掉 */
+  .lrow{grid-template-columns:46px minmax(0,1fr) fit-content(50%);grid-template-areas:"i n s" ". c c";row-gap:7px;padding-top:9px;padding-bottom:10px}
   .lrow :is(.id,.urgent){grid-area:i}
   .lrow .urgent .id{grid-area:auto}
   .nmc{grid-area:n}

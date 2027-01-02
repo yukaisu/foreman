@@ -274,6 +274,8 @@ pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Appli
         Ok(note) => (note, None),
         Err(e) => (None, Some(e)),
     };
+    // 停在看結論那一關按〔收掉〕：收下後狀態就換了，要先問是哪一次執行交的結論（`conclusion::closing`）。
+    let closing = conclusion::closing(tx, &row, act)?;
     // 合併那關：核准一定要帶你看到的是 PR 哪一版（只有網頁〔合併〕帶），不然走到合併那格會停住。
     // 拿掉這道 tests/merge_on_web.rs 會紅。
     let computed = if let Some(e) = tick_refused {
@@ -417,6 +419,12 @@ pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Appli
         .and_then(|c| c.close.first())
         .map(|c| (c.run, c.result));
     let applied = checked(tx, now, act.job, act.actor, &row, computed)?;
+    // 按〔收掉〕收下了：同一筆把結論那格交的去處寫進主線。要在 `pass_if_settled` 之前，不然收尾會先被判成還有沒交代的；
+    // 放在這裡、不緊貼它，之後有人在中間插會讓工作結束的也不會搶在寫入前面。
+    // 拿掉 tests/store_settled.rs `settle_at_close_` 那幾支會紅。
+    if let Some(run) = closing {
+        settle_wait::apply(tx, now, act.job, run)?;
+    }
     if let Some((_, mark, _)) = &looked {
         look::save(tx, now, act.job, mark)?;
     }
@@ -2093,7 +2101,8 @@ fn write_ci_text(
     Ok(())
 }
 
-/// 最後一格交的去處：先記一列；沒有看結論那一關的當場寫進去，交接全文最後接一段寫去了哪裡（`write_texts`）。
+/// 最後一格交的去處：先記一列；沒有看結論那一關的當場寫進去，有的等按〔收掉〕才寫（`apply_in`）。
+/// 交接全文最後接一段寫去了哪裡（`write_texts`）。
 /// 存不進去只記原因、不退整筆（`settle_wait.rs` 檔頭）。沒過、沒交去處回 `None`。
 fn settle_at_end(
     tx: &Transaction,
@@ -2107,7 +2116,13 @@ fn settle_at_end(
     }
     let lost = settle_wait::wait(tx, now, (job, run), &gave.settled, (&gave.sorted, kept))?;
     let mut done = if conclusion::has_gate(table) {
-        settle_wait::SettleDoneAtEnd::default()
+        // 還沒寫：全文那段列收掉時會寫的行；這一格開始後編輯器先動過的，現在就標「沒寫」。按〔收掉〕才寫（`apply_in`）。
+        let (written, skipped) = settle_wait::judge(tx, job, run)?.unwrap_or_default();
+        settle_wait::SettleDoneAtEnd {
+            written,
+            skipped,
+            refused: None,
+        }
     } else {
         settle_wait::apply(tx, now, job, run)?
     };
@@ -2158,7 +2173,7 @@ fn write_texts(
 }
 
 /// 交接全文最後接「談定的事去了哪裡」：同一筆寫的，全文寫的跟實際一致；記的指紋是接好之後的。
-/// 有看結論那一關的不接（那時還沒寫進去，結論卡自己列）；其他種類的文字照原樣。
+/// 有看結論那一關的列的是 AI 交的、還沒寫進去（按〔收掉〕才寫），標題照說；其他種類的文字照原樣。
 fn handoff_with_settle(
     tx: &Transaction,
     job: JobId,
@@ -2166,11 +2181,16 @@ fn handoff_with_settle(
     (table, settle): (&Table, Option<&settle_wait::SettleDoneAtEnd>),
 ) -> Result<String, StoreError> {
     match settle {
-        Some(done) if kind == HANDOFF && !conclusion::has_gate(table) => {
+        Some(done) if kind == HANDOFF => {
             let line = settled::line_of(tx, job)?;
+            let title = if conclusion::has_gate(table) {
+                "（你按〔收掉〕才算數）"
+            } else {
+                "（已經寫進去）"
+            };
             Ok(format!(
                 "{body}{}",
-                settle_wait::section(done, line.as_deref(), "（已經寫進去）")
+                settle_wait::section(done, line.as_deref(), title)
             ))
         }
         _ => Ok(body.to_owned()),

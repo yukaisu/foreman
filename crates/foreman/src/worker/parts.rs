@@ -115,11 +115,16 @@ pub const EXPLAIN_ASK: &str = "\n\n## 結果是「過」時，多交一份講解
 pub fn push(text: &mut String, order: &Order) {
     // 使用者說過的排最前面：後面的計畫、退回原因跟它不同時，AI 先看到的是這份。
     push_sorted(text, &order.sorted);
-    // 電腦忙時最多會多給一倍，題目不提：免得 AI 把多的時間也算進去。
-    if let Some(limit) = order.limit_min {
-        text.push_str(&format!(
+    // 電腦忙時最多會多給一倍，題目不提：免得 AI 把多的時間也算進去。沒有時限（有人看的 AI 格子沒寫）不印。
+    // 統籌工作逾時是這次先停、過一陣子再叫，不是停下等使用者。
+    match (order.limit_min, order.lead.is_some()) {
+        (None, _) => {}
+        (Some(limit), true) => text.push_str(&format!(
+            "\n\n這次最多看 {limit} 分鐘，時間到了這次先停，過一陣子會再叫你起來接著看。先看最重要的。\n"
+        )),
+        (Some(limit), false) => text.push_str(&format!(
             "\n\n這一步最多做 {limit} 分鐘，時間到了會停下等使用者。先做最重要的。\n"
-        ));
+        )),
     }
     if order.rules_note {
         text.push_str(RULES_NOTE);

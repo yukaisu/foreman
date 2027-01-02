@@ -222,7 +222,7 @@ pub fn check_print() -> String {
     print_of(&check_parts())
 }
 
-/// 指紋算進去的每一段：表格、每份題目全文、每項名字、固定參數每一項、註冊那一行、小幫手的設定、給模型判斷的規則、第 4 項跑的那一段、
+/// 指紋算進去的每一段：表格、每份題目全文、每項名字、固定參數每一項、註冊那一行、小幫手的設定、模型對照、給模型判斷的規則、第 4 項跑的那一段、
 /// 第 15 項放的設定檔。
 pub fn check_parts() -> Vec<&'static str> {
     let mut parts = vec![crate::worker::claude::RESULT_SCHEMA];
@@ -238,6 +238,10 @@ pub fn check_parts() -> Vec<&'static str> {
         parts.extend([name, value]);
     }
     parts.extend(crate::worker::claude::HELPER_ENV_OFF);
+    // 簡稱對到哪一版：換了模型等於換了行為，要重驗。
+    for (name, value) in crate::worker::claude::MODEL_ENV {
+        parts.extend([name, value]);
+    }
     parts.push(crate::guard::model::sample());
     parts.push(SLEEPER);
     parts.push(ALLOW_ALL);

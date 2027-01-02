@@ -170,7 +170,6 @@ kind = "ai"
 label = "實作"
 prompt = "prompts/implement.md"
 model = "opus"
-timeout_min = 120
 helpers = 4
 reads = ["plan", "plan-review"]
 gives = ["pr"]

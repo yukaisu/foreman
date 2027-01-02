@@ -43,8 +43,18 @@ fn spec() -> OutboundSpec {
 /// 一把長得像真的 GitHub 權杖：`ghp_` 加 36 個英數字，每次跑都不一樣。
 fn token() -> String {
     let seed = format!("{:?}{}", std::time::SystemTime::now(), std::process::id());
-    let hex = foreman_core::snapshot::fingerprint(seed.as_bytes());
-    let mut body: String = hex
+    format!("{}{}", concat!("gh", "p_"), body(seed.as_bytes()))
+}
+
+/// 只靠變數名（`api_key =`）才認得出的假金鑰，用固定的值：隨機挑的約百分之一 gitleaks 自己不認，整支就偶爾紅。
+/// （帶 `ghp_` 開頭的 `token()` 靠開頭認，不受影響。）
+fn named_value() -> String {
+    body(b"named value")
+}
+
+/// 36 個大小寫混著的英數字，同一個 `seed` 每次一樣。
+fn body(seed: &[u8]) -> String {
+    let mut body: String = foreman_core::snapshot::fingerprint(seed)
         .chars()
         .enumerate()
         .map(|(i, c)| {
@@ -56,7 +66,7 @@ fn token() -> String {
         })
         .collect();
     body.truncate(36);
-    format!("{}{body}", concat!("gh", "p_"))
+    body
 }
 
 fn push(s: &Site, run: u64) -> foreman::engine::program::message::ProgramOutcome {
@@ -355,7 +365,7 @@ fn a_private_key_anywhere_in_a_long_check_log_is_taken_out() {
 #[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
 fn a_value_blank_lines_below_its_name_is_taken_out() {
     let mut d = desk("real-blank");
-    let value = token().split_off(4);
+    let value = named_value();
     for gap in ["\n", "\n\n", " \n\n\n", "\n\n\n\n\n"] {
         let log =
             format!("---- x::a stdout ----\n前一行\napi_key ={gap}{value}\n後一行\nfailures:\n");
@@ -449,7 +459,7 @@ fn a_private_key_anywhere_in_a_long_push_is_caught() {
 #[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
 fn blank_lines_in_a_long_push_neither_hide_nor_invent_keys() {
     let s = site("real-long-blanks");
-    let value = token().split_off(4);
+    let value = named_value();
     let with = |at: usize, put: &[String]| {
         let mut lines: Vec<String> = (0..1_200)
             .map(|i| format!("{i:>6} {}", "x".repeat(92)))

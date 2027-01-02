@@ -173,17 +173,15 @@ fn what_did_not_change_comes_from_the_last_card() {
     assert_eq!((c.starts(), card(&f)), (1, card_example(true)));
 }
 
-/// 沒有對話編號、離時限不到 4 分鐘（或不知道）都不問，照樣算過。
+/// 沒有對話編號、離時限不到 4 分鐘都不問，照樣算過。
 #[test]
 fn it_does_not_ask_when_it_cannot_or_there_is_no_time() {
-    for (i, deadline) in [Some(now_ms() + 200_000), None].into_iter().enumerate() {
-        let mut c = case(&format!("late-{i}"), &[form(&too_long())]);
-        c.order.deadline = deadline;
-        let f = c.run();
-        assert_eq!(c.starts(), 1);
-        assert!(card(&f).incomplete);
-        assert!(f.again[0].contains("離這一格的時限太近"), "{:?}", f.again);
-    }
+    let mut c = case("late", &[form(&too_long())]);
+    c.order.deadline = Some(now_ms() + 200_000);
+    let f = c.run();
+    assert_eq!(c.starts(), 1);
+    assert!(card(&f).incomplete);
+    assert!(f.again[0].contains("離這一格的時限太近"), "{:?}", f.again);
     let mut c = case("no-talk", &[]);
     let line = json!({"type": "result", "outcome": Outcome::Passed { children: None },
         "form": {"summary": {"card": too_long()}}});
@@ -197,6 +195,23 @@ fn it_does_not_ask_when_it_cannot_or_there_is_no_time() {
     assert_eq!(c.read("ran").lines().count(), 1);
     assert!(card(&f).incomplete);
     assert!(f.again[0].contains("沒報對話編號"), "{:?}", f.again);
+}
+
+/// 沒有時限（有人看的 AI 格子沒寫，改由另一個 AI 每 90 分鐘看一次）不是來不及：照樣請它改，改好就合格。
+#[test]
+fn it_asks_when_the_step_has_no_time_limit() {
+    let mut c = case(
+        "no-limit",
+        &[form(&too_long()), form(&json!({"origin": "找不到書。"}))],
+    );
+    c.order.deadline = None;
+    let f = c.run();
+    let want = Card {
+        origin: text("找不到書。"),
+        ..card_example(true)
+    };
+    assert_eq!((c.starts(), card(&f)), (2, want));
+    assert_eq!(f.again, [""; 0], "改好的不多寫一句");
 }
 
 /// 少交別的那一輪先補，說明卡再另外退回；兩邊各用各的次數。

@@ -814,6 +814,7 @@ fn what_is_not_wired_yet_stays_out() {
         let never = matches!(kind, "approve_plan" | "confirm_direction" | "mockup")
             || j["place"] == "undecided"
             || j["waits_for"]["leftovers"].is_number()
+            || j["waits_for"]["settled"].is_object()
             || kind == "merge" && j["pr"]["state"] == "merged";
         assert!(!never || !has("B23"), "工作 {}", j["id"]);
         // 〔看摘要〕〔⋯〕只在畫面上動，讀得出來的都有、讀不出來的都沒有（〔⋯〕裡的〔對話〕要開面板）。
@@ -1103,14 +1104,33 @@ fn each_picking_rule_holds() {
     assert_eq!(at("after_cancelled", "/job/waits_for"), Value::Null);
 
     // 停在收尾的寫還有幾件；沒有交過清單的寫 -1，不會當成沒有剩下的。
-    let wrap_up = |left: i64| json!({"jobs": [], "until": null, "leftovers": left});
+    let wrap_up =
+        |left: i64| json!({"jobs": [], "until": null, "leftovers": left, "settled": null});
     assert_eq!(at("wrap_up", "/job/waits_for"), wrap_up(2));
-    for table in ["leftovers", "leftover_lists"] {
-        w.exec(
-            &format!("DELETE FROM {table} WHERE job_id = ?1"),
-            [id("wrap_up")],
-        );
-    }
+    // 剩事清光（留著清單）、談定的事還沒交代：寫差幾件與第一條；改成還在談寫還在談幾件；都沒有了照一般的判法（不在等）。
+    w.exec("DELETE FROM leftovers WHERE job_id = ?1", [id("wrap_up")]);
+    w.exec(
+        "INSERT INTO said_sorted (job_id, seq, n, kind, gist, quote, src, said_at, at) \
+         VALUES (?1, 1, 1, 'settled', '庫存只顯示有或沒有', '庫存只要寫有沒有', 'chat:1#1', 5, 5)",
+        [id("wrap_up")],
+    );
+    let settled = |left: i64, talking: i64| {
+        json!({"jobs": [], "until": null, "leftovers": null,
+            "settled": {"left": left, "talking": talking, "first": "庫存只顯示有或沒有"}})
+    };
+    assert_eq!(at("wrap_up", "/job/waits_for"), settled(1, 0));
+    w.exec(
+        "UPDATE said_sorted SET kind = 'talking' WHERE job_id = ?1",
+        [id("wrap_up")],
+    );
+    assert_eq!(at("wrap_up", "/job/waits_for"), settled(0, 1));
+    w.exec("DELETE FROM said_sorted WHERE job_id = ?1", [id("wrap_up")]);
+    assert_eq!(at("wrap_up", "/job/waits_for"), Value::Null);
+    // 剩事上面已經清掉，再拿掉清單就是沒交過清單。
+    w.exec(
+        "DELETE FROM leftover_lists WHERE job_id = ?1",
+        [id("wrap_up")],
+    );
     assert_eq!(at("wrap_up", "/job/waits_for"), wrap_up(-1));
 
     // 工人那一列不是現在這次執行的：不知道 AI 在不在，不寫成在。
