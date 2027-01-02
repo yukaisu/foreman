@@ -178,6 +178,8 @@ enum Request {
     Wait(Box<WaitWrite>, SyncSender<Result<WaitDone, StoreError>>),
     /// 自己開始的兩個開關、7 天用量的讀數（規則在 `pace.rs`）；回有沒有變。
     Pace(Box<PaceWrite>, SyncSender<Result<bool, StoreError>>),
+    /// 面板的〔工具自己合〕開或關（`grant.rs` 的 `own_switch`）：只有網頁送，回改到的工作（編號, 新的版本號）。
+    OwnSwitch(bool, SyncSender<Result<Vec<(JobId, i64)>, StoreError>>),
     /// 已結束的重新開啟（規則在 `reopen.rs`）。
     Reopen(ReopenAct, SyncSender<Result<Reopening, StoreError>>),
     /// 合併後改選另開一件（規則在 `repick_later.rs`）。
@@ -852,6 +854,11 @@ impl Handle {
         self.ask(|reply| Request::Pace(Box::new(w), reply))
     }
 
+    /// 面板的〔工具自己合〕開或關：打開時停在合併那關的逐件重判、關掉時收回還沒合的（`grant.rs` 的 `own_switch`）。只給網頁按鈕叫。
+    pub fn own_switch(&self, on: bool) -> Result<Vec<(JobId, i64)>, StoreError> {
+        self.ask(|reply| Request::OwnSwitch(on, reply))
+    }
+
     /// 到現在為止（所有複本合計）等寫入回覆的次數與累計時間。
     pub fn spent(&self) -> (u64, Duration) {
         (
@@ -1212,6 +1219,16 @@ fn serve(
                 let result = apply::pace::write(&mut conn, clock(), &w);
                 out.answer(&mut conn, reply, result, |changed| {
                     Vec::from_iter(changed.then_some(Changed::Page))
+                });
+            }
+            Request::OwnSwitch(on, reply) => {
+                let result = apply::grant::own_switch(&mut conn, clock(), on);
+                out.answer(&mut conn, reply, result, |list| {
+                    let mut all: Vec<_> = (list.iter())
+                        .map(|(job, v)| job_changed(*job, *v))
+                        .collect();
+                    all.push(Changed::Page); // 沒改到工作也要重畫：開關的字變了
+                    all
                 });
             }
             Request::Reopen(act, reply) => {
@@ -1802,6 +1819,7 @@ impl Request {
                 PaceWrite::StartWhenMet(_) | PaceWrite::IgnorePace(_) => By::Web,
                 PaceWrite::Read { .. } | PaceWrite::Missed { .. } => By::Program,
             },
+            Request::OwnSwitch(..) => By::Web,
             Request::Reopen(a, _) => a.actor.by(),
             Request::RepickLater(..) => By::Web,
             Request::PickUpgrade(a, _) => a.by,
@@ -1912,6 +1930,7 @@ impl Request {
             | Request::Rearrange(..)
             | Request::Wait(..)
             | Request::Pace(..)
+            | Request::OwnSwitch(..)
             | Request::Reopen(..)
             | Request::RepickLater(..)
             | Request::PickUpgrade(..)
@@ -3469,6 +3488,7 @@ fn set_project(
         )));
     }
     // 不用等人按〔開始〕的設定只跟著同一個 repo：小修從遠端抓、往遠端推，只比位置的話，換掉遠端就能讓它在別的 repo 開工。
+    // 算自己的工具（〔工具自己合〕管得到）同理，而且刻意沒有指令加回去：真的搬了要另開一件。
     const SAME_REPO: &str = "path IS excluded.path AND remote IS excluded.remote";
     const SAME: &str = "path IS excluded.path AND remote IS excluded.remote AND branch IS excluded.branch \
          AND checks IS excluded.checks AND pick IS excluded.pick";
@@ -3481,6 +3501,7 @@ fn set_project(
                check_found = CASE WHEN {SAME} THEN check_found END, \
                check_at = CASE WHEN {SAME} THEN check_at END, \
                auto_start = CASE WHEN {SAME_REPO} THEN auto_start ELSE 0 END, \
+               own_tool = CASE WHEN {SAME_REPO} THEN own_tool ELSE 0 END, \
                merge_behind = CASE WHEN {SAME_REPO} OR ?14 THEN excluded.merge_behind ELSE 0 END, \
                path = excluded.path, remote = excluded.remote, branch = excluded.branch, \
                checks = excluded.checks, pick = excluded.pick, ui_paths = excluded.ui_paths, \

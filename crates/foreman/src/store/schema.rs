@@ -317,6 +317,14 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "081_settled_board",
         include_str!("../../migrations/081_settled_board.sql"),
     ),
+    (
+        "082_own_merge",
+        include_str!("../../migrations/082_own_merge.sql"),
+    ),
+    (
+        "083_own_off_backfill",
+        include_str!("../../migrations/083_own_off_backfill.sql"),
+    ),
 ];
 
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。

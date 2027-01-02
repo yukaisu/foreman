@@ -387,7 +387,17 @@ export function reopenRow(job, ctx, env) {
   return h('div', {}, lane ? h('p', {}, lane) : null, h('div', { class: 'r' }, el, all ? h('span', { class: 'res why' }, whyText(all)) : whyLine(rs), rs.res));
 }
 
-// ---- 自動開始的兩個開關（頁面層）----
+// ---- 頁面層的開關：自動開始兩個、工具自己合一個 ----
+// 開關那一列的樣子：名稱、一句說明、右邊的滑塊；按下去送相反的值。
+function switchRow(ctx, rs, scope, code, on, name, why) {
+  const el = button(ctx, rs, null, code, name, { scope, input: { on: !on } });
+  if (!el) return null;
+  el.className = `sw${on ? ' on' : ''}`;
+  el.setAttribute('role', 'switch');
+  el.setAttribute('aria-checked', String(on));
+  el.replaceChildren(h('b', {}, name), h('span', {}, why), h('i', { 'aria-hidden': 'true' }));
+  return el;
+}
 // 條件到了被擋著的是哪幾件、被什麼擋。擋著的原因控制程式只算一次、每件都一樣，取第一件的。
 // blind 是下面另外寫了「讀不到用量」那行：這裡就不再講一次。
 function heldLine(jobs, blind) {
@@ -404,24 +414,35 @@ export function autoArea(view, open, env) {
   if (!w || typeof w !== 'object') return null;
   const ctx = { up: view.transport === 'up', snapshot: s };
   const rs = rowState('when_met');
-  const sw = (code, on, name, why) => {
-    const el = button(ctx, rs, null, code, name, { scope: 'when_met', input: { on: !on } });
-    if (!el) return null;
-    el.className = `sw${on ? ' on' : ''}`;
-    el.setAttribute('role', 'switch');
-    el.setAttribute('aria-checked', String(on));
-    el.replaceChildren(h('b', {}, name), h('span', {}, why), h('i', { 'aria-hidden': 'true' }));
-    return el;
-  };
+  const sw = (...a) => switchRow(ctx, rs, 'when_met', ...a);
   const all = !ctx.up ? 'offline' : s.paired !== true ? 'unpaired' : s.buttons_open !== true ? 'buttons_off' : null;
   const blind = typeof w.pace?.why === 'string' && w.pace.why ? w.pace.why : null;
   return [
-    h('button', { class: 'go', type: 'button', id: 'auto-btn', 'aria-expanded': String(open), 'data-k': 'auto', on: { click: env.on.auto } }, `自動開始：${w.on === true ? '開' : '關'}`, icon('w-down', '')),
+    h('button', { class: 'go', type: 'button', id: 'auto-btn', 'aria-expanded': String(open), 'data-k': 'auto', on: { click: () => env.on.auto('auto') } }, `自動開始：${w.on === true ? '開' : '關'}`, icon('w-down', '')),
     open ? h('div', { class: 'autop', role: 'group', 'aria-label': '自動開始' },
       sw('B93', w.on === true, '條件到了自己開始', '關掉後，等到了也會停著，由你按〔不再等待〕'),
       sw('B94', w.ignore_pace === true, '不管每天額度', '打開後，超過每天進度也照樣開始'),
       heldLine(s.jobs, blind),
       blind ? h('p', {}, `讀不到用量：${blind}`) : null,
+      all ? h('p', {}, whyText(all)) : row(whyLine(rs), rs.res.textContent ? rs.res : null)) : null,
+  ];
+}
+// 〔工具自己合〕（B103）：標成自己的工具的專案，審過、檢查過就自己合。管哪幾個專案照後端給的列，不寫死。
+export function ownArea(view, open, env) {
+  const s = view.snapshot;
+  const o = s?.own_merge;
+  if (!o || typeof o !== 'object') return null;
+  const ctx = { up: view.transport === 'up', snapshot: s };
+  const rs = rowState('own_merge');
+  const names = Array.isArray(o.projects) ? o.projects.filter((p) => typeof p === 'string') : [];
+  const n = names.length === 2 ? '兩' : String(names.length);
+  const these = names.length ? `${names.join('、')} ${n}個專案` : '還沒有標成自己的工具的專案';
+  const all = !ctx.up ? 'offline' : s.paired !== true ? 'unpaired' : s.buttons_open !== true ? 'buttons_off' : null;
+  return [
+    h('button', { class: 'go', type: 'button', id: 'own-btn', 'aria-expanded': String(open), 'data-k': 'own', on: { click: () => env.on.auto('own') } }, `工具自己合：${o.on === true ? '開' : '關'}`, icon('w-down', '')),
+    open ? h('div', { class: 'autop', role: 'group', 'aria-label': '工具自己合' },
+      switchRow(ctx, rs, 'own_merge', 'B103', o.on === true, '改自己的工具，審過就自己合', `關掉後，${names.length === 1 ? '這個專案' : '這些專案'}的工作照舊等你按〔合併〕`),
+      h('p', {}, `管 ${these}。〔開始〕和核准計畫照舊等你按；放鬆檢查或權限、多做了計畫沒寫的、你的話還沒談定這些，照舊停下等你。`),
       all ? h('p', {}, whyText(all)) : row(whyLine(rs), rs.res.textContent ? rs.res : null)) : null,
   ];
 }

@@ -84,6 +84,7 @@ export const ACTIONS = {
   B92: ['job_new'],
   B93: ['start_when_met_set'],
   B94: ['pace_ignore_set'],
+  B103: ['own_merge_set'],
   B95: ['conclusion_accept'],
   B96: ['conclusion_comment'],
   B97: ['priority_set'],

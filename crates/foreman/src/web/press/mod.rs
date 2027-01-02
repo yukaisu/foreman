@@ -44,7 +44,7 @@ use std::time::Instant;
 use table::{CheckOf, Go, Row, Why};
 
 /// 開、關、再開要算三次的：第三次跟第一次一字不差，成功不記進防連按。
-const TOGGLES: [&str; 4] = ["B49", "B93", "B94", "B97"];
+const TOGGLES: [&str; 5] = ["B49", "B93", "B94", "B97", "B103"];
 
 /// 收一筆送出（已經過了門）。
 pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {

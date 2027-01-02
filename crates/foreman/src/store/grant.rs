@@ -47,8 +47,16 @@
 //!   不在後端看到標籤就勾：後端分不出按的人有沒有看到那行字（舊分頁、指令、代按），結果是多停一次，不會誤放行。
 //! - 取消勾 merge 的同一筆清掉 `prs.carried_head`（`migrations/015_stage_four.sql` 的 `prs` 註解）：
 //!   不清的話，併過主分支之後收回同意會沒有用。
+//! - 面板的〔工具自己合〕總開關（`own_covers`：開著、專案標成自己的工具、這件沒記「不要自己合」）：沒開做到好時，
+//!   合併那關照做到好同一支 `through_may_merge` 判，過了記 `OwnPassed`、把 PR 那一版寫進 `prs.own_head`。只管合併那關，
+//!   示意圖、〔開始〕、核准計畫照停。開關只有網頁按得到（`store/writer.rs` 的 `Request::OwnSwitch` 記成 By::Web，沒有指令入口），
+//!   專案標記沒有指令打得開、換 repo 時清掉（`set_project`）：不然工作裡的 AI 能替使用者放行自己。
+//!   打開那一下只對停在合併那關的逐件重判（`own_switch`）；關掉那一下清掉還沒合的 `own_head`、正在合的停下，使用者按過〔合併〕的那一版不動。
+//!   在合併那關退回、按〔停〕、取消勾〔檢查過了就自己合〕記進 `own_off`（`own_off_by`）：只加不刪，之後這件只等你按〔合併〕。
+//!   開關路徑跟做到好一樣，用新題目審過的不看兩份清單（`through_stop` 的 `by_lists`）。
 
 use super::brief::plan_older;
+use super::pace::{OWN_MERGE, put_switch, switch_on};
 use super::{
     Change, GONE_STEP, Loaded, change_of, checked, frozen, load, look, note_on_lead, parse_state,
     plan_move, rearrange::lead_of, seen_same, stopped_at, thaw, unchanged, walk,
@@ -72,6 +80,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 impl Side {
     /// 合併那格是誰同意才跑的，給畫面寫：那格只在你按過〔合併〕、勾著〔檢查過了就自己合〕、或〔做到好〕自己過了合併那關時跑
     /// （`engine/program/github/merge.rs`）。做到好自己過的就是 PR 現在那一版、你沒按過那一版的〔合併〕算 `job_through`；
+    /// 〔工具自己合〕讓它過的同樣比法算 `job_own`；
     /// 勾的那一版就是 PR 現在那一版算勾的（`pr_merge_agree`）；否則按過〔合併〕（`approved_head` 有值）算按的（`pr_merge`）；都不是是 `None`。
     /// `approved_head` 按過就不清，所以排最後：先在舊的一版按〔合併〕、PR 換版後改勾或自己過的，不算按的。
     pub fn merge_by(&self) -> Option<&'static str> {
@@ -82,8 +91,11 @@ impl Side {
             })
         };
         let pressed = self.pr.as_ref().and_then(|p| p.approved_head.as_deref());
+        let own = self.pr.as_ref().and_then(|p| p.own_head.as_deref());
         if current("through") && pressed != pr_head {
             Some("job_through")
+        } else if own.is_some() && own == pr_head && pressed != pr_head {
+            Some("job_own")
         } else if current("merge") {
             Some("pr_merge_agree")
         } else if pressed.is_some() {
@@ -122,9 +134,13 @@ pub(in crate::store) fn write_grant(
     if let Some(head) = head {
         agree(&tx, act.job, head)?;
     }
+    // 取消勾、按〔停〕：這件記成不要自己合（見檔頭），要在照勾過關之前。
+    let own_passed = !act.on
+        && matches!(act.what, GrantWhat::Merge | GrantWhat::Through)
+        && own_off_by(&tx, now, act.job)?;
     if act.what == GrantWhat::Merge && !act.on {
-        // 照先前的同意過了關的，正在跑的合併手上還帶著那次同意：當場停下。
-        if passed_by_agreement(&tx, act.job)? {
+        // 照先前的同意、〔工具自己合〕過了關的，正在跑的合併手上還帶著那次同意：當場停下。
+        if own_passed || passed_by_agreement(&tx, act.job)? {
             let row = load(&tx, act.job)?;
             let why = "你取消勾了〔檢查過了就自己合〕";
             if let Some(halted) = halt_merge(&tx, &row, &parse_state(&row)?, why)? {
@@ -166,7 +182,7 @@ fn pass_waiting_children(tx: &Transaction, now: Millis, lead: JobId) -> Result<(
         .query_map([lead], |r| r.get(0))?
         .collect::<Result<Vec<JobId>, _>>()?;
     for job in waiting {
-        pass_one(tx, now, job, Some(GrantWhat::ChildrenPlan))?;
+        pass_one(tx, now, job, Some(Passed::Grant(GrantWhat::ChildrenPlan)))?;
     }
     Ok(())
 }
@@ -392,7 +408,7 @@ fn halt_merge(
     Ok(Some(change_of(row, halted)))
 }
 
-/// 剛改了完成條件：做到好、或先前的同意（`conflict_agreed`）已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，
+/// 剛改了完成條件：做到好、〔工具自己合〕、或先前的同意（`conflict_agreed`）已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，
 /// 沒有人看過這一版按〔合併〕。收回那一版的同意（〔檢查過了就自己合〕也一起，理由同十三種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
 /// 做到好還開著，它的時間不動：畫面寫的「幾點起」是他按下去那時。
 pub(super) fn criteria_changed(
@@ -402,7 +418,9 @@ pub(super) fn criteria_changed(
 ) -> Result<Option<Applied>, StoreError> {
     let by_itself: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM grants g JOIN prs p USING (job_id) WHERE g.job_id = ?1 AND g.what = 'through' \
-         AND g.given = 1 AND g.head = p.head AND p.state <> 'merged' AND p.approved_head IS NOT p.head)",
+         AND g.given = 1 AND g.head = p.head AND p.state <> 'merged' AND p.approved_head IS NOT p.head) \
+         OR EXISTS (SELECT 1 FROM prs WHERE job_id = ?1 AND own_head = head AND state <> 'merged' \
+         AND approved_head IS NOT head)",
         [job],
         |r| r.get(0),
     )?;
@@ -416,7 +434,7 @@ pub(super) fn criteria_changed(
         params![job, now],
     )?;
     tx.execute(
-        "UPDATE prs SET carried_head = NULL WHERE job_id = ?1",
+        "UPDATE prs SET carried_head = NULL, own_head = NULL WHERE job_id = ?1",
         [job],
     )?;
     let row = load(tx, job)?;
@@ -450,8 +468,8 @@ pub(in crate::store) fn withdraw(
     )?;
     let prs = tx.execute(
         "UPDATE prs SET approved_head = NULL, approved_at = NULL, carried_head = NULL, agreed_head = NULL, \
-         agreed_seq = NULL, agreed_chat = NULL, agreed_passed = NULL, resolved = NULL \
-         WHERE job_id = ?1 AND coalesce(approved_head, carried_head, agreed_head, agreed_passed) IS NOT NULL",
+         agreed_seq = NULL, agreed_chat = NULL, agreed_passed = NULL, resolved = NULL, own_head = NULL \
+         WHERE job_id = ?1 AND coalesce(approved_head, carried_head, agreed_head, agreed_passed, own_head) IS NOT NULL",
         [job],
     )?;
     let row = load(tx, job)?;
@@ -571,8 +589,16 @@ pub(in crate::store) fn pass_by_grant(
     Ok(last)
 }
 
+/// 照哪一條過的：一格授權（`grants.what`），或〔工具自己合〕總開關（`own_covers`）。寫歷史、寫 `own_head`、
+/// 寫 `agreed_passed` 都看它，不看 `resolved` 有沒有值：總開關過關時 `resolved` 也可能算得出來。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Passed {
+    Grant(GrantWhat),
+    Own,
+}
+
 /// 過一關，回寫完的樣子與這一筆最多過幾關。判斷跟寫入在這一個函式（見檔頭）。
-/// `only` 有值時，只有照那一格授權過得了的才過。
+/// `only` 有值時，只有照那一條過得了的才過。
 #[expect(
     clippy::too_many_lines,
     reason = "答應過的關能不能自己過，條件一條一條擋，判斷跟寫入要在同一處"
@@ -581,7 +607,7 @@ pub(super) fn pass_one(
     tx: &Transaction,
     now: Millis,
     job: JobId,
-    only: Option<GrantWhat>,
+    only: Option<Passed>,
 ) -> Result<Option<(Applied, usize)>, StoreError> {
     let row = load(tx, job)?;
     // 拿到編輯器改、還沒交還：照勾也不過（回沒過，不回錯：不然勾也存不進去）。交還、不改了先關列才叫這裡。
@@ -625,18 +651,26 @@ pub(super) fn pass_one(
         _ => None,
     };
     // 種類逐一寫：之後多一種關卡，這裡編不過，要先決定它自己過不過。
-    let what = match ask {
+    let passed = match ask {
         GateAsk::Kind(GateKind::ApprovePlan) => match plan_would_pass(tx, job, &frozen, &state)? {
-            Some(what) => what,
+            Some(what) => Passed::Grant(what),
             None => return Ok(None),
         },
         // 做到好開著時只看它的十三種停下，不看舊的勾（看了會整個跳過，見檔頭）。
         GateAsk::Kind(GateKind::Merge) if on && through_may_merge(tx, job, table, &state)? => {
-            GrantWhat::Through
+            Passed::Grant(GrantWhat::Through)
         }
-        GateAsk::Kind(GateKind::Merge) if resolved.is_some() => GrantWhat::Merge,
-        GateAsk::Kind(GateKind::Merge) if !on && merge_agreed(tx, job)? => GrantWhat::Merge,
-        GateAsk::Kind(GateKind::Mockup) | GateAsk::Start if on => GrantWhat::Through,
+        // 總開關排在先前的同意前面：兩條都過得了時記成總開關，關掉時才收得回來（`own_switch`）。
+        GateAsk::Kind(GateKind::Merge)
+            if !on && own_covers(tx, job)? && through_may_merge(tx, job, table, &state)? =>
+        {
+            Passed::Own
+        }
+        GateAsk::Kind(GateKind::Merge) if resolved.is_some() => Passed::Grant(GrantWhat::Merge),
+        GateAsk::Kind(GateKind::Merge) if !on && merge_agreed(tx, job)? => {
+            Passed::Grant(GrantWhat::Merge)
+        }
+        GateAsk::Kind(GateKind::Mockup) | GateAsk::Start if on => Passed::Grant(GrantWhat::Through),
         GateAsk::Kind(
             GateKind::Merge
             | GateKind::Mockup
@@ -653,20 +687,23 @@ pub(super) fn pass_one(
         | GateAsk::WrapUp
         | GateAsk::Unknown => return Ok(None),
     };
-    if only.is_some_and(|o| o != what) {
+    if only.is_some_and(|o| o != passed) {
         return Ok(None);
     }
+    // 照先前的同意過的：合併那關、總開關沒接手、算得出是哪幾處衝突。
+    let resolved = resolved.filter(|_| passed == Passed::Grant(GrantWhat::Merge));
     let computed = match walk(tx, &row, &Event::Approve { run }) {
         Ok(w) => {
             let mut c = change_of(&row, w);
-            let by = match &resolved {
-                Some(r) => Note::AgreedPassed {
+            let by = match (&resolved, passed) {
+                (_, Passed::Own) => Note::OwnPassed { step },
+                (Some(r), _) => Note::AgreedPassed {
                     step,
                     from: r.from.clone(),
                     main: r.main.clone(),
                     places: r.places.clone(),
                 },
-                None => Note::GrantPassed {
+                (None, Passed::Grant(what)) => Note::GrantPassed {
                     step,
                     what: what.as_str().to_string(),
                 },
@@ -677,8 +714,8 @@ pub(super) fn pass_one(
         Err(e) => return soft(e),
     };
     let applied = checked(tx, now, job, Actor::Program, &row, Ok(computed))?;
-    if what == GrantWhat::Through && gate_ask(ask_at(table, step)) == GateAsk::Kind(GateKind::Merge)
-    {
+    let at_merge = gate_ask(ask_at(table, step)) == GateAsk::Kind(GateKind::Merge);
+    if passed == Passed::Grant(GrantWhat::Through) && at_merge {
         // 合併那格只合這一版（`Reader::approved_heads`）。
         tx.execute(
             "UPDATE grants SET head = (SELECT head FROM prs WHERE job_id = ?1) \
@@ -686,7 +723,11 @@ pub(super) fn pass_one(
             [job],
         )?;
     }
-    if what == GrantWhat::ChildrenPlan
+    if passed == Passed::Own {
+        // 合併那格只合這一版，而且開關還開著、專案還標著（`Reader::approved_heads`）。
+        tx.execute("UPDATE prs SET own_head = head WHERE job_id = ?1", [job])?;
+    }
+    if passed == Passed::Grant(GrantWhat::ChildrenPlan)
         && let Some(lead) = lead_ticked(tx, job)?
     {
         let title = row.title;
@@ -1230,8 +1271,9 @@ pub fn through_stop(
     {
         return Ok(Some(ThroughStop::CriteriaChanged));
     }
-    // 用新題目審過的，改到哪個檔不停，放鬆了才停（審的人答的那句，`look_first`）；其他照舊看兩份清單。
-    let by_lists = !through_on(conn, job)? || !asked_loosened(conn, job)?;
+    // 開著做到好或〔工具自己合〕管得到、用新題目審過的，改到哪個檔不停，放鬆了才停（審的人答的那句，`look_first`）；其他照舊看兩份清單。
+    let by_lists =
+        !(through_on(conn, job)? || own_covers(conn, job)?) || !asked_loosened(conn, job)?;
     match (state.facts.get(GUARDED), state.facts.get(OUTSIDE)) {
         (None, None) => return Ok(Some(ThroughStop::OldTable)),
         (Some(Value::Str(file)), _) if file.is_empty() || !by_lists => {}
@@ -1290,6 +1332,108 @@ pub(in crate::store) fn asked_loosened(conn: &Connection, job: JobId) -> Result<
     Ok(reviewed.is_some_and(|r| switched.is_none_or(|s| s < r)))
 }
 
+/// 面板的〔工具自己合〕管得到這件：總開關開著、這件的專案標成自己的工具（`projects.own_tool`）、這件沒記「不要自己合」（`own_off`）。
+/// 過關（`pass_one`）、合併那格認版本（`Reader::approved_heads`、`carried_allowed`）、畫面（`Snap::sides`）都照這三樣。
+pub(in crate::store) fn own_covers(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
+    if !switch_on(conn, OWN_MERGE)? {
+        return Ok(false);
+    }
+    let sql = "SELECT EXISTS (SELECT 1 FROM jobs j JOIN projects p ON p.name = j.project \
+         WHERE j.id = ?1 AND p.own_tool = 1) AND NOT EXISTS (SELECT 1 FROM own_off WHERE job_id = ?1)";
+    Ok(conn.query_row(sql, [job], |r| r.get(0))?)
+}
+
+/// 這件記成不要自己合（在合併那關退回、按〔停〕、取消勾〔檢查過了就自己合〕）：專案標成自己的工具才記（別的專案總開關本來就管不到），
+/// 同一筆清掉總開關過關的那一版；清到了連程式自己併主分支那版一起清（那版是在總開關的同意下推的）。
+/// 回有沒有清到 `own_head`：有的話正在跑的合併手上還帶著那次同意，叫的人要停下它。
+fn own_off_by(tx: &Transaction, now: Millis, job: JobId) -> Result<bool, StoreError> {
+    tx.execute(
+        "INSERT OR IGNORE INTO own_off (job_id, at) SELECT j.id, ?2 FROM jobs j \
+         JOIN projects p ON p.name = j.project WHERE j.id = ?1 AND p.own_tool = 1",
+        params![job, now],
+    )?;
+    let cleared = tx.execute(
+        "UPDATE prs SET own_head = NULL, carried_head = NULL WHERE job_id = ?1 AND own_head IS NOT NULL",
+        [job],
+    )?;
+    Ok(cleared > 0)
+}
+
+/// 他在合併那關按〔退回去修〕（或停在合併那關、合併那格沒做完時改選）：記成不要自己合（`own_off_by`）。
+/// 跟 `sent_back` 同一個「在合併那關」的認法，但不靠它的回值：只靠總開關的工作它回 `None`。由 `apply_in`、改選在寫歷史那筆交易裡叫。
+pub(super) fn own_off_on(
+    tx: &Transaction,
+    now: Millis,
+    row: &Loaded,
+    event: &Event,
+) -> Result<(), StoreError> {
+    let at_gate = match event {
+        Event::Reject { run, .. } => stopped_at(tx, row, *run, GateKind::Merge)?,
+        Event::Redo { .. } => at_merge_step(tx, row)?,
+        _ => false,
+    };
+    if at_gate {
+        own_off_by(tx, now, row.id)?;
+    }
+    Ok(())
+}
+
+/// 按面板的〔工具自己合〕：存開關，回改到的工作（編號, 新的版本號）。一筆交易。跟現在一樣回空的。
+/// - 打開：標成自己的工具的專案裡、停在合併那關的，逐件照總開關判一次（`pass_one` 只認 `Passed::Own`、只過這一關）。
+///   不重跑審查；別的關卡、換版後停著的都不碰（見檔頭）。
+/// - 關掉：總開關過了關、還沒合掉、你沒按過那一版〔合併〕的，清掉 `own_head` 與程式自己併主分支那版，正在合的停下等你按。
+pub(in crate::store) fn own_switch(
+    conn: &mut Connection,
+    now: Millis,
+    on: bool,
+) -> Result<Vec<(JobId, i64)>, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if switch_on(&tx, OWN_MERGE)? == on {
+        return Ok(Vec::new());
+    }
+    put_switch(&tx, OWN_MERGE, on, now)?;
+    let mut out = Vec::new();
+    if on {
+        let sql = "SELECT j.id FROM jobs j JOIN projects p ON p.name = j.project \
+             WHERE p.own_tool = 1 AND j.status = 'waiting_you' ORDER BY j.id";
+        let waiting =
+            (tx.prepare(sql)?.query_map([], |r| r.get(0))?).collect::<Result<Vec<JobId>, _>>()?;
+        for job in waiting {
+            if let Some((applied, _)) = pass_one(&tx, now, job, Some(Passed::Own))? {
+                out.push((job, applied.version));
+            }
+        }
+    } else {
+        const MINE: &str =
+            "own_head IS NOT NULL AND state <> 'merged' AND approved_head IS NOT head";
+        let passed = (tx.prepare(&format!(
+            "SELECT job_id FROM prs WHERE {MINE} ORDER BY job_id"
+        ))?)
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<Vec<JobId>, _>>()?;
+        tx.execute(
+            &format!("UPDATE prs SET own_head = NULL, carried_head = NULL WHERE {MINE}"),
+            [],
+        )?;
+        for job in passed {
+            let row = load(&tx, job)?;
+            let state = match parse_state(&row) {
+                Ok(s) => s,
+                Err(e) => {
+                    soft::<()>(e)?;
+                    continue;
+                }
+            };
+            if let Some(halted) = halt_merge(&tx, &row, &state, "你關了〔工具自己合〕")? {
+                let applied = checked(&tx, now, job, Actor::Program, &row, Ok(halted))?;
+                out.push((job, applied.version));
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(out)
+}
+
 /// 〔做到好〕過合併那關時的那一版（`grants` 裡 through 的 `head`），開著、而且用問「有沒有放鬆」的題目審過才回（`asked_loosened`）。
 /// 派工單的 `through` 讀這支：舊題目的工作過了合併那關之後才登記清單的，合併那格照舊停。按〔停〕會清掉 `head`。
 pub(in crate::store) fn through_head(
@@ -1305,6 +1449,23 @@ pub(in crate::store) fn through_head(
         .optional()?;
     match head.flatten() {
         Some(h) if asked_loosened(conn, job)? => Ok(Some(h)),
+        _ => Ok(None),
+    }
+}
+
+/// 〔工具自己合〕過合併那關時的那一版（`prs.own_head`），還管得到（`own_covers`）、而且用問「有沒有放鬆」的題目審過才回。
+/// 派工單的 `own` 讀這支，跟 `through_head` 同一個道理：舊題目的工作改到指定的檔，合併那格照舊停。
+pub(in crate::store) fn own_head(
+    conn: &Connection,
+    job: JobId,
+) -> Result<Option<String>, StoreError> {
+    let head: Option<Option<String>> = conn
+        .query_row("SELECT own_head FROM prs WHERE job_id = ?1", [job], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    match head.flatten() {
+        Some(h) if own_covers(conn, job)? && asked_loosened(conn, job)? => Ok(Some(h)),
         _ => Ok(None),
     }
 }

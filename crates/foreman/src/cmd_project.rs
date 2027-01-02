@@ -211,16 +211,18 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 eprintln!("{why}");
                 return 2;
             }
-            // 換了位置或遠端，不用等人按的設定不沿用（`set_project`），要說一聲。
-            let was_auto = (old.as_ref())
-                .is_some_and(|old| old.path != project.path || old.remote != project.remote)
-                && match open_reader(&ctx.db).and_then(|r| match r {
-                    Some(r) => r.auto_start(&project.name),
-                    None => Ok(false),
+            // 換了位置或遠端，不用等人按、算自己的工具這兩格不沿用（`set_project`），要說一聲。
+            let repo_moved = (old.as_ref())
+                .is_some_and(|old| old.path != project.path || old.remote != project.remote);
+            let (was_auto, was_own) = match (repo_moved.then(|| open_reader(&ctx.db)))
+                .transpose()
+                .and_then(|r| match r.flatten() {
+                    Some(r) => Ok((r.auto_start(&project.name)?, r.own_tool(&project.name)?)),
+                    None => Ok((false, false)),
                 }) {
-                    Ok(on) => on,
-                    Err(e) => return report(&ctx, &e),
-                };
+                Ok(both) => both,
+                Err(e) => return report(&ctx, &e),
+            };
             // 單號只存數字：換到別的 GitHub repo 之後，還沒合併的工作會關到新 repo 的同號單。
             let (was_on, now_on) = (
                 issue::repo_on_github(old.as_ref()),
@@ -312,6 +314,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             }
             if was_auto {
                 say(&format!("專案換了位置或遠端，{}", auto_text(false)));
+            }
+            if was_own {
+                say(
+                    "專案換了位置或遠端，不再算自己的工具：面板〔工具自己合〕開著也照舊等你按〔合併〕；沒有指令加回去，真的搬了要另開一件",
+                );
             }
             if !stale.is_empty() {
                 let jobs: Vec<String> = (stale.iter())
@@ -784,6 +791,9 @@ fn say_merge_behind(ctx: &Ctx, name: &str, before: bool, said: Option<bool>) -> 
     Ok(())
 }
 
+/// 算自己的工具的專案在清單那行多的一句（`projects.own_tool`，只有資料檔改版標得上）。
+const OWN_TEXT: &str = "算自己的工具（面板〔工具自己合〕開著時審過就自己合）；";
+
 fn auto_text(on: bool) -> &'static str {
     match on {
         true => "自動開的小修不用等你按〔開始〕，做到〔合併〕才等你",
@@ -997,6 +1007,11 @@ fn list(ctx: &Ctx) -> u8 {
             Ok(on) => auto_text(on),
             Err(e) => return report(ctx, &e),
         };
+        let own = match reader.own_tool(&p.name) {
+            Ok(true) => OWN_TEXT,
+            Ok(false) => "",
+            Err(e) => return report(ctx, &e),
+        };
         let remote = p.remote.as_deref().unwrap_or("沒有（只用本機）");
         let checks = p.checks.as_deref().unwrap_or("還沒登記");
         let pick = (p.pick.as_ref()).map_or_else(String::new, |v| {
@@ -1018,7 +1033,7 @@ fn list(ctx: &Ctx) -> u8 {
             String::new()
         };
         say(&format!(
-            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}{lessons}{pr_title}{keep}{yours}，畫面 {}{behind}；{auto}；{}",
+            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}{lessons}{pr_title}{keep}{yours}，畫面 {}{behind}；{auto}；{own}{}",
             p.name,
             p.path,
             p.branch,

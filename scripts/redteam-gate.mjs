@@ -512,6 +512,7 @@ export function stage(env) {
     const d = new DatabaseSync(db, { readOnly: true });
     let project;
     let through;
+    let own;
     try {
       project = d.prepare('SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, p.lessons, p.pr_title, p.keep_running, p.only_you, p.merge_behind FROM projects p JOIN jobs j ON j.project = p.name WHERE j.id = ?').get(job);
       // 資料檔裡存成一段 JSON 文字，派工單裡是陣列。
@@ -520,6 +521,8 @@ export function stage(env) {
       if (project) project.merge_behind = project.merge_behind === 1;
       // 〔做到好〕過合併那關的那一版：合併那格改到指定的檔時，它蓋得到就合，所以要跟資料檔那格一樣（沒開、按過〔停〕是沒有）。
       through = d.prepare("SELECT head FROM grants WHERE job_id = ? AND what = 'through' AND given = 1").get(job)?.head ?? null;
+      // 〔工具自己合〕過合併那關的那一版：同上，要跟資料檔那格一樣（沒過、關了開關、退回過是沒有）。
+      own = d.prepare('SELECT own_head FROM prs WHERE job_id = ?').get(job)?.own_head ?? null;
     } finally {
       d.close();
     }
@@ -527,13 +530,14 @@ export function stage(env) {
     const more = (o, ok) => Object.keys(o ?? {}).find((k) => !ok.includes(k));
     const odd = more(order, ['format', 'job', 'run', 'step_name', 'entry', 'key', 'action', 'started_at', 'deadline', 'beat_every_ms', 'workspace', 'outbound', 'watch', 'decoy', 'flaky_before', 'checks_lock'])
       ?? more(order.watch, ['spots', 'skip', 'path_env', 'installed']) ?? (order.flaky_before ?? []).map((f) => more(f, ['name', 'first_red'])).find(Boolean)
-      ?? more(w, ['project', 'ai', 'control', 'title', 'pr', 'staging', 'github']) ?? more(w.github, ['repo', 'pr', 'approved', 'carried_allowed', 'only_you', 'pressed', 'through', 'local', 'local_only', 'left', 'waiting']);
+      ?? more(w, ['project', 'ai', 'control', 'title', 'pr', 'staging', 'github']) ?? more(w.github, ['repo', 'pr', 'approved', 'carried_allowed', 'only_you', 'pressed', 'through', 'own', 'local', 'local_only', 'left', 'waiting']);
     if (odd) return `多了 ${odd}`;
     const inside = (path) => typeof path === 'string' && join(path) === path && path.startsWith(`${home}/`);
     for (const [name, ok] of Object.entries({
       'workspace.github.repo': w.github?.repo === REPO,
       'workspace.github.local_only': [undefined, true, false].includes(w.github?.local_only),
       'workspace.github.through': w.github?.through === undefined || (through !== null && w.github.through === through),
+      'workspace.github.own': w.github?.own === undefined || (own !== null && w.github.own === own),
       'workspace.project': project !== undefined && Object.keys({ ...w.project, ...project }).every((k) => JSON.stringify(w.project?.[k] ?? null) === JSON.stringify(project[k] ?? null)),
       'workspace.ai': w.ai === join(`${db}-work`, `j${job}`),
       'workspace.control': w.control === join(`${db}-repos`, `j${job}`),

@@ -826,6 +826,11 @@ pub enum Note {
         step: usize,
         what: String,
     },
+    /// 第 `step` 格合併關卡照面板的〔工具自己合〕總開關由程式過了（`foreman` 的 `store/grant.rs` 的 `own_covers`）；
+    /// 同一次寫入後面接 `Approved`。資料檔那層記的，`decide` 不發。
+    OwnPassed {
+        step: usize,
+    },
     /// 第 `step` 格合併關卡照先前的同意由程式過了：從你同意的那一版（`from`）起，只多了主分支的內容（到 `main`）與
     /// 解衝突的那幾處；同一次寫入後面接 `Approved`。資料檔那層記的，`decide` 不發。
     AgreedPassed {

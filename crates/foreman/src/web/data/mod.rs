@@ -28,7 +28,7 @@ use crate::paused_work::Asked;
 use crate::prevent_view;
 use crate::store::read::{Reader, mentioned};
 use crate::store::snap::{Head, Side, Snap};
-use crate::store::{IGNORE_PACE, JobId, Millis, Read, START_WHEN_MET, StoreError};
+use crate::store::{IGNORE_PACE, JobId, Millis, OWN_MERGE, Read, START_WHEN_MET, StoreError};
 use crate::upgrade_view as upgrade;
 use crate::worker::gate::Gate;
 use extra::{Bad, Extra};
@@ -151,8 +151,8 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "at": now,
             "mode": "normal",
             "last_seen_all_at": s.seen_all_at()?,
-            // 頁面層接了〔記下〕（`note_press.rs`）、〔全部看過〕（`web/press/mod.rs`）與兩個開關。
-            "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B93": {"can": true}, "B94": {"can": true}},
+            // 頁面層接了〔記下〕（`note_press.rs`）、〔全部看過〕（`web/press/mod.rs`）與三個開關。
+            "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B93": {"can": true}, "B94": {"can": true}, "B103": {"can": true}},
             "revisions": revisions,
             "jobs": jobs,
             "reports": upgrade::reports(s, now)?,
@@ -165,6 +165,7 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "notes_dropped": crate::note_view::dropped(s, now)?,
             "new_job": s.new_job()?,
             "when_met": when_met,
+            "own_merge": {"on": s.switch_on(OWN_MERGE)?, "projects": s.own_tools()?},
             "prevent": prevent_view::count(s)?,
         });
         // 平常整欄不給。給「上一輪幾點」的話每秒都在變，整頁會一直重畫；這個值停住期間不變。
@@ -232,10 +233,10 @@ fn jobs(
             extra.swaps = s.swaps_at_stop(r)?;
             extra.checkup = s.checkup_at_stop(r, side.pr.as_ref().map(|p| p.state.as_str()))?;
         }
-        // 做到好停在合併的原因：只有真的停在那裡的才查（一件一次，不是每件都查）。
+        // 做到好、〔工具自己合〕停在合併的原因：只有真的停在那裡的才查（一件一次，不是每件都查）。
         let at_merge = {
             let seen = job::seen(read, &side, now);
-            seen.through().is_some() && seen.stopped_at_merge()
+            (seen.through().is_some() || side.own) && seen.stopped_at_merge()
         };
         let stop = match read {
             Read::Ok(r) if at_merge => s.through_stop(r)?,

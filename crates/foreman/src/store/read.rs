@@ -865,6 +865,13 @@ impl Reader {
         Ok(rows)
     }
 
+    /// 這個專案算不算自己的工具（面板〔工具自己合〕開著時審過就自己合，`projects.own_tool`）；沒登記的一律不算。
+    pub fn own_tool(&self, project: &str) -> Result<bool, StoreError> {
+        let sql = "SELECT own_tool FROM projects WHERE name = ?1";
+        let on = self.conn.query_row(sql, [project], |r| r.get(0));
+        Ok(on.optional()?.unwrap_or(false))
+    }
+
     /// 自動開的小修，這個專案是不是不用等你按〔開始〕；沒登記的一律要等。
     pub fn auto_start(&self, project: &str) -> Result<bool, StoreError> {
         let sql = "SELECT auto_start FROM projects WHERE name = ?1";
@@ -1254,21 +1261,28 @@ impl Reader {
 
     /// 你同意合的那幾版。能不能合只看 PR 現在那一版在不在裡面（`migrations/015_stage_four.sql` 的 `prs` 註解）。
     /// - 〔做到好〕開著、過合併那關的就是 PR 現在那一版：只有這一版。
+    /// - 〔工具自己合〕讓它過合併那關的就是 PR 現在那一版（`prs.own_head`），而且開關還開著、專案還標著（`grant::own_covers`）：只有這一版。
     /// - 其他時候照這個順序、沒有的不列：按〔合併〕時看到的（`prs.approved_head`）、〔檢查過了就自己合〕還勾著時的
     ///   （`grants` 的 merge；〔做到好〕開著時要是 PR 現在那一版才列）、解完衝突、照先前的同意過關的
     ///   （`prs.agreed_passed`，要是 PR 現在那一版、那次同意還算數才列）、程式併主分支後推的（`prs.carried_head`，要是 PR 現在那一版才列；
     ///   照先前的同意過關過的，也要那次同意還算數）。
     pub fn approved_heads(&self, job: JobId) -> Result<Vec<String>, StoreError> {
-        type Heads = (String, Option<String>, Option<String>, Option<String>);
+        type Heads = (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
         let row: Option<Heads> = self
             .conn
             .query_row(
-                "SELECT head, approved_head, carried_head, agreed_passed FROM prs WHERE job_id = ?1",
+                "SELECT head, approved_head, carried_head, agreed_passed, own_head FROM prs WHERE job_id = ?1",
                 [job],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        let Some((now, approved, carried, passed)) = row else {
+        let Some((now, approved, carried, passed, own)) = row else {
             return Ok(Vec::new());
         };
         // 勾著的那格記的是哪一版：沒勾是外層的 `None`，勾了還沒記是裡層的。
@@ -1283,6 +1297,10 @@ impl Reader {
         let on = through.is_some();
         // 做到好自己過的只認過關那一版：你更早按過的可能是你退回過的那版（退回不清 `approved_head`）。
         if through.flatten().as_deref() == Some(now.as_str()) {
+            return Ok(vec![now]);
+        }
+        // 總開關自己過的同理，而且開關還開著、專案還標著、這件沒記不要自己合。
+        if own.as_deref() == Some(now.as_str()) && grant::own_covers(&self.conn, job)? {
             return Ok(vec![now]);
         }
         // 程式自己記的（做到好過關的、自己併主分支的）換了新版就不算：沒有人看過。拿掉 `tests/store_through.rs` 會紅。
@@ -1318,10 +1336,24 @@ impl Reader {
         grant::through_head(&self.conn, job)
     }
 
+    /// 〔工具自己合〕過合併那關的那一版，還管得到、用問「有沒有放鬆」的題目審過才有（規則正本是 `grant::own_head`）。
+    pub fn own_head(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        grant::own_head(&self.conn, job)
+    }
+
     /// 合併那格能不能把「程式自己併主分支做出的那一版」當成你同意的（派工單的 `carried_allowed`）。
     /// 你收回同意（〔先同意合併〕取消勾、〔做到好〕按了停，`grants` 的 merge、through 兩格都沒開著）之後沒再按過〔合併〕（`prs.approved_at` 比最晚那次取消早或沒有）→ 不能：
     /// 照 015 的 `prs` 註解，收回同意要有用。其他時候能（之前同意的那一版合併那格會另外查）。
+    /// 〔工具自己合〕過了關、還管得到的能：不然之前按過〔停〕又靠總開關過的工作，程式自己併主分支那版會被當成沒人同意。
     pub fn carried_allowed(&self, job: JobId) -> Result<bool, StoreError> {
+        let own: Option<Option<String>> = (self.conn)
+            .query_row("SELECT own_head FROM prs WHERE job_id = ?1", [job], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if own.flatten().is_some() && grant::own_covers(&self.conn, job)? {
+            return Ok(true);
+        }
         let (any_on, last_off): (bool, Option<Millis>) = self.conn.query_row(
             "SELECT coalesce(max(given), 0), max(CASE WHEN given = 0 THEN at END) FROM grants \
              WHERE job_id = ?1 AND what IN ('merge', 'through')",
