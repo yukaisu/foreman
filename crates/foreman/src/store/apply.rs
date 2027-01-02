@@ -2558,7 +2558,7 @@ fn repickable(tx: &Transaction, job: JobId, id: i64) -> Result<Option<Repickable
 
 /// 改選那題時 `picks::where_to` 要的：工作現在的樣子、問那題那次執行在哪一格。只讀。
 /// 同一句題目 AI 後來又問了一次、也答了的，較舊那列先擋掉（`picks::superseded`）：改了也沒人讀。
-/// 後來又問、現在這次執行還在等你答的，也先擋掉（`picks::asked_again_now`），說先答那題。
+/// 後來又問、現在這次執行還在等你答的，也擋掉（`picks::asked_again_now`）：答了新那筆之後舊那筆照樣不能改，原因一樣寫改最新那筆。
 pub(super) fn repick_at(
     conn: &Connection,
     row: &Loaded,
@@ -2594,7 +2594,7 @@ pub(super) fn repick_at(
         return Ok((picks::Can::Not(picks::NEWER), merged));
     }
     if !merged && picks::asked_again_now(conn, row.id, q_id, job)? {
-        return Ok((picks::Can::Not(picks::OTHER), merged));
+        return Ok((picks::Can::Not(picks::NEWER), merged));
     }
     let now = picks::Now {
         table,

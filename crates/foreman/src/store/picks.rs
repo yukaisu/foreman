@@ -224,7 +224,7 @@ pub(super) fn superseded(
     Ok(conn.query_row(&sql, rusqlite::params![id, job], |r| r.get(0))?)
 }
 
-/// 同一句題目 AI 後來又問了、現在在跑的這次執行還在等你答：舊那列先不給改（`apply.rs` 的 `repick_at` 在 `superseded` 之後問）。
+/// 同一句題目 AI 後來又問了、現在在跑的這次執行還在等你答：舊那列不給改（`apply.rs` 的 `repick_at` 在 `superseded` 之後問）。
 /// 不擋的話舊列在後面的格子、工作退回前面又問同一題時，`where_to` 會回「還沒輪到」放行，你一答新那題剛改的就被蓋掉
 /// （拿掉這道 `tests/store_repick.rs`「又問同一題還在等」會紅）。
 pub(super) fn asked_again_now(
