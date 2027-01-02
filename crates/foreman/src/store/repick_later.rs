@@ -13,7 +13,7 @@
 //! - 放棄而沒合併過的不給（`picks::where_to`）：沒有改動進過 main，要做就〔重新開啟〕，不多一條路。
 //! - 帶去向（先不做、暫停）的選項不收：那是對原本那件的處置，合併後沒意義。
 //!
-//! 每道檢查拿掉都有測試會紅：`tests/store_repick_later.rs`；`where_to` 的表在 `tests/store_picks.rs`。
+//! 測試在 `tests/store_repick_later.rs`；`where_to` 的表在 `tests/store_picks.rs`。
 
 use super::lane::TITLE_MAX;
 use super::reopen::{CopyHow, NoCopy, Stop, copy_new, copyable, given_now, kept};
