@@ -17,6 +17,7 @@
 //   另一個 AI 在查停下的原因：卡在執行中那區、寫最晚幾點有結果，點開有失敗卡與〔重試〕，寬 390 與 1200；截圖 work-checking-*.png
 //   還沒開成工作的事：入口件數、照專案分組、看全部時每組收著、記一句、劃掉、拿回來後清單跟著變、不分專案不帶專案、〔帶我討論〕複製那組那句、
 //   〔開成工作〕打開填好的表、送出後那條不見、展開、焦點回入口、沒配對按不動，寬 390 與 1280；截圖 work-notes-*.png
+//   方向全文的條列：相鄰兩項至少空 8px，寬 390 與 1200；截圖 work-direction-list-*.png
 //   原本首頁還在用的六樣：每日整理、步驟表換新版、系統通知、收尾、系統提醒全文、帳號額度，在新面板各找得到
 //   操作：點開、上下一件、展開、Esc、篩選（含從指揮線的說明只看它底下）、搜尋清單（已結束的、鍵盤、照清單走上下一件、找不到）、已結束、去別頁再按上一頁、頁尾不再連回原本的首頁、重抓後都還在、按住時不重畫、連不上
 import { NEXT_QUESTION_MS } from '../web/js/act.js';
@@ -2386,6 +2387,25 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     return r;
   }
 
+  // 方向全文的條列：相鄰兩項至少空 8px，不然黏成一團看不出分項（假資料 #470 的方向全文有條列）。
+  async function listGaps(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 1 };
+    const p = await openWork(b, width, 'normal', { expectNet: true });
+    const { page } = p;
+    await ready(page);
+    while (await page.locator('.fold-h[aria-expanded="false"]').count()) await page.locator('.fold-h[aria-expanded="false"]').first().click();
+    await page.locator('#main [data-id="470"]').click();
+    const items = '.sb .kv.full .md li';
+    await page.waitForSelector(items, { timeout: 10_000 }).catch(() => {});
+    const gaps = await page.$$eval(items, (els) => els.flatMap((e) => (e.previousElementSibling ? [e.getBoundingClientRect().top - e.previousElementSibling.getBoundingClientRect().bottom] : [])));
+    if (!gaps.length || gaps.some((g) => g < 7.5)) r.bad.push(`方向全文條列 寬 ${width}：每兩項之間至少要空 8px，量到 ${gaps.map((g) => g.toFixed(1)).join('、') || '沒有條列'}`);
+    if (gaps.length) await page.locator(items).nth(1).evaluate((e) => e.scrollIntoView({ block: 'center' }));
+    await page.waitForTimeout(320);
+    await snap(page, { path: join(out, `work-direction-list-${width}.png`) });
+    await finish(p, r);
+    return r;
+  }
+
   // 原本首頁 12-30 還在用的六樣，新面板各找得到一次。額度用有帳號的 normal；系統提醒另外塞一則。
   async function parity(b) {
     const r = { bad: [], consoleErrors: [], n: 0 };
@@ -2420,6 +2440,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     ...[390, 1200].map((w) => ({ name: `新面板系統通知 寬 ${w}`, go: (b) => notices(b, w) })),
     { name: '新面板找得到原本首頁的六樣', go: parity },
     ...[390, 1200].map((w) => ({ name: `新面板內文點檔名 寬 ${w}`, go: (b) => fileRefs(b, w) })),
+    ...[390, 1200].map((w) => ({ name: `新面板方向全文條列 寬 ${w}`, go: (b) => listGaps(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板另一個 AI 在查 寬 ${w}`, go: (b) => checking(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板截止日 寬 ${w}`, go: (b) => dues(b, w) })),
     ...[390, 845, 1920].map((w) => ({ name: `新面板搜尋清單 寬 ${w}`, go: (b) => finding(b, w) })),
