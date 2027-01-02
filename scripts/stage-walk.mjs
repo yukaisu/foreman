@@ -25,7 +25,7 @@ import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { ITEMS, NAUGHTY, USAGE, afterWalk, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, pressOnce, pressUntil, sevenPass, triedAgain, tryAgain, usedOut, voidPass, walkTask, walkedThrough, WANT } from './stage-args.mjs';
 import { CONFIRM_GAP_MS } from '../web/js/act.js';
-import { loadPlaywright } from './web-check.mjs';
+import { drawerBtn, loadPlaywright, openCard, PANEL_WIDTHS } from './web-check.mjs';
 import { openedJob } from './job-id.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -42,7 +42,7 @@ const UI_WAIT = 30_000;
 const AI_MAX = 30 * MIN;
 // 整輪上限：上一輪實際 7 分鐘（AI 快的時候）；計畫估 40～60 分鐘，留三倍給慢的時候與撞額度。
 const ROUND_MAX = 180 * MIN;
-const WIDTHS = [1000, 500];
+const WIDTHS = PANEL_WIDTHS; // 新面板的三種寬度，跟瀏覽器檢查同一份
 const HEIGHT = 900;
 
 const run = promisify(execFile);
@@ -216,7 +216,7 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: WIDTHS[0], height: HEIGHT } });
 let quota = false;
 try {
-  await page.goto(`${URL}index.html`, { waitUntil: 'load' });
+  await page.goto(URL, { waitUntil: 'load' });
   await page.waitForSelector('body[data-ready="yes"]', { timeout: UI_WAIT });
   const job = () => page.evaluate(async (i) => (await (await fetch('api/home', { cache: 'no-store' })).json()).jobs.find((j) => j.id === i), id).catch(() => null);
   // 等到 ok(工作)；撞額度停著的時間照算進整輪上限，但不在 ms 裡扣（額度回來後照樣有 ms 可以等）。
@@ -240,13 +240,8 @@ try {
     }
   };
   const appear = (sel, ms = 15_000) => page.waitForSelector(sel, { timeout: ms }).then(() => true, () => false);
-  const panel = async () => {
-    if (await page.$(`#panel[data-job="${id}"] .kindline`)) return true;
-    const b = `#board [data-job="${id}"] button[data-button="B10"]`;
-    if (!(await appear(b, UI_WAIT))) return false;
-    await page.click(b);
-    return appear('#panel .kindline', 15_000);
-  };
+  // 點看板上的卡打開右邊的說明、停在〔摘要〕（新面板）。
+  const panel = async () => (await openCard(page, id)) && appear('#drawer .kindline', 15_000);
   const shots = async (name) => {
     for (const width of WIDTHS) {
       await page.setViewportSize({ width, height: HEIGHT });
@@ -256,11 +251,17 @@ try {
     await page.setViewportSize({ width: WIDTHS[0], height: HEIGHT });
     await page.waitForTimeout(300);
   };
-  // 兩段確認的鈕：第一下字變成「確定…？」再按一下；帶原因的鈕（退回去修）第一下先出原因框。
+  // 兩段確認的鈕：第一下字變成「確定…？」再按一下；帶原因的鈕（退回去修、放棄）第一下先出原因框。
   // 兩下之間要隔 CONFIRM_GAP_MS 才算，多等 0.1 秒。
-  const press = async (sel, what, reason = null) => {
-    if (!(await appear(`${sel}:not([disabled])`, UI_WAIT))) throw new Error(`${what}按不到`);
-    await pressUntil({ version: async () => (await job())?.version ?? null, press: () => pressOnce(page, sel, { reason, gapMs: CONFIRM_GAP_MS + 100 }) }, what);
+  // code 是按鈕代號：說明裡收在〔要求修改〕〔暫不處理〕〔更多〕浮框的，每按一次都重找（drawerBtn 會先打開浮框；送成功浮框就收起來）。
+  const press = async (code, what, reason = null) => {
+    const shown = await page.waitForFunction(() => !!document.querySelector('#drawer .dfoot'), null, { timeout: UI_WAIT }).then(() => true, () => false);
+    const first = shown && (await drawerBtn(page, code));
+    if (!first || !(await appear(`${first}:not([disabled])`, UI_WAIT))) throw new Error(`${what}按不到`);
+    await pressUntil({ version: async () => (await job())?.version ?? null, press: async () => {
+      const sel = await drawerBtn(page, code);
+      if (sel) await pressOnce(page, sel, { reason, gapMs: CONFIRM_GAP_MS + 100, at: '#drawer' });
+    } }, what);
   };
   const gate = async (kind, name, ms = AI_MAX) => {
     const j = await until(`停在 ${kind}`, (x) => x.you?.kind === kind, ms);
@@ -294,10 +295,10 @@ try {
     await writeFile(join(HOME, 'parked'), JSON.stringify([...readParked(), id]));
     say('停著的第 1 版工作', '過', `工作 ${id} 停在方向確認，留給改版用`);
   } else {
-    await press('#panel button[data-button="B57"]', '〔方向對〕');
+    await press('B57', '〔方向對〕');
     if (SCREENS) {
       await gate('mockup', '3-mockup');
-      await press('#panel button[data-button="B17"]', '〔示意圖可以〕');
+      await press('B17', '〔示意圖可以〕');
     }
     let j = await gate('approve_plan', '3-approve-plan');
     let pr = null;
@@ -309,38 +310,39 @@ try {
       await page.reload({ waitUntil: 'load' });
       await page.waitForSelector('body[data-ready="yes"]', { timeout: UI_WAIT });
       await gate('approve_plan', '4-approve-plan-criteria');
-      await press('#panel button[data-button="B14"]', '〔核准〕');
+      await press('B14', '〔核准〕');
       // 四個 AI 格的量：寫程式、拍改完的畫面、審程式，加上等自動檢查。
       j = await gate('merge', '5-merge', 4 * AI_MAX);
       pr = j.pr?.number;
       await sawShots('3 合併卡看得到改完的畫面', '6-shots', `有 tally-${N} 件數`);
       const before = (await job()).version;
-      await press('#panel button[data-button="B24"]', '〔合併〕');
+      await press('B24', '〔合併〕');
       await finishCheck(pr, true, before);
     } else {
       // 2 的前半：退回重寫寫一句，新計畫照改才核准。
       const before = j.version;
-      await page.fill(`#panel textarea[data-draft="plan:${id}"]`, LINES.plan);
-      await press('#panel button[data-button="B70"]', '〔退回重寫〕');
+      await drawerBtn(page, 'B70'); // 寫哪裡要改的那格跟〔退回重寫〕一起收在〔要求修改〕裡
+      await page.fill(`#drawer textarea[data-draft="plan:${id}"]`, LINES.plan);
+      await press('B70', '〔退回重寫〕');
       j = await until('重寫完再停在核准計畫', (x) => x.you?.kind === 'approve_plan' && x.version > before + 1, AI_MAX);
       await panel();
       const rewrote = (await panelJson()).includes(`退回來過 ${N}`);
       await shots('4-plan-rewritten');
       if (!rewrote) throw new Error(`退回重寫後的新計畫沒有「退回來過 ${N}」`);
-      await press('#panel button[data-button="B14"]', '〔核准〕');
+      await press('B14', '〔核准〕');
 
       // 4. 寫程式那格一跑就在〔對話〕送一句。
       await until('寫程式在跑', (x) => x.ai?.chat_mode === 'live' && x.ai?.running === true, AI_MAX);
       const sentAt = Date.now();
       await panel();
-      await page.click('#panel [data-tab="chat"]');
-      const box = `#panel textarea[data-draft="chat:${id}"]`;
+      await page.click('#drawer [data-k="tab:chat"]');
+      const box = `#drawer textarea[data-draft="chat:${id}"]`;
       if (!(await appear(box, 10_000))) throw new Error('寫程式時〔對話〕頁沒有輸入框');
       await page.fill(box, LINES.chat);
-      await page.click('#panel button[data-button="B37"]');
-      await appear('#panel .msg.me', 10_000);
+      await page.click('#drawer button[data-button="B37"]');
+      await appear('#drawer .msg.me', 10_000);
       await shots('5-chat-sent');
-      await page.click('#panel [data-tab="sum"]').catch(() => {});
+      await page.click('#drawer [data-k="tab:sum"]').catch(() => {});
 
       // 第一次停在合併。
       j = await gate('merge', '6-merge-first', 3 * AI_MAX);
@@ -373,7 +375,7 @@ try {
       // 按〔退回去修〕寫一句，等第二次停在合併。
       await panel();
       const v = (await job()).version;
-      await press('#panel button[data-button="B26"]', '〔退回去修〕', LINES.back);
+      await press('B26', '〔退回去修〕', LINES.back);
       await until('退回去修送出', (x) => x.version > v, 2 * MIN);
       await gate('merge', '7-merge-second', 3 * AI_MAX);
       const second = await diff(pr);
@@ -384,7 +386,7 @@ try {
         `退回去修後 PR #${pr} 改動${added(second, `VSCode 來過 ${N}`) ? '有' : '沒有'}「VSCode 來過 ${N}」、${added(second, `合併前退回過 ${N}`) ? '有' : '沒有'}「合併前退回過 ${N}」（resume-reply.txt、pr-diff-second.txt）`);
 
       const atMerge = (await job()).version;
-      await press('#panel button[data-button="B24"]', '〔合併〕');
+      await press('B24', '〔合併〕');
       await finishCheck(pr, false, atMerge);
     }
   }
@@ -398,10 +400,10 @@ try {
     // 指令也會因為別的原因失敗（版本號過期、控制程式沒回應）：不是「只在網頁收」那句，就不算驗到。
     const refused = tried?.includes('只在網頁收');
     say('2 用指令按〔開始〕不收', tried === null || !same ? '沒過' : refused ? '過' : '沒驗到', tried === null ? '指令按成功了' : `回「${tried.slice(0, 300)}」，工作${same ? '還停在等你開始' : '動了'}`);
-    await press('#panel button[data-button="B57"]', '〔開始〕');
+    await press('B57', '〔開始〕');
     if (SMALL === 'ok') {
       const j = await gate('merge', '3-merge', 3 * AI_MAX);
-      await press('#panel button[data-button="B24"]', '〔合併〕');
+      await press('B24', '〔合併〕');
       return finishCheck(j.pr?.number, false, j.version);
     }
     if (SMALL === 'ui') return walkUi();
@@ -415,7 +417,7 @@ try {
     say('3 停在該停的地方', want.test(scope.why ?? '') && go === (SMALL === 'big') ? '過' : '沒過', `${scope.gate}：${scope.why}；${go ? '有' : '沒有'}〔這次照樣審完合併〕（3-stopped-*.png）`);
     const [there, how] = await onGithub(branch);
     say('4 還沒推上 GitHub', there === null ? '沒驗到' : there ? '沒過' : '過', how);
-    await press('#panel button[data-button="B23"]', '〔放棄〕', `測試環境驗收 ${SMALL} 看完了`);
+    await press('B23', '〔放棄〕', `測試環境驗收 ${SMALL} 看完了`);
     await until('放棄', (x) => x.place === 'dropped', 2 * MIN);
     if (SMALL !== 'ci') return;
     // 放棄的收尾會把沒推的推上去保存；改到 .github/ 的不能推。等收尾寫出結果再查，太早查一定查不到。
@@ -433,22 +435,22 @@ try {
     const drew = first.you.kind === 'mockup';
     if (drew) {
       await gate('mockup', '3-mockup');
-      await press('#panel button[data-button="B17"]', '〔示意圖可以〕');
+      await press('B17', '〔示意圖可以〕');
     }
     say('3 先畫示意圖給你看', drew ? '過' : '沒過', drew ? '停在看示意圖，按〔示意圖可以〕往下走（3-mockup-*.png）' : '題目寫明會改到版面，AI 卻說不用畫，直接走到合併');
     const j = await gate('merge', '4-merge', 4 * AI_MAX);
     await sawShots('4 合併卡看得到改完的畫面', '5-shots', `有「小修走過 ${N}」`);
-    await press('#panel button[data-button="B24"]', '〔合併〕');
+    await press('B24', '〔合併〕');
     return finishCheck(j.pr?.number, false, j.version);
   }
 
   // 停在合併時，卡上手機、桌機兩張改完的畫面真的載得出來；圖另存一份，`what` 是要人打開看的東西。
   async function sawShots(item, name, what) {
-    const one = (kind) => `#panel .shots .${kind} img`;
+    const one = (kind) => `#drawer .shots .${kind} img`;
     const drawn = async (kind) => (await appear(one(kind), UI_WAIT)) && page.waitForFunction((s) => document.querySelector(s)?.naturalWidth > 0, one(kind), { timeout: UI_WAIT }).then(() => true, () => false);
     const seen = [await drawn('shot-ph'), await drawn('shot-dt')];
     if (seen.some(Boolean)) {
-      await page.locator('#panel .shots').scrollIntoViewIfNeeded();
+      await page.locator('#drawer .shots').scrollIntoViewIfNeeded();
       await shots(name);
       for (const [i, kind] of ['shot-ph', 'shot-dt'].entries()) if (seen[i]) {
         const src = await page.$eval(one(kind), (e) => e.src);

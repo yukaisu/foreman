@@ -405,7 +405,7 @@ const READS_ANYWAY = {
   'checks_script web': '整份複製出去只是拿來挑，紅不紅看的是挑的那支與檢查腳本，已經認領',
   'checks_script web/js': '整份複製出去只是拿來挑，紅不紅看的是挑的那支與檢查腳本，已經認領',
   'checks_script scripts': '整份複製出去只是拿來挑；內容真的讀的是瀏覽器檢查用到的那幾支與檢查腳本，已經認領',
-  'redteam_run .': '拿 repo 根目錄當工作資料夾。它只跟 web-check.mjs 借找瀏覽器的函式，那支與 web/js/ 不認領，由網頁測試與瀏覽器檢查驗',
+  'redteam_run .': '拿 repo 根目錄當工作資料夾。它只跟 web-check.mjs 借找瀏覽器的函式與新面板的小工具（打開一張卡、寬度），那支與 web/js/ 不認領，由網頁測試與瀏覽器檢查驗',
   'recover_flow tables': '只從那個資料夾讀 code-change、small-fix 兩張表與它們指到的檔，兩張表已經認領；比的是合併那幾格的退回處，提示檔內容不影響',
   'small_fix_flow .': '往上找（ancestors）的是這支自己開的暫存資料夾，不是 repo',
   'small_fix_flow README.md': '問的是這支自己開的暫存 repo，不是這個 repo 的 README',

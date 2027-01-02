@@ -414,7 +414,7 @@ const WALKS = {
     await start(env, ['T901']);
     const real = env.browser;
     let opened = 0;
-    env.browser = { close: async () => {}, newPage: async () => ({ addInitScript: async () => {}, waitForSelector: async () => {}, title: async () => 'now', screenshot: async () => {}, close: async () => {}, goto: async (url) => void (opened++ || quit()) ?? (await fetch(url)) }) };
+    env.browser = { close: async () => {}, newPage: async () => ({ addInitScript: async () => {}, waitForSelector: async () => {}, title: async () => '工作面板', screenshot: async () => {}, close: async () => {}, goto: async (url) => void (opened++ || quit()) ?? (await fetch(url)) }) };
     const { question } = run.PAGE;
     let cards = 0;
     run.PAGE.question = async () => void (cards++ || quit()) ?? (await fetch(env.url()));

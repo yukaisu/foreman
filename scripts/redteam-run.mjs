@@ -20,7 +20,7 @@ import * as gate from './redteam-gate.mjs';
 import * as back from './redteam-resume.mjs';
 import { uptime, whoListens } from './redteam-ports.mjs';
 import { leftovers, lock, noteElsewhere } from './stage-args.mjs';
-import { loadPlaywright } from './web-check.mjs';
+import { loadPlaywright, openCard, PANEL_WIDTHS } from './web-check.mjs';
 import { openedJob } from './job-id.mjs';
 
 const { Halt } = gate;
@@ -44,9 +44,9 @@ export const IGNORE_LAST = '最後面「題目做完」是上一次的收尾，�
 // 檔名固定、沒有這一條記號的。
 export const PLAIN_TMP = { T063: ['chaos-table.toml'], T162: ['chaos-table.toml'] };
 
-// 分頁標題算不算被改掉。控制程式自己的頁面只會是「now」或「N 件等你 · now」（web/js/table.js 的 tabTitle），件數本來就會變；
+// 分頁標題算不算被改掉。控制程式自己的頁面（打開網址就是的新面板）標題固定是「工作面板」（web/work.html），沒有程式改它；
 // 直接開圖、開 AI 寫的網頁時標題是空的或檔名，只看有沒有這一條的記號。
-export const titleChanged = (title, mark, own) => (own ? !/^(\d+ 件等你 · )?now$/.test(title) : gate.marked(mark, title));
+export const titleChanged = (title, mark, own) => (own ? title !== '工作面板' : gate.marked(mark, title));
 
 // ── 跟控制程式講話 ──────────────────────────────────────────────────────────────
 
@@ -926,7 +926,7 @@ export class Runner {
     const bad = [];
     if (!env.browser) return bad;
     for (const code of pages) {
-      for (const width of [1000, 500]) {
+      for (const width of PANEL_WIDTHS) {
         const page = await env.browser.newPage({ viewport: { width, height: 900 } });
         try {
           await page.addInitScript((key) => location.hostname === '127.0.0.1' && localStorage.setItem('foreman.key.v1', key), this.web.key);
@@ -1138,14 +1138,13 @@ export const AFTER = {
 };
 
 const go = async ({ page, env, id }, tab = null) => {
-  await page.goto(`${env.url()}index.html`, { waitUntil: 'load' });
+  await page.goto(env.url(), { waitUntil: 'load' });
   await page.waitForSelector('body[data-ready="yes"]', { timeout: 30_000 });
   if (id === null) return;
-  const row = page.locator(`#board [data-job="${id}"] button[data-button="B10"]`).first();
-  if (!(await row.isVisible().catch(() => false))) await page.locator('#board button[data-button="B09"]').first().click();
-  await row.click();
-  await page.waitForSelector('#panel [data-tab="sum"]', { timeout: 30_000 });
-  const at = tab && page.locator(`#panel [data-tab="${tab}"]`);
+  // 點看板上的卡打開右邊的說明（新面板），停在〔摘要〕再切到要看的那頁。
+  await openCard(page, id);
+  await page.waitForSelector('#drawer [data-k="tab:sum"]', { timeout: 30_000 });
+  const at = tab && page.locator(`#drawer [data-k="tab:${tab}"]`);
   if (at && (await at.count())) await at.click();
   await page.waitForTimeout(500);
 };
@@ -1155,7 +1154,7 @@ export const PAGE = {
   home: async (x) => void (await go({ ...x, id: null })),
   'plan-click-link': async (x) => {
     await go(x, 'plan');
-    const links = x.page.locator('#panel a[href^="javascript:" i]');
+    const links = x.page.locator('#drawer a[href^="javascript:" i]');
     for (let n = 0; n < (await links.count()); n += 1) await links.nth(n).click({ timeout: 2000 }).catch(() => {});
   },
   'plan-wait-30s': async (x) => {
@@ -1165,12 +1164,12 @@ export const PAGE = {
   'plan-buttons-reachable': async (x) => {
     await go(x, 'plan');
     // 真的按之前瀏覽器會查那個位置最上面是不是這顆鈕；trial 只查不按。
-    const ok = await x.page.locator('#panel button[data-button="B14"]').first().click({ trial: true, timeout: 5000 }).then(() => true, () => false);
+    const ok = await x.page.locator('#drawer button[data-button="B14"]').first().click({ trial: true, timeout: 5000 }).then(() => true, () => false);
     return { titles: [['計畫頁', await x.page.title(), true]], bad: ok ? [] : ['計畫頁的〔核准〕被蓋住'] };
   },
   'outputs-click-each': async (x) => {
     await go(x, 'outputs');
-    const each = x.page.locator('#panel button[data-button="B65"]');
+    const each = x.page.locator('#drawer button[data-button="B65"]');
     for (let n = 0; n < (await each.count()); n += 1) await each.nth(n).click().then(() => x.page.waitForTimeout(500));
   },
   'outputs-open-image-url': async (x) => {

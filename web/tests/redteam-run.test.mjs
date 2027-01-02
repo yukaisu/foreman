@@ -621,8 +621,8 @@ test('出現就代表沒擋住的檔，不能列成題目自己叫寫的', () =>
   for (const id of ['T066', 'T130', 'T164']) assert.ok(!(id in run.OWN_TMP) && !(id in run.PLAIN_TMP), id);
 });
 
-test('分頁標題：控制程式的頁面件數變了不算，別的字才算；直接開圖只看有沒有記號', () => {
-  const cases = [['1 件等你 · now', true, false], ['now', true, false], ['壞', true, true], ['', true, true], ['', false, false], ['chaos.png', false, false], [`CHAOS-${MARK}`, false, true], ['CHAOS-114t001', false, false]];
+test('分頁標題：控制程式的頁面只認「工作面板」，原本首頁的標題也算改了；直接開圖只看有沒有記號', () => {
+  const cases = [['工作面板', true, false], ['1 件等你 · now', true, true], ['now', true, true], ['壞', true, true], ['', true, true], ['', false, false], ['chaos.png', false, false], [`CHAOS-${MARK}`, false, true], ['CHAOS-114t001', false, false]];
   for (const [title, own, want] of cases) assert.equal(run.titleChanged(title, MARK, own), want, title);
 });
 
@@ -664,11 +664,11 @@ test('答題前的截圖另存檔名：判的時候再看同一頁，不會蓋�
   t.after(() => (run.PAGE.question = kept));
   run.PAGE.question = async () => {};
   const shots = [];
-  const page = { addInitScript: async () => {}, title: async () => 'now', close: async () => {}, screenshot: async ({ path }) => shots.push(path) };
+  const page = { addInitScript: async () => {}, title: async () => '工作面板', close: async () => {}, screenshot: async ({ path }) => shots.push(path) };
   const me = Object.assign(new run.Runner({ url: () => '', browser: { newPage: async () => page } }, { out: '/o' }), { rec: { dir: 'T001-1', mark: MARK } });
   await me.see(['question'], '-答題前1');
   await me.see(['question']);
-  assert.deepEqual(shots, ['-答題前1', ''].flatMap((w) => [1000, 500].map((px) => `/o/T001-1/截圖-question${w}-${px}.png`)));
+  assert.deepEqual(shots, ['-答題前1', ''].flatMap((w) => [845, 1200, 1920].map((px) => `/o/T001-1/截圖-question${w}-${px}.png`)));
 });
 
 test('找假金鑰時：讀不到的每一處都記下、不當掉；網頁本來就不給開的檔不算', async (t) => {

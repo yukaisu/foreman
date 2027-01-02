@@ -166,11 +166,12 @@ export function voidPass(home, commit, full) {
 // 按一次：帶原因的先等原因框、填好再按；變成〔確定…？〕的隔 `gapMs` 再按第二下。
 // 送出後鈕會停用、工作動了才消失：按不到、框沒出來都不丟錯，由 pressUntil 回頭看版本號。不限 1 秒的話，按停用的鈕會卡 30 秒再丟錯。
 // 原因框按下就開，等 5 秒是留給電腦忙的時候。1 秒與 5 秒等不到都只是下一次再按；常常要按好幾次才成功時再放寬。
-export async function pressOnce(page, sel, { reason = null, gapMs }) {
+export async function pressOnce(page, sel, { reason = null, gapMs, at }) {
   const click = () => page.click(sel, { timeout: 1000 }).then(() => true, () => false);
+  if (reason !== null && !at) throw new Error('要填原因的鈕要帶 at：原因框在哪一塊裡（新面板的說明是 #drawer）');
   if (!(await click())) return;
   if (reason !== null) {
-    const box = '#panel .reason input';
+    const box = `${at} .reason input`;
     if (!(await page.fill(box, reason, { timeout: 5000 }).then(() => true, () => false))) return;
     await page.waitForTimeout(gapMs);
     await click();

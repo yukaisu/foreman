@@ -298,7 +298,7 @@ function fakePage({ needReason = false, lag = 0 } = {}) {
       else if (early) it.early++;
       else if (!needReason || it.filled) { it.sent++; it.off = true; }
     },
-    fill: async () => { if (!needReason || !it.armed || it.off) throw gone(); it.filled = true; },
+    fill: async (sel) => { if (!needReason || !it.armed || it.off) throw gone(); it.filled = sel; },
     waitForTimeout: (ms) => new Promise((ok) => setTimeout(ok, ms)),
     locator: () => ({ first: () => ({ textContent: async () => { if (it.off) throw gone(); return it.armed ? '確定合併？' : '合併'; } }) }),
   };
@@ -309,8 +309,8 @@ function fakePage({ needReason = false, lag = 0 } = {}) {
 test('兩段式的鈕：送出後停用、過一陣子工作才動，只送一次也不丟錯；要原因的先填再送', { timeout: 60_000 }, async () => {
   for (const how of [{}, { lag: 5 }, { needReason: true }, { needReason: true, lag: 5 }]) {
     const it = fakePage(how);
-    await pressUntil({ version: it.read, press: () => pressOnce(it.page, '#b', { reason: how.needReason ? '再改' : null, gapMs: GAP + 5 }) }, '〔合併〕', { maxMs: 20_000, gapMs: 1 });
-    assert.deepEqual([it.sent, it.filled, it.early], [1, !!how.needReason, 0], JSON.stringify(how));
+    await pressUntil({ version: it.read, press: () => pressOnce(it.page, '#b', { reason: how.needReason ? '再改' : null, gapMs: GAP + 5, at: '#drawer' }) }, '〔合併〕', { maxMs: 20_000, gapMs: 1 });
+    assert.deepEqual([it.sent, it.filled, it.early], [1, how.needReason ? '#drawer .reason input' : false, 0], JSON.stringify(how));
   }
 });
 
@@ -319,8 +319,8 @@ test('要原因的鈕第一下沒反應：原因框沒出來不丟錯，下一�
   const real = it.page.click;
   let dead = 1;
   it.page.click = async (s, o) => (dead-- > 0 ? undefined : real(s, o));
-  await pressUntil({ version: it.read, press: () => pressOnce(it.page, '#b', { reason: '再改', gapMs: GAP + 5 }) }, '〔退回去修〕', { maxMs: 20_000, gapMs: 1 });
-  assert.deepEqual([it.sent, it.filled], [1, true]);
+  await pressUntil({ version: it.read, press: () => pressOnce(it.page, '#b', { reason: '再改', gapMs: GAP + 5, at: '#drawer' }) }, '〔退回去修〕', { maxMs: 20_000, gapMs: 1 });
+  assert.deepEqual([it.sent, it.filled], [1, '#drawer .reason input']);
 });
 
 test('同一版再走一輪先拿掉舊的過關紀錄；不記過關的跑法不動它，別版的都不動', () => {

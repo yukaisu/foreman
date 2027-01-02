@@ -26,11 +26,11 @@ import { join } from 'node:path';
 import { NOT_DRAWN } from '../web/js/work-act.js';
 import { WEB_ROOT } from './web-dev.mjs';
 
-const WIDTHS = [845, 1200, 1920];
+export const WIDTHS = [845, 1200, 1920];
 const LAYOUTS = ['1', '2', '3'];
 const FULL_TEXT = '兩條都已改用新的分支名重推'; // 假資料那則系統通知，只在全文裡有的那句
 // 測試介面最小的字是 12px。
-const MIN_PX = 12;
+export const MIN_PX = 12;
 
 const ready = (page) => page.waitForSelector('body[data-ready="yes"]', { timeout: 20_000 });
 const loadFx = async (name) => JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${name}.json`), 'utf8'));
