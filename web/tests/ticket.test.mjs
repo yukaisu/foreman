@@ -36,7 +36,8 @@ function box(slots, extra = {}) {
   const dir = join(root, `t${++n}`);
   mkdirSync(dir);
   if (slots !== undefined) writeFileSync(join(dir, 'slots'), `${slots}\n`);
-  const env = { ...process.env, FOREMAN_TICKETS: dir, FOREMAN_TICKET_LOG: join(dir, 'log'), CLAUDECODE: '1', FOREMAN_TICKET_TICK: '1', ...extra };
+  // CPU 門檻預設關掉：其他條測的是張數與先後，不能因為這台剛好很忙而時好時壞（測門檻的用 busyBox）。
+  const env = { ...process.env, FOREMAN_TICKETS: dir, FOREMAN_TICKET_LOG: join(dir, 'log'), CLAUDECODE: '1', FOREMAN_TICKET_TICK: '1', FOREMAN_TICKET_PSI_MAX: '0', ...extra };
   for (const k of ['GITHUB_ACTIONS', 'FOREMAN_TICKET_SKIP', 'FOREMAN_TICKET_HELD_BY', 'FOREMAN_JOB', 'CARGO_TARGET_DIR']) if (!(k in extra)) delete env[k];
   return { dir, env, log: join(dir, 'log') };
 }
@@ -128,7 +129,7 @@ test('主人被 kill -9：牌放出來，紀錄寫主人結束、一筆一行', 
   await until(() => free(b, 0), '牌放出來');
   console.log(`主人被砍後 ${Date.now() - t} 毫秒牌放出來`);
   await until(() => lines(b).length === 1, '紀錄那一行');
-  assert.match(lines(b)[0], /what=測 試 一下\twaited=0\theld=\d+\tend=主人結束$/);
+  assert.match(lines(b)[0], /what=測 試 一下\twaited=0\theld=\d+\tend=主人結束\tcpu_wait=0\tpsi=(-|[\d.]+)$/);
   assert.match(lines(b)[0], STAMP, '拿牌小程式那行的時間格式');
   assert.ok(!existsSync(join(b.dir, 'slot-0.who')), '放出來時 .who 要刪掉');
 });
@@ -294,6 +295,108 @@ test('run -- <指令>：照指令的結束碼結束', () => {
   const b = box(1);
   assert.equal(spawnSync('node', [TICKET, 'run', '--', 'false'], { env: b.env }).status, 1);
   assert.equal(spawnSync('node', [TICKET, 'run', '--', 'sh', '-c', 'exit 5'], { env: b.env }).status, 5);
+});
+
+// 假的壓力檔：percent 是 some 那行的 avg60。
+const setPsi = (file, percent) => writeFileSync(file, `some avg10=0.00 avg60=${percent} avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n`);
+// 門檻照預設（不帶環境變數）、讀假壓力檔的一份。
+function busyBox(slots, percent, extra = {}) {
+  // 排隊上限 30 秒：該發卻沒發時 take 回 1、那條直接紅，不會等滿 30 分鐘。
+  const b = box(slots, { FOREMAN_TICKET_PSI_MAX: undefined, FOREMAN_TICKET_MAX_WAIT: '30', ...extra });
+  const psi = join(b.dir, 'psi');
+  setPsi(psi, percent);
+  b.env.FOREMAN_TICKET_PRESSURE_FILE = psi;
+  return { ...b, psi };
+}
+const status = (b) => spawnSync('node', [TICKET, 'status'], { env: b.env, encoding: 'utf8' }).stdout;
+
+test('CPU 太擠：沒人拿著牌照發；有人拿著時有空牌也不發，降下來才發，紀錄寫多等幾秒與當下比例', async () => {
+  const b = busyBox(3, '40.00');
+  const [a, o2] = [owner(), owner()];
+  assert.equal(await take(b, a.pid).done, 0, '沒人拿著牌時再擠也照發');
+  const t = take(b, o2.pid);
+  await until(() => /1\/3 張有人拿，你排第 1 個，已等 \d+ 秒；CPU 排隊 4 成，降到三成以下再發（不是卡住）/.test(t.err()), '太擠的排隊訊息');
+  assert.ok(!existsSync(join(b.dir, 'slot-1.who')), '太擠時不該發第二張');
+  assert.equal(queued(b), 1, '應該還在排');
+  setPsi(b.psi, '34.00');
+  assert.match(status(b), /^CPU 排隊 3\.4 成（超過三成先不發新牌）$/m);
+  setPsi(b.psi, '20.00');
+  assert.equal(await t.done, 0, '降下來之後應該拿到');
+  kill9(o2);
+  await until(() => lines(b).length === 1, '紀錄那一行');
+  assert.match(lines(b)[0], /end=主人結束\tcpu_wait=[1-9]\d*\tpsi=20$/);
+  kill9(a);
+});
+
+test('CPU 太擠排滿上限：照跑，紀錄同樣有兩欄', async () => {
+  const b = busyBox(3, '40.00', { FOREMAN_TICKET_MAX_WAIT: '2' });
+  const [a, o2] = [owner(), owner()];
+  assert.equal(await take(b, a.pid).done, 0);
+  assert.equal(await take(b, o2.pid).done, 1);
+  assert.match(lines(b).find((l) => l.includes('end=沒拿到照跑')), /end=沒拿到照跑\tcpu_wait=[1-9]\d*\tpsi=40$/);
+  [a, o2].forEach(kill9);
+});
+
+test('牌全滿又擠：排隊訊息照一般的（CPU 降下來也拿不到），不算 CPU 多等', async () => {
+  const b = busyBox(1, '40.00', { FOREMAN_TICKET_MAX_WAIT: '3' });
+  const [a, o2] = [owner(), owner()];
+  assert.equal(await take(b, a.pid).done, 0);
+  const t = take(b, o2.pid);
+  assert.equal(await t.done, 1);
+  assert.match(t.err(), /1\/1 張有人拿，你排第 1 個，已等 \d+ 秒（不是卡住，輪到會自己開始/);
+  assert.doesNotMatch(t.err(), /CPU 排隊/);
+  assert.match(lines(b).find((l) => l.includes('end=沒拿到照跑')), /\tcpu_wait=0\tpsi=40$/);
+  [a, o2].forEach(kill9);
+});
+
+test('壓力檔不存在、看不懂、門檻設 0：有人拿著牌也照發', async () => {
+  for (const [why, change] of [
+    ['壓力檔不存在', (b) => rmSync(b.psi)],
+    ['壓力檔看不懂', (b) => writeFileSync(b.psi, '看不懂\n')],
+    ['psi-max 檔設 0', (b) => writeFileSync(join(b.dir, 'psi-max'), '0\n')],
+    ['環境變數設 0', (b) => (b.env.FOREMAN_TICKET_PSI_MAX = '0')],
+  ]) {
+    const b = busyBox(3, '40.00');
+    const [a, o2] = [owner(), owner()];
+    assert.equal(await take(b, a.pid).done, 0, why);
+    change(b);
+    assert.equal(await take(b, o2.pid).done, 0, why);
+    assert.match(who(b, 1), new RegExp(`^owner=${o2.pid}$`, 'm'), why);
+    [a, o2].forEach(kill9);
+  }
+});
+
+test('set-psi 改門檻，環境變數蓋過它', async () => {
+  const b = busyBox(3, '40.00');
+  const set = (v) => spawnSync('node', [TICKET, 'set-psi', v], { env: b.env }).status;
+  assert.equal(set('101'), 2);
+  assert.equal(set('x'), 2);
+  const [a, o2, o3] = [owner(), owner(), owner()];
+  assert.equal(await take(b, a.pid).done, 0);
+  assert.equal(set('50'), 0);
+  assert.equal(await take(b, o2.pid).done, 0, '門檻 50、比例 40 應該照發');
+  assert.equal(set('35'), 0);
+  const t = take(b, o3.pid);
+  await until(() => /CPU 排隊 4 成，降到 3\.5 成以下再發/.test(t.err()), '門檻不是 30 時印實際值');
+  kill9(t.kid);
+  assert.equal(await take(b, o3.pid, [], { FOREMAN_TICKET_PSI_MAX: '50' }).done, 0, '環境變數蓋過 psi-max 檔');
+  [a, o2, o3].forEach(kill9);
+});
+
+test('排隊訊息：經 run 起的說算進 Bash 工具的逾時，直接 take 的照舊', async () => {
+  const b = box(1);
+  const [a, o2] = [owner(), owner()];
+  assert.equal(await take(b, a.pid).done, 0);
+  const viaRun = own('node', [TICKET, 'run', '--', 'true'], { env: b.env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let err = '';
+  viaRun.stderr.on('data', (d) => (err += d));
+  const t = take(b, o2.pid);
+  await until(() => err.includes('排號碼牌：') && t.err().includes('排號碼牌：'), '兩邊的排隊訊息');
+  assert.match(err, /輪到會自己開始；排隊的時間算進 Bash 工具的逾時）/);
+  assert.match(t.err(), /輪到會自己開始；排隊的時間會算進你自己套的 timeout）/);
+  kill9(viaRun);
+  kill9(t.kid);
+  [a, o2].forEach(kill9);
 });
 
 // cargo-ticket 用假的 rustc：印一行到 stdout、一行到 stderr、結束碼 7。經過 sh 叫，上一層（$PPID）就是那支 sh。

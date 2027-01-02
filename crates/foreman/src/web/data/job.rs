@@ -190,7 +190,7 @@ pub fn one(
         "look": side.look,
         // 上面的統籌工作勾著〔子線計畫審過就直接做〕，而且管得到這件（`grant.rs` 的 `lead_plan`）。
         "lead_plan": side.lead_plan,
-        "label_pass": side.label_pass, // 按〔方向對〕會照標籤一起勾上〔計畫審過就直接做〕的標籤（`look.rs`）；其他是 null
+        "label_pass": side.label_pass, // 按〔方向對〕會照標籤一起勾上〔計畫審過就直接做〕的標籤（`look.rs`，現在關著）；其他是 null
         // 你說過、還沒有 AI 照做的話，與 AI 讀過、沒有人分過的（`read` 真）：只有按了就會合進去的卡才有，跟按鈕的 `check.said` 同一份（`Seen::words`）。
         "words": seen(read, side, now).words().iter()
             .map(|w| json!({"at": w.line.at, "text": w.line.text, "read": w.read})).collect::<Vec<_>>(),

@@ -538,7 +538,7 @@ pub struct MoveAct {
     pub mv: Move,
     pub actor: Actor,
     /// 網頁新工作那排（〔本週做〕〔放棄〕）一起送的懂多少、要懂到多深：跟去處同一筆寫進 `jobs.know`、`jobs.depth`。
-    /// 「懂透」審程式時多交一份講解（`facts::explains`）；「不用管」「抓重點」在方向確認卡上按〔方向對〕時一起勾上
+    /// 「懂透」審程式時多交一份講解（`facts::explains`）；「不用管」「抓重點」在照標籤放行打開時（現在關著）於方向確認卡按〔方向對〕一起勾上
     /// 〔計畫審過就直接做〕（`look.rs` 的 `by_label`）；「要能自己改」只存。其他入口一律 `None`（不動已經存的）。不序列化，指令通道格式不動。
     pub grasp: Option<Grasp>,
 }
