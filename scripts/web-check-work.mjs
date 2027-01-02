@@ -3393,6 +3393,11 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     });
     const STOPPED = '做到好，停下來了：審過之後你改了完成條件';
     const overlap = (a, c) => c.x < a.x + a.width && c.x + c.width > a.x && c.y < a.y + a.height && c.y + c.height > a.y;
+    // 做到好開著之後的〔停〕在哪：送出後整個說明重畫，等它換成〔停〕、畫出寬度再量；秒數只防卡死，沒等到回 null 由呼叫的報。
+    const stopBox = async (page) => {
+      await page.waitForFunction(() => { const e = document.querySelector('#drawer [data-button="B83"]'); return e?.textContent === '停' && e.getBoundingClientRect().width > 0; }, null, { timeout: 5000 }).catch(() => {});
+      return page.locator(b83).boundingBox();
+    };
     try {
       const { snapshot: normal } = await loadFx('normal');
       for (const [id, want] of Object.entries(THROUGH_SURE)) {
@@ -3428,7 +3433,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
       if (ok(await page.waitForSelector(thru, { timeout: 5000 }).then(() => true, () => false), '470 停一下再按之後沒出現「做到好中」')) {
         const mid = [box.x + box.width / 2, box.y + box.height / 2];
         // 比整顆的範圍，不只正中央：〔停〕比原本那顆窄，只點中間會剛好閃過。
-        ok(!overlap(box, await page.locator(b83).boundingBox()), '470〔停〕跟剛才那顆〔確定做到好？〕的位置重疊，手滑會按到');
+        const stop = await stopBox(page);
+        if (ok(!!stop, '470 做到好開著之後沒畫出〔停〕')) ok(!overlap(box, stop), '470〔停〕跟剛才那顆〔確定做到好？〕的位置重疊，手滑會按到');
         await page.mouse.click(...mid);
         await p.count(1);
         ok(sent.length === 1 && sent[0]?.on === true, `470 停一下再按、原位置再點一下，共送了 ${JSON.stringify(sent)}，該是一次 {on: true}`);
@@ -3508,7 +3514,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
       const cbox = await c.page.locator(b83).boundingBox();
       await c.page.click(b83);
       if (ok(await c.page.waitForSelector(thru, { timeout: 5000 }).then(() => true, () => false), '子工作再按之後沒出現「做到好中」')) {
-        ok(!overlap(cbox, await c.page.locator(b83).boundingBox()), '子工作的〔停〕跟剛才那顆的位置重疊，手滑會按到');
+        const cstop = await stopBox(c.page);
+        if (ok(!!cstop, '子工作做到好開著之後沒畫出〔停〕')) ok(!overlap(cbox, cstop), '子工作的〔停〕跟剛才那顆的位置重疊，手滑會按到');
         ok((await c.page.textContent(b83)) === '停', `子工作開著時按鈕是〔${await c.page.textContent(b83)}〕`);
         await snap(c.page.locator('#drawer .drawer'), { path: join(out, `work-through-child-on-${width}.png`) });
         await c.pass(CONFIRM_GAP_MS + 100);
