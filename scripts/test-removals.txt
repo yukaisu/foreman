@@ -3,3 +3,4 @@
 # 例：crates/foreman/tests/checks_script.rs::old_name	改名成 new_name，內容沒變
 # 只有這次新加的行算數：以前寫的舊行沒有作用，可以隨時刪；同一支再拿掉一次要再寫一行。
 # 好幾個改動同時在檔尾加行而衝突時，兩邊都留就好。
+crates/foreman/tests/cli_job_inbox.rs::the_labels_match_the_web_page	改名成 the_labels_tell_apart_the_same_reasons_as_the_web_page：網頁標籤改成正式用語後指令列照舊，改比兩邊分法相同，不再比字
