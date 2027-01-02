@@ -714,6 +714,21 @@ fn the_sub_can_be_picked_and_put_back_and_a_wrong_name_lists_the_real_ones() {
     );
 }
 
+/// 根本不能挑子專案的（這裡是專案沒登記子專案）：只看時先講原因、結束碼 1，不印照抄就能下的那行，什麼都沒寫。
+#[test]
+fn a_job_that_cannot_have_a_sub_says_why_before_the_line() {
+    let mut w = World::empty("edit-sub-cannot");
+    let job = w.open("a", "庫存", FLOW, false);
+    let s = Site::new(w);
+    let id = job.to_string();
+    let before = dump(&s.db);
+    let (code, said) = s.run(&s.db, "editor", &[&id, "--sub", "後台"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("沒有登記子專案，沒得挑"), "{said}");
+    assert!(!said.contains("--seen"), "不該印照抄就能下的那行：{said}");
+    assert_eq!(dump(&s.db), before);
+}
+
 fn said_of(s: &Site, id: &str) -> String {
     s.run(&s.db, "editor", &[id, "--stream", "書店線"]).1
 }

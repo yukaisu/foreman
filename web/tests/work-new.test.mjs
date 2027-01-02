@@ -22,6 +22,11 @@ test('選指揮線就帶成它的專案；那個選不到就留空，不留著�
   assert.deepEqual([withLead(filled({ project: '' }), leads[0], choices)].map((f) => [f.parent, f.project]), [[9, 'findmybook']]);
   assert.deepEqual([withLead(filled(), leads[1], choices)].map((f) => [f.parent, f.project]), [[10, '']]);
   assert.deepEqual([withLead(filled({ parent: 9 }), undefined, choices)].map((f) => [f.parent, f.project]), [[null, 'findmybook']]);
+  // 指揮線在一個整個算進 findmybook 的 repo：看板上歸 findmybook（project），開子工作要開在它自己的 repo。
+  const lab = { ...choices, projects: [...choices.projects, { name: 'findmybook-lab', why: null }] };
+  const covered = { id: 11, name: '實驗', project: 'findmybook', repo: 'findmybook-lab' };
+  assert.equal(withLead(filled({ project: '' }), covered, lab).project, 'findmybook-lab');
+  assert.equal(prefill(emptyForm(), lab, [covered], { project: 'findmybook', lead: 11 }).project, 'findmybook-lab');
 });
 
 test('缺字、太長、沒選專案都不送，原因寫在那一格', () => {

@@ -12,7 +12,7 @@
     "buttons_open": true,
     "buttons_off_raw": null,
     "mode": "normal",
-    "subprojects": [],
+    "subprojects": [{"project": "findmybook", "covers": [], "names": [{"name": "後台", "scopes": ["admin", "admin-*"], "rest": 0}, {"name": "找書本體", "scopes": [], "rest": 1}]}],
     "last_seen_all_at": 1796731200000,
     "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B68": {"can": true}, "B69": {"can": true}, "B93": {"can": true}, "B94": {"can": true}},
     "revisions": [],
@@ -33,7 +33,7 @@
     "jobs": [
       {
         "id": 412, "code": null, "version": 7, "changed_at": 1796770800000,
-        "title": "搜尋結果加上庫存", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
+        "title": "搜尋結果加上庫存", "project": "findmybook", "sub": {"project": "findmybook", "name": "找書本體", "picked": false, "auto": "找書本體"}, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？", "other": null, "more": [], "detail": null},
@@ -44,7 +44,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B103": {"can": true}}
       },
       {
         "id": 421, "code": null, "version": 2, "changed_at": 1796709600000,
@@ -286,6 +286,30 @@
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
           "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B89": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B103",
+      "job": 412,
+      "sent": {"format": 4, "button": "B103", "action": "sub_set", "job": 412, "version": 7, "check": null, "input": {"sub": "後台"}},
+      "reply": {
+        "format": 4,
+        "ok": true,
+        "job": {
+          "id": 412, "code": null, "version": 8, "changed_at": 1796781602000,
+          "title": "搜尋結果加上庫存", "project": "findmybook", "sub": {"project": "findmybook", "name": "後台", "picked": true, "auto": "找書本體"}, "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
+          "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+          "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？", "other": null, "more": [], "detail": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796770680000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null, "step": null},
+          "snooze": null, "progress": {"track": "work", "at": 1}, "card": null, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "label_pass": null, "words": [], "talking": [], "held": [],
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B89": {"can": true}, "B103": {"can": true}}
         }
       }
     },

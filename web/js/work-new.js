@@ -58,8 +58,10 @@ export function projectNow(form, choices) {
 export function withLead(form, lead, choices) {
   const next = { ...form, parent: lead?.id ?? null, under: lead?.stream ?? null };
   if (!lead) return next;
-  const stream = lead.project === NO_PROJECT && linesOf(choices).includes(lead.stream) ? lead.stream : null;
-  return { ...next, ...chosen(projectNow({ ...next, project: lead.project, stream }, choices)) };
+  // 專案用指揮線自己的 repo：`project` 是整個算進別的專案時換過的（給上面那排用），拿它開會開到別的 repo。
+  const repo = lead.repo ?? lead.project;
+  const stream = repo === NO_PROJECT && linesOf(choices).includes(lead.stream) ? lead.stream : null;
+  return { ...next, ...chosen(projectNow({ ...next, project: repo, stream }, choices)) };
 }
 
 // 剛打開時先選好的：類型是第一種；看板正篩著一個專案、只看一條指揮線底下時照帶。使用者填過的不動。

@@ -219,7 +219,7 @@ function typePick(job, ctx, rs) {
 export function subPick(job, ctx, rs) {
   if (!job.buttons?.B103) return null;
   const home = job.sub?.project ?? job.project;
-  const entry = objects(ctx.snapshot?.subprojects).find((g) => g.project === home || (Array.isArray(g.covers) && g.covers.includes(home)));
+  const entry = objects(ctx.snapshot?.subprojects).find((g) => g.project === home || objects(g.covers).some((c) => c.project === home));
   const names = objects(entry?.names).map((n) => n.name).filter((n) => typeof n === 'string');
   const auto = job.sub?.auto ? `自動（照標題：${job.sub.auto}）` : '自動（照標題分不到）';
   const choices = [['auto', auto], ...names.map((n) => [`name:${n}`, n])];

@@ -28,7 +28,7 @@ use crate::paused_work::Asked;
 use crate::prevent_view;
 use crate::store::read::{Reader, mentioned};
 use crate::store::snap::{Head, Side, Snap};
-use crate::store::{IGNORE_PACE, JobId, Millis, Read, START_WHEN_MET, StoreError};
+use crate::store::{IGNORE_PACE, JobId, Millis, Read, START_WHEN_MET, StoreError, SubBoardName};
 use crate::upgrade_view as upgrade;
 use crate::worker::gate::Gate;
 use extra::{Bad, Extra};
@@ -213,13 +213,18 @@ pub fn stale_rate(total: i64, stale: i64) -> Option<String> {
 
 /// 登記過子專案的專案，照登記先後（判斷在 `store/subproject.rs` 的 `board`，這裡只換寫法）。
 fn subprojects(s: &Snap) -> Result<Vec<Value>, StoreError> {
-    let names = |n: &[(String, Vec<String>)]| -> Vec<Value> {
+    let names = |n: &[SubBoardName]| -> Vec<Value> {
         n.iter()
-            .map(|(name, scopes)| json!({"name": name, "scopes": scopes}))
+            .map(|n| json!({"name": n.name, "scopes": n.scopes, "rest": n.rest}))
+            .collect()
+    };
+    let covers = |c: &[(String, String)]| -> Vec<Value> {
+        c.iter()
+            .map(|(project, name)| json!({"project": project, "name": name}))
             .collect()
     };
     Ok((s.subprojects()?.iter())
-        .map(|b| json!({"project": b.project, "covers": b.covers, "rest": b.rest, "names": names(&b.names)}))
+        .map(|b| json!({"project": b.project, "covers": covers(&b.covers), "names": names(&b.names)}))
         .collect())
 }
 

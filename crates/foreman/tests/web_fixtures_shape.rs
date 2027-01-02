@@ -717,9 +717,11 @@ const NESTED: &[(&str, T)] = &[
         "snapshot.subprojects",
         Arr(&Obj(&[
             ("project", Str),
-            ("covers", Arr(&Str)),
-            ("rest", Int),
-            ("names", Arr(&Obj(&[("name", Str), ("scopes", Arr(&Str))]))),
+            ("covers", Arr(&Obj(&[("project", Str), ("name", Str)]))),
+            (
+                "names",
+                Arr(&Obj(&[("name", Str), ("scopes", Arr(&Str)), ("rest", Int)])),
+            ),
         ])),
     ),
     (

@@ -176,7 +176,6 @@ fn plan_detach(tx: &Transaction, row: &Loaded, why: &str) -> Result<Plan, StoreE
     Ok(Plan {
         change: Change {
             seat: Seat::Out,
-            sub: None,
             ..unchanged(row, own)
         },
         lead: Some((

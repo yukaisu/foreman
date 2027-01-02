@@ -260,14 +260,22 @@ pub enum SubHow {
     Rest { ask: bool },
 }
 
-/// 網頁整包頂層的一個專案的子專案（`subproject.rs` 的 `board`）：`covers` 是整個算進來的專案，
-/// `rest` 是標題都沒對到時（0 不算任何一個、1 算那個、2 算那個但用指令開時要自己選），`names` 照登記先後（名字、括號裡的字）。
+/// 網頁整包頂層的一個專案的子專案（`subproject.rs` 的 `board`）：`covers` 是整個算進來的專案（專案名、歸到的子專案），
+/// `names` 照登記先後。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubBoard {
     pub project: String,
-    pub covers: Vec<String>,
+    pub covers: Vec<(String, String)>,
+    pub names: Vec<SubBoardName>,
+}
+
+/// `SubBoard` 的一個子專案：名字、標題括號裡對到它的字、標題都沒對到時算不算它
+/// （`rest`：0 不算、1 算、2 算但用指令開時要自己選，跟資料檔 `subprojects.rest` 同一套）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubBoardName {
+    pub name: String,
+    pub scopes: Vec<String>,
     pub rest: i64,
-    pub names: Vec<(String, Vec<String>)>,
 }
 
 /// `subproject list` 的一個子專案：規則與幾件（沒放棄、不是指揮線的）。

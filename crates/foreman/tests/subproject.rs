@@ -555,9 +555,9 @@ fn the_snapshot_carries_each_jobs_sub_and_matches_list() {
     }
     assert_eq!(
         home["subprojects"],
-        json!([{"project": HOME, "covers": ["tools"], "rest": 1, "names": [
-            {"name": "admin", "scopes": ["admin"]},
-            {"name": "main", "scopes": []},
+        json!([{"project": HOME, "covers": [{"project": "tools", "name": "main"}], "names": [
+            {"name": "admin", "scopes": ["admin"], "rest": 0},
+            {"name": "main", "scopes": [], "rest": 1},
         ]}])
     );
 
@@ -677,6 +677,11 @@ fn changing_a_sub_checks_the_list_and_keeps_history() {
     refused(job, Some("main"), "not_now");
     edit(job, Some("admin")).unwrap();
     assert_eq!(said(reader.sub_of(job).unwrap()), "shop/admin:picked");
+    // 別的寫入（改標題、改類型）走同一句 UPDATE，不能把挑過的清掉。
+    let other = |e: Edit| h.edit_job(EditAct::new(job, e, Actor::Cli { seen: version(job) }));
+    other(Edit::Title(w("feat: 改首頁的字"))).unwrap();
+    other(Edit::Type("fix".to_string())).unwrap();
+    assert_eq!(stored_sub(&db, job).as_deref(), Some("admin"));
     // 改回照標題算：存空的、照標題重算。
     edit(job, None).unwrap();
     assert_eq!(stored_sub(&db, job), None);

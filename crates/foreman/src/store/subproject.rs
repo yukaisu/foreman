@@ -16,8 +16,8 @@
 
 use super::*;
 use crate::store::{
-    NO_PROJECT, NoSubWhy, Sub, SubBoard, SubHow, SubMoved, SubRest, SubprojectDone, SubprojectRow,
-    SubprojectSet,
+    NO_PROJECT, NoSubWhy, Sub, SubBoard, SubBoardName, SubHow, SubMoved, SubRest, SubprojectDone,
+    SubprojectRow, SubprojectSet,
 };
 use std::collections::BTreeMap;
 
@@ -244,7 +244,7 @@ pub(in crate::store) fn placed(
     Ok(out)
 }
 
-/// 登記過子專案的專案，照登記先後：涵蓋哪些專案、標題都沒對到的怎麼算、每個子專案的名字與括號裡的字。
+/// 登記過子專案的專案，照登記先後：涵蓋哪些專案（各歸到哪個子專案）、每個子專案的名字、括號裡的字、標題都沒對到的算不算它。
 /// 網頁整包頂層那份（`web/data/mod.rs` 的 `subprojects`），每次現讀。
 pub(in crate::store) fn board(conn: &Connection) -> Result<Vec<SubBoard>, StoreError> {
     let sql = "SELECT project, name, rest FROM subprojects ORDER BY rowid";
@@ -259,16 +259,16 @@ pub(in crate::store) fn board(conn: &Connection) -> Result<Vec<SubBoard>, StoreE
                 out.push(SubBoard {
                     project: project.clone(),
                     covers: Vec::new(),
-                    rest: 0,
                     names: Vec::new(),
                 });
                 out.len() - 1
             }
         };
-        if rest > 0 {
-            out[i].rest = rest;
-        }
-        out[i].names.push((name, Vec::new()));
+        out[i].names.push(SubBoardName {
+            name,
+            scopes: Vec::new(),
+            rest,
+        });
     }
     let sql = "SELECT project, kind, word, name FROM subproject_rules ORDER BY rowid";
     let mut stmt = conn.prepare(sql)?;
@@ -279,11 +279,11 @@ pub(in crate::store) fn board(conn: &Connection) -> Result<Vec<SubBoard>, StoreE
             continue;
         };
         if kind == "project" {
-            if !b.covers.contains(&word) {
-                b.covers.push(word);
+            if !b.covers.iter().any(|(p, _)| *p == word) {
+                b.covers.push((word, name));
             }
-        } else if let Some((_, words)) = b.names.iter_mut().find(|(n, _)| *n == name) {
-            words.push(word);
+        } else if let Some(n) = b.names.iter_mut().find(|n| n.name == name) {
+            n.scopes.push(word);
         }
     }
     Ok(out)

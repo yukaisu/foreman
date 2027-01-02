@@ -2228,7 +2228,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const box = {
       edit: (s) => {
         s.chores = wrapUp.chores;
-        s.subprojects[0].covers = ['findmybook-lab'];
+        s.subprojects[0].covers = [{ project: 'findmybook-lab', name: '後台' }];
         const lead = s.jobs.find((j) => j.kind === 'umbrella' && j.project === 'findmybook');
         if (lead) lead.project = 'findmybook-lab';
         // 底下要有一件沒結束的，說明裡才有〔只看底下〕。
@@ -2237,7 +2237,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
         // 一件找書的工作點得到〔改子專案〕（B103），看〔更多〕裡那一格。
         const one = s.jobs.find((j) => j.id === box.pick);
         if (one) one.buttons = { ...one.buttons, B103: { can: true } };
-        if (box.long) s.subprojects[0].names.push(...Array.from({ length: 12 }, (_, i) => ({ name: `${'很長的子專案名字'.repeat(6)}${i}`, scopes: [] })));
+        if (box.long) s.subprojects[0].names.push(...Array.from({ length: 12 }, (_, i) => ({ name: `${'很長的子專案名字'.repeat(6)}${i}`, scopes: [], rest: 0 })));
       },
     };
     const { snapshot: base } = await loadFx('normal');

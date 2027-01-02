@@ -6,7 +6,7 @@ import { answerLeft, dueDelay, hasHeld, heldText, nextDue, sysLines } from './te
 import { bindPair, openPair, renderPairOnly } from './topbar.js';
 import { jobView, loadJob, setupViews } from './views.js';
 import { closePop, forgetJob, WAITS } from './work-act.js';
-import { alertsOf, detailOf, findOf, judge, keepView, leftOf, leftOnBoard, modelOf, noticeCount, quotaOf, savedView, VIEW_KEY, wrapCountOf } from './work-data.js';
+import { alertsOf, detailOf, findOf, judge, keepView, leftOf, leftOnBoard, modelOf, noticeCount, quotaOf, savedView, tidyPick, VIEW_KEY, wrapCountOf } from './work-data.js';
 import { placeThumb, renderAlerts, renderAuto, renderBoard, renderDrawer, renderEnded, renderFind, renderFoot, renderNone, renderPrevent, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
 import { isEntry, renderEntries } from './work-entry.js';
@@ -193,14 +193,7 @@ function draw({ enter = false, auto = false } = {}) {
   const foot = { quota: quotaOf(s?.accounts, view.now, TZ), fresh: view.versionChanged === true };
   renderNew(view, model, env);
   // 篩選的對象已經不在（那條指揮線結束了、那個專案全結束了）：回到看得到東西的樣子，不停在空的一頁。指揮線結束時專案留著。
-  if (model && env.pick.lead !== null && !model.leads.some((l) => l.id === env.pick.lead)) env.pick = { ...env.pick, lead: null };
-  if (model && env.pick.project !== null && !model.projects.some((p) => p.name === env.pick.project)) env.pick = { ...env.pick, project: null, subs: new Set() };
-  // 選的子專案不在這個專案的名單上（讀回舊的記錄、登記改了）就拿掉，不然變 0 張又沒有按鈕可以取消。
-  if (model && env.pick.subs?.size) {
-    const here = new Set((model.subs[env.pick.project] ?? []).map((x) => x.id));
-    const subs = new Set([...env.pick.subs].filter((id) => here.has(id)));
-    if (subs.size !== env.pick.subs.size) env.pick = { ...env.pick, subs };
-  }
+  if (model) env.pick = tidyPick(env.pick, model);
   // 清掉已經不在的之後才記：記到不在的專案，下次打開又是空的一頁。
   kept = keepView(store, env, kept, viewKey);
   const job = env.openId === null ? null : s?.jobs?.find((j) => j?.id === env.openId) ?? null;

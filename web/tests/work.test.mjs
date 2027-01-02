@@ -6,7 +6,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { classify, tabCount } from '../js/board.js';
 import { okHere } from '../js/dom.js';
 import { BLOCKED_LABEL, KIND_LABEL } from '../js/text.js';
-import { alertsOf, columnOf, detailOf, effort, FIND_MAX, findOf, hits, judge, keepView, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, noticeCount, QUICK, quotaOf, savedView, statusOf, subsShown, turnOf, unseen, viewDefault, visible, wrapCountOf } from '../js/work-data.js';
+import { alertsOf, columnOf, detailOf, effort, FIND_MAX, findOf, hits, judge, keepView, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, noticeCount, QUICK, quotaOf, savedView, statusOf, subsOf, subsShown, tidyPick, turnOf, unseen, viewDefault, visible, wrapCountOf } from '../js/work-data.js';
 import { wrapOf } from '../js/wrap.js';
 
 const tz = 'Asia/Taipei';
@@ -209,7 +209,7 @@ test('篩選：專案；只看新的、看過的時跨專案、蓋過只看指�
 const subsSnap = () => {
   const sub = (name, picked = false) => ({ project: 'shop', name, picked, auto: name });
   return {
-    subprojects: [{ project: 'shop', covers: ['shop-video'], rest: 1, names: [{ name: '後台', scopes: ['admin'] }, { name: '本體', scopes: [] }, { name: '定位', scopes: ['beacon-*'] }] }],
+    subprojects: [{ project: 'shop', covers: [{ project: 'shop-video', name: '本體' }], names: [{ name: '後台', scopes: ['admin'], rest: 0 }, { name: '本體', scopes: [], rest: 1 }, { name: '定位', scopes: ['beacon-*'], rest: 0 }] }],
     jobs: [
       job({ id: 1, project: 'shop', sub: sub('後台') }),
       job({ id: 2, project: 'shop', sub: sub('本體') }),
@@ -230,6 +230,7 @@ test('子專案：每個一顆、照登記先後、沒有工作的也在；未�
   // 整個算進 shop 的：卡片、指揮線、件數都在 shop，上面那排不單獨列 shop-video。
   assert.deepEqual(m.projects.map((x) => [x.name, x.n]), [['shop', 3], ['foreman', 1]]);
   assert.equal(m.leads[0].project, 'shop');
+  assert.equal(m.leads[0].repo, 'shop-video', '指揮線自己的 repo 另外留著，〔新增工作〕開子工作用它');
   assert.equal(m.cards.find((c) => c.id === 5).project, 'shop');
   // 沒登記子專案的專案：卡上沒有子專案、也不出那排。
   assert.equal(m.cards.find((c) => c.id === 8).sub, null);
@@ -238,6 +239,24 @@ test('子專案：每個一顆、照登記先後、沒有工作的也在；未�
   const odd = subsSnap();
   odd.jobs[0].sub = { project: 'shop', name: '不在名單', picked: true, auto: null };
   assert.equal(modelOf(odd, { now, tz }).cards.find((c) => c.id === 1).sub, null);
+});
+
+test('子專案：專案名剛好是 constructor、__proto__ 也查得對，不會拿到原型上的東西', () => {
+  const m = modelOf({ subprojects: [{ project: '__proto__', covers: [], names: [{ name: '甲', scopes: [], rest: 1 }] }], jobs: [job({ id: 1, project: '__proto__', sub: { project: '__proto__', name: '甲', picked: false, auto: '甲' } })] }, { now, tz });
+  assert.deepEqual(subsOf(m, '__proto__').map((x) => [x.name, x.open]), [['甲', 1]]);
+  assert.equal(subsOf(m, 'constructor'), undefined);
+  assert.equal(subsShown(m, pick({ project: 'constructor' })), null);
+});
+
+test('子專案：資料更新後選的子專案不在名單上就拿掉；專案不在了回〔全部〕、連子專案一起清；都還在就不換', () => {
+  const m = modelOf(subsSnap(), { now, tz });
+  const kept = pick({ project: 'shop', subs: new Set(['shop/後台']) });
+  assert.equal(tidyPick(kept, m), kept);
+  assert.deepEqual([...tidyPick(pick({ project: 'shop', subs: new Set(['shop/後台', 'shop/改名了']) }), m).subs], ['shop/後台']);
+  assert.deepEqual([...tidyPick(pick({ project: 'shop', subs: new Set(['foreman/後台']) }), m).subs], [], '別的專案的不算');
+  const gone = tidyPick(pick({ project: '不在了', subs: new Set(['不在了/甲']) }), m);
+  assert.deepEqual([gone.project, gone.subs.size], [null, 0]);
+  assert.equal(tidyPick(pick({ project: 'shop', lead: 999 }), m).lead, null, '指揮線結束了、專案留著');
 });
 
 test('子專案篩選：點幾個疊加幾個；沒選是整個專案；〔全部〕、只看要你處理、只看指揮線底下不套、也不出那排', () => {

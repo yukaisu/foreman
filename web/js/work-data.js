@@ -250,9 +250,10 @@ const kidsOf = (job) => {
 export function modelOf(snapshot, { now, tz, left = new Map(), fresh = null }) {
   // 子專案（整包的 `subprojects`）：整個算別的專案的，卡片、指揮線與件數都歸到那個專案。
   const groups = objects(snapshot?.subprojects).filter((g) => str(g.project));
-  const home = new Map(groups.flatMap((g) => (Array.isArray(g.covers) ? g.covers : []).filter(str).map((c) => [c, g.project])));
+  const home = new Map(groups.flatMap((g) => objects(g.covers).filter((c) => str(c.project)).map((c) => [str(c.project), g.project])));
   const projectOf = (job) => str(job.sub?.project) ?? home.get(str(job.project)) ?? str(job.project) ?? '沒寫專案';
-  const subs = {}; // 一般物件：`draw` 拿 JSON.stringify 比對要不要重畫，Map 轉出來是空的
+  // 不用 Map：`draw` 拿 JSON.stringify 比對要不要重畫，Map 轉出來是空的。沒有原型：專案叫 constructor、__proto__ 也查得對。
+  const subs = Object.create(null);
   const subAt = new Map();
   for (const g of groups) {
     subs[g.project] = objects(g.names).filter((n) => str(n.name)).map((n) => ({ id: `${g.project}/${str(n.name)}`, name: str(n.name), open: 0, done: 0 }));
@@ -263,7 +264,7 @@ export function modelOf(snapshot, { now, tz, left = new Map(), fresh = null }) {
   const leads = new Map(all.filter(({ job, st }) => job.kind === 'umbrella' && st.kind !== 'done').map(({ job, st, turn }) => {
     const since = shownSince(job, st);
     return [job.id, {
-      id: job.id, code: jobCode(job), kind: st.kind, turn, ask: st.ask ?? null, name: nameOf(job), title: str(job.title) ?? '', project: projectOf(job), stream: str(job.stream) ?? null, st,
+      id: job.id, code: jobCode(job), kind: st.kind, turn, ask: st.ask ?? null, name: nameOf(job), title: str(job.title) ?? '', project: projectOf(job), repo: str(job.project), stream: str(job.stream) ?? null, st,
       age: since === null ? null : ageOf(since, now), kids: kidsOf(job),
     }];
   }));
@@ -342,9 +343,24 @@ export function visible(cards, pick) {
 }
 
 // 子專案那排要畫的子專案：選了一個專案、沒在只看要你處理或某條指揮線底下、那個專案登記了子專案時才有，其他是 null。
+// 篩選的對象已經不在（那條指揮線結束了、那個專案全結束了）：回到看得到東西的樣子，不停在空的一頁。指揮線結束時專案留著。
+// 選的子專案不在這個專案的名單上（讀回舊的記錄、登記改了）就拿掉，不然變 0 張又沒有按鈕可以取消。沒變回原本那個。
+export function tidyPick(pick, model) {
+  let next = pick;
+  if (next.lead != null && !model.leads.some((l) => l.id === next.lead)) next = { ...next, lead: null };
+  if (next.project !== null && !model.projects.some((p) => p.name === next.project)) next = { ...next, project: null, subs: new Set() };
+  if (next.subs?.size) {
+    const here = new Set((subsOf(model, next.project) ?? []).map((x) => x.id));
+    const subs = new Set([...next.subs].filter((id) => here.has(id)));
+    if (subs.size !== next.subs.size) next = { ...next, subs };
+  }
+  return next;
+}
+// 一個專案的子專案（model.subs 那份）；沒登記是 undefined。
+export const subsOf = (model, project) => (model?.subs && typeof project === 'string' && Object.hasOwn(model.subs, project) ? model.subs[project] : undefined);
 export function subsShown(model, pick) {
   if (pick.project === null || pick.turn || pick.lead != null) return null;
-  const list = model.subs?.[pick.project];
+  const list = subsOf(model, pick.project);
   return list?.length ? list : null;
 }
 

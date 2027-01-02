@@ -12,7 +12,7 @@
     "buttons_open": true,
     "buttons_off_raw": null,
     "mode": "normal",
-    "subprojects": [{"project": "findmybook", "covers": [], "rest": 1, "names": [{"name": "後台", "scopes": ["admin", "admin-*"]}, {"name": "找書本體", "scopes": []}, {"name": "室內定位", "scopes": ["beacon-*"]}]}],
+    "subprojects": [{"project": "findmybook", "covers": [], "names": [{"name": "後台", "scopes": ["admin", "admin-*"], "rest": 0}, {"name": "找書本體", "scopes": [], "rest": 1}, {"name": "室內定位", "scopes": ["beacon-*"], "rest": 0}]}],
     "last_seen_all_at": 1796731200000,
     "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B06": {"can": true}, "B68": {"can": true}, "B69": {"can": true}, "B92": {"can": true}, "B93": {"can": true}, "B94": {"can": true}},
     "when_met": {"on": true, "ignore_pace": false, "held": 0, "pace": {"account": "main", "used": 30.0, "expected": 41.6, "read_at": 1796781600000, "why": null}},
