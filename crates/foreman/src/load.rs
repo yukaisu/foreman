@@ -40,7 +40,7 @@ pub fn look(dir: &Path) -> Load {
 }
 
 /// `some … avg60=<百分比> …` 那一格。
-fn last_minute(file: &Path) -> Result<f64, String> {
+pub(crate) fn last_minute(file: &Path) -> Result<f64, String> {
     let at = file.display();
     let text = std::fs::read_to_string(file).map_err(|e| format!("讀不到 {at}：{e}"))?;
     (text.lines())

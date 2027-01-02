@@ -3,6 +3,7 @@
 //
 //   node scripts/ticket.mjs status               現在誰拿著、誰在排、最近出錯的幾筆
 //   node scripts/ticket.mjs set <張數>           改張數（全機一份，下一次拿牌就照新的算）；set 0 是關掉排隊
+//   node scripts/ticket.mjs set-psi <百分比>      改 CPU 太擠的門檻（全機一份，0 到 100）；set-psi 0 是再擠也照發
 //   node scripts/ticket.mjs take --for <程序編號> [--what <做什麼>] [--wait-free <鎖檔>]
 //                                                替那支程序拿一張。結束碼 0：這次拿到了（呼叫的一方 export FOREMAN_TICKET_HELD_BY）；
 //                                                3：不用拿（外層已經有、外層說不排、張數 0、GitHub 上、主人已經不在），環境照舊；
@@ -15,6 +16,7 @@
 //
 // 牌放在 /tmp/foreman-tickets（FOREMAN_TICKETS 可以換，測試用）：
 //   slots             張數，沒有或讀不懂是 3；重開機 /tmp 清掉就回到 3
+//   psi-max           CPU 太擠的門檻（百分比），沒有或讀不懂是 30；0 是不看。重開機回到 30
 //   slot-<i>          第 i 張的鎖檔（flock）；slot-<i>.who 寫拿著的是誰（一行一欄 名=值：owner、owner_start、holder、what、dir、since）
 //   wait/<毫秒>-<程序編號>-<起始時間>   一個排隊的一個檔，照檔名的毫秒先來先拿；內容寫做什麼、哪個資料夾
 //   for-<程序編號>     cargo-ticket 讓同一個 cargo 同時叫起的好幾個 rustc 一個一個問的小鎖
@@ -28,12 +30,18 @@
 // 「已經有牌」：owner 是 --for 那支或它往上任何一層、起始時間對得上、拿牌小程式還鎖著；或 FOREMAN_TICKET_HELD_BY 指到的那支
 // 是某張牌的 owner（隔著 systemd 往上找不到時用）。已經有牌就不再拿，不然會等自己。
 //
+// CPU 太擠先不發：壓力檔（/proc/pressure/cpu）最近一分鐘「有程式在等處理器」的時間比例超過門檻、而且已經有人拿著牌時，
+// 排第一的先不拿、繼續排（照算進排隊上限）。沒人拿著牌照發，隊伍才不會整個停住；壓力檔讀不到、看不懂當成不擠。
+// 看這個比例不看平均負載：平均負載常被一閃就結束的小程式撐高。它是一分鐘平均，忙起來那一刻可能多發一兩張。
+// crates/foreman/src/ticket.rs 的 crowded 照同一套判（foreman 起檢查前看）。
+//
 // 寧可多跑，也不讓工作停住：排滿 FOREMAN_TICKET_MAX_WAIT 秒（1800）、出例外、找不到 flock，都印原因、結束碼 1，呼叫的一方照跑。
 // 先後（不互等）：本機檢查鎖 → 號碼牌 → 截圖鎖 → 整套測試鎖。後兩把一律在拿到牌之後才拿；--wait-free 先等那把鎖空了才進隊伍，
 // 免得拿著牌空等。那把鎖握在主人自己或它往上哪一層手上（外面先拿著再叫進來）時不等：等它空了就是等自己。
 // 紀錄：${XDG_STATE_HOME:-~/.local/state}/foreman/tickets.log（FOREMAN_TICKET_LOG 可以換）一次一行：時間、資料夾、做什麼、
-// 等了幾秒、拿了幾秒、怎麼結束。
-// FOREMAN_TICKET_MAX_WAIT、FOREMAN_TICKET_HOLD、FOREMAN_TICKET_TICK（60，幾秒印一次排第幾）只給測試縮短用。
+// 等了幾秒、拿了幾秒、怎麼結束、其中因為 CPU 太擠多等幾秒（cpu_wait）、拿到（或放棄）那刻的比例（psi，讀不到是 -）。
+// FOREMAN_TICKET_MAX_WAIT 外層可以設。FOREMAN_TICKET_PSI_MAX 蓋過 psi-max 檔（測試用、臨時用）。
+// FOREMAN_TICKET_HOLD、FOREMAN_TICKET_TICK（60，幾秒印一次排第幾）只給測試縮短用；FOREMAN_TICKET_PRESSURE_FILE 換壓力檔，也只給測試。
 import { spawn } from 'node:child_process';
 import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { constants, homedir } from 'node:os';
@@ -43,6 +51,11 @@ import { fileURLToPath } from 'node:url';
 export const DIR = '/tmp/foreman-tickets';
 export const SLOTS_DEFAULT = 3;
 export const WHO_FIELDS = ['owner', 'owner_start', 'holder', 'what', 'dir', 'since'];
+export const PSI_FILE = '/proc/pressure/cpu';
+// 三成是使用者指定給發牌用的；foreman 判「電腦忙」的四成（load.rs 的 CPU_BUSY）是另一件事。
+// 紀錄裡「沒拿到照跑」一天超過 10 筆時調高或設 0。
+export const PSI_MAX = 30;
+export const PSI_MAX_FILE = 'psi-max';
 // 每半秒看一次輪到沒：排在第一個的才去試鎖，一張放出來後一秒內就有人接上。排隊的人常多到十幾個、這裡吃掉可見的處理器時加長。
 const POLL_MS = 500;
 // 張數上限：打錯成 300 時不會去開 300 個鎖檔。這台 20 核，真要超過再改。
@@ -67,6 +80,40 @@ export function slots(dir) {
     return SLOTS_DEFAULT;
   }
 }
+
+// 壓力檔 some 那行的 avg60（百分比）。讀不到、看不懂回 null。
+export function pressure(env = process.env) {
+  try {
+    const line = readFileSync(env.FOREMAN_TICKET_PRESSURE_FILE || PSI_FILE, 'utf8').split('\n').find((l) => l.startsWith('some '));
+    const n = / avg60=(\d+(?:\.\d+)?)(?: |$)/.exec(line ?? '')?.[1];
+    return n !== undefined && Number(n) <= 100 ? Number(n) : null;
+  } catch {
+    return null;
+  }
+}
+
+// 現在的門檻：環境變數 → 牌資料夾的 psi-max 檔 → PSI_MAX。
+export function psiMax(dir, env = process.env) {
+  let file = '';
+  try {
+    file = readFileSync(join(dir, PSI_MAX_FILE), 'utf8').trim();
+  } catch {}
+  return num(env.FOREMAN_TICKET_PSI_MAX, num(file, PSI_MAX));
+}
+
+// CPU 太擠、現在不發新牌時回 { share, max, held（幾張有人拿）}；照發回 null。
+export function crowded(dir, env = process.env) {
+  const max = psiMax(dir, env);
+  if (max === 0) return null;
+  const share = pressure(env);
+  if (share === null || share <= max) return null;
+  const held = holders(dir).length;
+  return held >= 1 ? { share, max, held } : null;
+}
+
+// 百分比講成「幾成」。往上取整數百分比：30.2 要印 3.1 成，不能印成「3 成，降到三成以下再發」。
+const tenths = (percent) => Math.ceil(percent) / 10;
+const limitText = (max) => (max === PSI_MAX ? '三成' : ` ${max / 10} 成`);
 
 // /proc/<pid>/stat 第 3 欄起（第二欄是程式名，裡面可能有空白與括號：從最後一個「) 」之後才切）。讀不到回 null。
 function procStat(pid) {
@@ -220,7 +267,7 @@ async function tryLock(file) {
 }
 
 // 起拿牌小程式，把開著的鎖檔交給它。它結束前把自己寫的 .who 刪掉（還握著鎖時刪，不會刪到下一個人的），再記一行紀錄。
-function handOver(fd, { file, owner, hold, log, what, where, waited }) {
+function handOver(fd, { file, owner, hold, log, what, where, waited, load }) {
   const script = [
     'timeout "$HOLD" tail --pid="$OWNER" -f /dev/null',
     'rc=$?',
@@ -228,13 +275,13 @@ function handOver(fd, { file, owner, hold, log, what, where, waited }) {
     'if [ "$rc" -eq 124 ]; then end=拿滿上限; else end=主人結束; fi',
     'grep -qx "holder=$$" "$WHO" 2>/dev/null && rm -f "$WHO"',
     'exec 3>&-',
-    'printf "at=%s\\tdir=%s\\twhat=%s\\twaited=%s\\theld=%s\\tend=%s\\n" "$(date "+%F %T")" "$WHERE" "$WHAT" "$WAITED" "$held" "$end" >> "$LOG" 2>/dev/null',
+    'printf "at=%s\\tdir=%s\\twhat=%s\\twaited=%s\\theld=%s\\tend=%s\\tcpu_wait=%s\\tpsi=%s\\n" "$(date "+%F %T")" "$WHERE" "$WHAT" "$WAITED" "$held" "$end" "$CPU_WAIT" "$PSI" >> "$LOG" 2>/dev/null',
   ].join('\n');
   const kid = spawn('sh', ['-c', script], {
     detached: true,
     stdio: ['ignore', 'ignore', 'ignore', fd],
     // TZ 照帶（空字串也帶：node 與 date 都把空的當 UTC）：結束那行的 date 要跟 localStamp 用同一個時區，同一份紀錄的時間才對得上。
-    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...(process.env.TZ !== undefined ? { TZ: process.env.TZ } : {}), HOLD: String(hold), OWNER: owner, SINCE: String(nowS()), WHO: `${file}.who`, LOG: log, WHERE: oneField(where), WHAT: oneField(what), WAITED: String(waited) },
+    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...(process.env.TZ !== undefined ? { TZ: process.env.TZ } : {}), HOLD: String(hold), OWNER: owner, SINCE: String(nowS()), WHO: `${file}.who`, LOG: log, WHERE: oneField(where), WHAT: oneField(what), WAITED: String(waited), CPU_WAIT: String(load.cpu_wait), PSI: String(load.psi) },
   });
   // 起不來（找不到 sh、系統不給開程式）時 node 丟的是事件：不接的話整支當掉。起不來的後果由 take 看鎖有沒有被握住判。
   kid.once('error', () => {});
@@ -303,7 +350,7 @@ export function needed(pid, env = process.env) {
 
 // 替 forPid 拿一張。回 true：這次拿到了；null：不用拿（外層已經有、外層說不排、張數 0、GitHub 上、主人已經不在）；
 // false：排滿上限或出錯，呼叫的一方照跑（也叫裡面的別再排）。
-export async function take({ forPid, what = '', waitFree = '', env = process.env, say = (t) => console.error(t) }) {
+export async function take({ forPid, what = '', waitFree = '', viaRun = false, env = process.env, say = (t) => console.error(t) }) {
   if (env.GITHUB_ACTIONS === 'true' || env.FOREMAN_TICKET_SKIP) return null;
   const dir = ticketDir(env);
   const owner = String(forPid);
@@ -319,6 +366,10 @@ export async function take({ forPid, what = '', waitFree = '', env = process.env
   let mine = null;
   let ownerStart = null;
   const start = nowS();
+  // 因為 CPU 太擠多等的時間：只算「排第一、明明有空牌、太擠所以不拿」那幾段。
+  let heldBack = 0;
+  let heldSince = null;
+  const load = () => ({ cpu_wait: Math.round((heldBack + (heldSince === null ? 0 : Date.now() - heldSince)) / 1000), psi: pressure(env) ?? '-' });
   try {
     mkdirSync(join(dir, 'wait'), { recursive: true });
     const n = slots(dir);
@@ -342,10 +393,16 @@ export async function take({ forPid, what = '', waitFree = '', env = process.env
       const queue = waiters(dir);
       const pos = queue.findIndex((w) => join(real, 'wait', w.name) === mine);
       if (pos === -1) writeAtomic(mine, kvText({ owner, what, dir: where })); // 被誤刪（不該發生）：寫回去，照原本的先後
+      const total = slots(dir);
+      const busy = pos <= 0 ? crowded(real, env) : null;
+      if (busy && busy.held < total) heldSince ??= Date.now();
+      else if (heldSince !== null) {
+        heldBack += Date.now() - heldSince;
+        heldSince = null;
+      }
       if (pos <= 0) {
-        const total = slots(dir);
         if (total === 0) return null;
-        for (let i = 0; i < total; i++) {
+        for (let i = 0; !busy && i < total; i++) {
           const file = join(real, `slot-${i}`);
           const fd = await tryLock(file);
           if (fd === null) continue;
@@ -354,7 +411,7 @@ export async function take({ forPid, what = '', waitFree = '', env = process.env
           try {
             // 拿滿 90 分鐘先放：最慢的完整檢查約 40 分鐘、機器忙時再慢一倍；主人照跑，只是不再佔著牌。
             // 紀錄裡「拿滿上限」出現在沒卡住的工作上時加長。
-            kid = handOver(fd, { file, owner, hold: num(env.FOREMAN_TICKET_HOLD, 5400), log: logFile(env), what, where, waited });
+            kid = handOver(fd, { file, owner, hold: num(env.FOREMAN_TICKET_HOLD, 5400), log: logFile(env), what, where, waited, load: load() });
             const who = { owner, owner_start: ownerStart, holder: kid.pid, what, dir: where, since: nowS() };
             writeAtomic(`${file}.who`, kvText(Object.fromEntries(WHO_FIELDS.map((k) => [k, who[k]]))));
           } finally {
@@ -371,15 +428,17 @@ export async function take({ forPid, what = '', waitFree = '', env = process.env
       const waited = nowS() - start;
       if (waited >= maxWait) {
         say(`排號碼牌排滿 ${span(maxWait)} 還沒輪到，這次不排了、直接跑（會跟拿著牌的幾件同時用處理器）`);
-        logLine(env, { at: localStamp(), dir: where, what, waited, held: 0, end: '沒拿到照跑' });
+        logLine(env, { at: localStamp(), dir: where, what, waited, held: 0, end: '沒拿到照跑', ...load() });
         writeFileSync(join(real, `skip-${owner}-${ownerStart}`), '');
         return false;
       }
       // 前一個剛拿走、下一秒就輪到的那種不印：等滿 2 秒還沒輪到才開始說，之後每 tick 秒說一次。
       if ((said < 0 && waited >= 2) || (said >= 0 && waited - said >= tick)) {
         const held = holders(dir);
-        const head = `排號碼牌：${held.length}/${slots(dir)} 張有人拿，你排第 ${Math.max(pos, 0) + 1} 個`;
-        say(`${head}${waited > 0 ? `，已等 ${span(waited)}` : ''}（不是卡住，輪到會自己開始；排隊的時間會算進你自己套的 timeout）`);
+        const head = `排號碼牌：${held.length}/${slots(dir)} 張有人拿，你排第 ${Math.max(pos, 0) + 1} 個${waited > 0 ? `，已等 ${span(waited)}` : ''}`;
+        // 經 run 起的是別的專案用 hook 自動包的指令：排隊不在它們自己寫的 timeout 裡，算在叫它的 Bash 工具那層。
+        const limit = viaRun ? '排隊的時間算進 Bash 工具的逾時' : '排隊的時間會算進你自己套的 timeout';
+        say(busy ? `${head}；CPU 排隊 ${tenths(busy.share)} 成，降到${limitText(busy.max)}以下再發（不是卡住）` : `${head}（不是卡住，輪到會自己開始；${limit}）`);
         if (held.length) say(`  拿著的：${held.map((h) => describe(h.who)).join('、')}`);
         said = waited;
       }
@@ -409,6 +468,11 @@ export function status(env = process.env) {
   if (n === 0) lines.push('號碼牌關著（set 0）：編譯、測試、檢查都不排隊');
   else lines.push(`號碼牌 ${held.length}/${n} 有人拿${held.length ? `：${held.map((h) => describe(h.who)).join('、')}` : ''}`);
   if (n === 0 && held.length) lines.push(`  關之前拿走的還有 ${held.length} 張：${held.map((h) => describe(h.who)).join('、')}`);
+  const share = n === 0 ? null : pressure(env);
+  if (share !== null) {
+    const max = psiMax(dir, env);
+    lines.push(`CPU 排隊 ${tenths(share)} 成（${max === 0 ? '門檻設 0：再擠也照發' : `超過${limitText(max)}先不發新牌`}）`);
+  }
   const queue = waiters(dir);
   if (queue.length) lines.push(`排隊 ${queue.length} 個：${queue.map((w) => `${basename(w.dir ?? '') || '看不到資料夾'} ${w.what || '看不出在做什麼'}（等了 ${span(Math.max(0, Math.floor((Date.now() - w.ms) / 1000)))}）`).join('、')}`);
   try {
@@ -424,12 +488,18 @@ export function setSlots(n, env = process.env) {
   writeAtomic(join(dir, 'slots'), `${n}\n`);
 }
 
+export function setPsiMax(percent, env = process.env) {
+  const dir = ticketDir(env);
+  mkdirSync(dir, { recursive: true });
+  writeAtomic(join(dir, PSI_MAX_FILE), `${percent}\n`);
+}
+
 const SIGNALS = { SIGTERM: 143, SIGINT: 130, SIGHUP: 129 };
 
 // 自己拿一張再起那個指令：帶 FOREMAN_TICKET_HELD_BY（拿到）或 FOREMAN_TICKET_SKIP（沒拿到）往下傳，訊號轉給它，照它的結束碼結束。
 async function run(cmd) {
   for (const [name, code] of Object.entries(SIGNALS)) process.on(name, () => process.exit(code));
-  const got = await take({ forPid: process.pid, what: cmd.join(' ').slice(0, 80) });
+  const got = await take({ forPid: process.pid, what: cmd.join(' ').slice(0, 80), viaRun: true });
   const env = { ...process.env, ...(got === true ? { FOREMAN_TICKET_HELD_BY: String(process.pid) } : got === false ? { FOREMAN_TICKET_SKIP: '1' } : {}) };
   const kid = spawn(cmd[0], cmd.slice(1), { stdio: 'inherit', env });
   for (const name of Object.keys(SIGNALS)) {
@@ -445,7 +515,7 @@ async function run(cmd) {
 
 function usage(text) {
   console.error(text);
-  console.error('用法：node scripts/ticket.mjs status | set <張數> | take --for <程序編號> [--what <做什麼>] [--wait-free <鎖檔>] | run -- <指令…>');
+  console.error('用法：node scripts/ticket.mjs status | set <張數> | set-psi <百分比> | take --for <程序編號> [--what <做什麼>] [--wait-free <鎖檔>] | run -- <指令…>');
   process.exit(2);
 }
 
@@ -459,6 +529,13 @@ async function main(argv) {
     if (rest.length !== 1 || !/^\d+$/.test(rest[0]) || Number(rest[0]) > SLOTS_MAX) usage(`set 後面接 0 到 ${SLOTS_MAX} 的整數，收到：${rest.join(' ')}`);
     setSlots(Number(rest[0]));
     console.log(Number(rest[0]) === 0 ? '號碼牌關掉了：之後編譯、測試、檢查都不排隊（set 3 打開）' : `號碼牌改成 ${Number(rest[0])} 張，下一次拿牌就照這個算`);
+    return;
+  }
+  if (cmd === 'set-psi') {
+    if (rest.length !== 1 || !/^\d+$/.test(rest[0]) || Number(rest[0]) > 100) usage(`set-psi 後面接 0 到 100 的整數，收到：${rest.join(' ')}`);
+    const percent = Number(rest[0]);
+    setPsiMax(percent);
+    console.log(percent === 0 ? `CPU 再擠也照發牌了（set-psi ${PSI_MAX} 打開）` : `CPU 排隊超過 ${percent}% 而且有人拿著牌時，先不發新牌`);
     return;
   }
   if (cmd === 'run') {
