@@ -352,7 +352,7 @@ fn the_inbox_has_no_way_to_agree_ahead() {
             "set_mainline",
             // 登記子專案怎麼分：不動任何工作，不碰任何一種同意。
             "set_subproject",
-            // 他在編輯器親口說了才替他按一次：只收 `store::spoken::BUTTONS` 那幾顆當下的核准與退回，
+            // 他在編輯器親口說了才替他按一次：只收 `store::spoken::BUTTONS` 那幾顆當下的核准、退回、合併、放棄，
             // 要求裡沒有授權欄位，帶不了〔檢查過了就自己合〕〔計畫審過就直接做〕這類先同意。
             "press",
             "loan",

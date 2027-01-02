@@ -863,7 +863,8 @@ fn not_started(s: &Seen) -> bool {
     s.state == Some("not_started")
 }
 
-fn undecided(s: &Seen) -> bool {
+/// 還沒決定去處：放棄要填懂多少、要懂到多深（B31），編輯器裡代按不收（`inbox/spoken.rs` 的 `where_now`）。
+pub(crate) fn undecided(s: &Seen) -> bool {
     s.place() == Some(Place::Undecided)
 }
 
