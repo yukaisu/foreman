@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { emptyForm, fromKey, keyOf, NO_PROJECT, oldResult, prefill, projectNow, projectsOf, PURPOSE_MAX, readForm, TITLE_MAX, typesOf, withLead } from '../js/work-new.js';
+import { canNew, dirty, emptyForm, fromKey, keyOf, NO_PROJECT, noteForm, oldResult, prefill, projectNow, projectsOf, PURPOSE_MAX, readForm, TITLE_MAX, typesOf, withLead } from '../js/work-new.js';
 
 const choices = { projects: [{ name: 'findmybook', why: null }, { name: 'vfa', why: '專案 vfa 還沒查過跑不跑得起來' }], types: ['feature', 'fix', 'topic', 'measure', 'document'] };
 const leads = [{ id: 9, name: '門市庫存上線', project: 'findmybook' }, { id: 10, name: '辨識加速', project: 'vfa' }];
@@ -33,7 +33,7 @@ test('缺字、太長、沒選專案都不送，原因寫在那一格', () => {
 });
 
 test('送出的那包：頭尾空白拿掉、沒選指揮線是 null', () => {
-  assert.deepEqual(readForm(filled({ title: ' 甲 ', purpose: '乙\n' }), choices).input, { title: '甲', purpose: '乙', project: 'findmybook', stream: null, type: 'feature', parent: null });
+  assert.deepEqual(readForm(filled({ title: ' 甲 ', purpose: '乙\n' }), choices).input, { title: '甲', purpose: '乙', project: 'findmybook', stream: null, type: 'feature', parent: null, note: null });
   assert.equal(readForm(filled({ parent: 9 }), choices).input.parent, 9);
 });
 
@@ -119,4 +119,29 @@ test('選不分專案的指揮線帶它那條主線；換到一般專案的指�
   // 名單是空的：不分專案的子專案照舊選上那一項，不因為它寫著主線就對不上。
   const empty = withLead(filled({ type: 'topic', project: '' }), unscoped, { ...lined, mainlines: [] });
   assert.deepEqual([empty.project, empty.stream], [NO_PROJECT, null]);
+});
+
+test('從記下的事開：標題用看得懂的那句、沒有用第一行並截到上限，為什麼用全文，不分專案的留空；送出帶 note', () => {
+  const n = { id: 7, text: '圖例蓋到櫃位\n平板橫放時才會', title: null, project: 'findmybook' };
+  const f = noteForm({ ...emptyForm(), type: 'fix', title: '舊的', parent: 9 }, n);
+  assert.deepEqual([f.title, f.purpose, f.project, f.type, f.parent, f.note], ['圖例蓋到櫃位', n.text, 'findmybook', 'fix', null, { id: 7, line: '圖例蓋到櫃位' }]);
+  assert.equal(noteForm(emptyForm(), { ...n, title: '平板橫放時圖例蓋到櫃位' }).title, '平板橫放時圖例蓋到櫃位');
+  assert.equal([...noteForm(emptyForm(), { ...n, text: '字'.repeat(TITLE_MAX + 20) }).title].length, TITLE_MAX);
+  assert.equal(noteForm(emptyForm(), { ...n, project: null }).project, '');
+  assert.equal(readForm(noteForm({ ...emptyForm(), type: 'fix' }, n), choices).input.note, 7);
+  assert.equal(readForm(filled(), choices).input.note, null, '一般開的 note 是 null');
+});
+
+test('表裡原本空的、或原本就是從同一條開的直接換；有別的字要先問', () => {
+  const n = { id: 7, text: '圖例蓋到櫃位', title: null, project: null };
+  assert.equal(dirty(emptyForm(), n), false);
+  assert.equal(dirty(noteForm(emptyForm(), n), n), false);
+  assert.equal(dirty(filled(), n), true);
+  assert.equal(dirty(noteForm(emptyForm(), { ...n, id: 8 }), n), true);
+});
+
+test('〔開成工作〕跟〔新增工作〕入口同一個條件：有開得了的類型才畫', () => {
+  assert.equal(canNew({ new_job: choices }), true);
+  assert.equal(canNew({ new_job: null }), false);
+  assert.equal(canNew({ new_job: { ...choices, types: [] } }), false);
 });

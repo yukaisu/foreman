@@ -7,6 +7,7 @@
 mod store_common;
 mod web_store;
 
+use foreman::store::notes::{NoteDone, NoteWrite};
 use foreman::store::{Actor, By, JobId, MainlineSet, Publish, Words};
 use foreman::web::data;
 use foreman::web::press;
@@ -106,6 +107,35 @@ fn a_refused_new_job_says_why_and_writes_nothing() {
         );
     }
     assert_eq!(press_new(&w, Value::Null)["ok"], false);
+    assert_eq!(dump(&w.db), before);
+}
+
+/// 從記下的事開的（〔開成工作〕帶 `note`）：開好那條記成開成那件；那條已經不在清單上整句照回、什麼都沒寫；
+/// `note` 不是編號不收。
+#[test]
+fn a_new_job_from_a_note_takes_it_off_the_list() {
+    let w = world("web-lane-note");
+    let add = NoteWrite::Add {
+        text: "地圖要不要換一家".to_string(),
+        project: None,
+        by: By::Web,
+    };
+    let NoteDone::Done(note) = w.h.note(add).unwrap() else {
+        panic!("記一句該收");
+    };
+    let mut input = topic("選哪個地圖");
+    input["note"] = json!(note);
+    let first = press_new(&w, input.clone());
+    assert_eq!(first["ok"], true, "{first}");
+    assert!(w.reader.notes().unwrap().is_empty(), "開成的該從清單拿掉");
+    let before = dump(&w.db);
+    input["title"] = json!("別的標題");
+    let said = press_new(&w, input.clone());
+    let want = json!({"format": 4, "ok": false, "error": "refused", "reason": "told",
+        "raw": "這一條已經不在清單上了，沒有開"});
+    assert_eq!(said, want);
+    input["note"] = json!("3");
+    assert_eq!(press_new(&w, input)["reason"], "failed");
     assert_eq!(dump(&w.db), before);
 }
 

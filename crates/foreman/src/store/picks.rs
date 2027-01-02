@@ -87,6 +87,33 @@ pub fn held_why(at: Option<(&Table, usize)>, q: &SaidQuestion) -> Option<Held> {
     None
 }
 
+/// 已經合併、收尾、做完或放棄的：`Ok` 是要另開的哪一種，`Err` 是不能改的原因；還在做的回 `None`，照 `where_to` 往下判。
+fn ended(now: &Now) -> Option<Result<Ended, &'static str>> {
+    use foreman_core::decide::{Status as S, Why};
+    use foreman_core::place::Place;
+    let status = &now.job.status;
+    let done = matches!(status, S::Done) || now.place == Place::Done;
+    let dropped = matches!(status, S::Cancelled) || now.place == Place::Dropped;
+    if now.merged || foreman_core::switch::passed_one_way(now.job, now.table).is_some() {
+        return Some(Ok(Ended::Merged));
+    }
+    // 放棄而沒合併過：沒有改動進過 main，要做就〔重新開啟〕，不多一條路。
+    if dropped {
+        return Some(Err(DROPPED));
+    }
+    if done {
+        return Some(Ok(Ended::Done));
+    }
+    let wrapping = matches!(
+        status,
+        S::WaitingYou {
+            why: Why::WrapUp,
+            ..
+        }
+    );
+    wrapping.then_some(Ok(Ended::Wrapped))
+}
+
 fn is_merge(s: &Step) -> bool {
     matches!(&s.body, Body::Program { action, .. } if action == MERGE)
 }
@@ -105,6 +132,45 @@ pub enum Can {
     Keep(Keep),
     /// 不能改，畫面寫這句原因。
     Not(&'static str),
+    /// 這件已經合併、收尾或做完：改選會另開一件工作去改（`repick_later.rs`），畫面寫 `Ended::says`。
+    Elsewhere(Ended),
+    /// 這題已經另開過、那件還沒結束：選一樣的回那件，選別的不收。
+    Fixed(Fixed),
+}
+
+/// 改選要另開一件的三種：新那件的說明照這個寫（`repick_later.rs`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// PR 已合併、走過合併那格。
+    Merged,
+    /// 停在收尾、沒有合併過。
+    Wrapped,
+    /// 做完、沒有合併過（量測、報告這類）。
+    Done,
+}
+
+impl Ended {
+    /// 畫面寫的那句。
+    pub fn says(self) -> &'static str {
+        match self {
+            Ended::Merged => MERGED,
+            Ended::Wrapped => WRAPPED,
+            Ended::Done => DONE,
+        }
+    }
+}
+
+/// 這題合併後改選另開的那件（`repick_later.rs` 的 `fixed_for` 查的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fixed {
+    pub job: super::JobId,
+    /// 那件的編號（C1004 這種）；還沒編到是 `None`。
+    pub code: Option<String>,
+    /// 新那件改成的選項 key 與字。
+    pub now_key: String,
+    pub now: String,
+    /// 那件已經做完。
+    pub done: bool,
 }
 
 /// 只換答案的兩種。
@@ -126,51 +192,50 @@ pub struct Now<'a> {
     pub merged: bool,
     /// 狀態裡現在這次執行（在跑的那次）還有幾題沒答。
     pub left_now: i64,
+    /// 這題合併後改選另開過的那件（放棄而沒重新開啟的不算）。
+    pub fixed: Option<&'a Fixed>,
+    /// 照這件另開一件會被擋的原因（併進別件、步驟表改版、統籌工作）。
+    pub no_copy: Option<&'static str>,
 }
 
-pub const MERGED: &str = "此工作已合併，如需修改請另建工作";
-pub const ENDED: &str = "此工作已結束，如需修改請另建工作";
+pub const MERGED: &str = "此工作已合併。變更選項將另建一件工作處理。";
+pub const DONE: &str = "此工作已完成。變更選項將另建一件工作處理。";
 pub const MERGING: &str = "正在合併，目前無法修改";
-pub const WRAPPED: &str = "此工作已收尾，如需修改請另建工作";
+pub const WRAPPED: &str = "此工作已收尾。變更選項將另建一件工作處理。";
+pub const DROPPED: &str = "此工作已放棄，如需繼續請按〔重新開啟〕";
+/// 合併後改選另開時，選項帶去向（先不做、暫停）不收：那是對原本那件的處置，合併後沒意義。
+pub const GOES_LATER: &str = "此選項在合併後不適用，無法選擇";
 pub const RESUME: &str = "請先恢復工作再修改";
 pub const CHILDREN: &str = "子工作尚未完成，完成後再修改";
 pub const STUCK: &str = "請先處理此工作目前待處理的事項再修改";
 pub const GONE: &str = "步驟已變更，請直接在〔對話〕說明";
 pub const OTHER: &str = "AI 正在等待另一題的回答，請先回答該題再修改";
 
-/// 照預設答掉（或改選過）的一題，現在改選的話工作怎麼走。畫面（要不要畫〔改選〕、寫什麼原因）與寫入（`apply.rs` 的 `repick`）
-/// 問同一支，由上往下第一個對到的算。`q_step` 是問那題那次執行的格子（`runs.step`；換過步驟表對不到的是 `GONE_STEP` 以後），
-/// `q_run` 是那次執行的編號。合併過不准退回合併之前：這裡擋一次，`decide` 的 `redo` 再擋一次（之後別的入口送也一樣）。
+/// 照預設答掉（或改選過）的一題，現在改選的話工作怎麼走。畫面（要不要畫〔改選〕、寫什麼原因）與寫入（`apply.rs` 的 `repick`、
+/// `repick_later.rs` 的 `open_for_pick`）問同一支，由上往下第一個對到的算。`q_step` 是問那題那次執行的格子（`runs.step`；
+/// 換過步驟表對不到的是 `GONE_STEP` 以後），`q_run` 是那次執行的編號。合併過不准退回合併之前：這裡擋一次（改成另開一件），
+/// `decide` 的 `redo` 再擋一次（之後別的入口送也一樣）。
 pub fn where_to(now: &Now, q_step: usize, q_run: u64) -> Can {
     use foreman_core::decide::{Status as S, Why};
     let status = &now.job.status;
-    if now.merged {
-        return Can::Not(MERGED);
-    }
-    if matches!(status, S::Done | S::Cancelled)
-        || matches!(
-            now.place,
-            foreman_core::place::Place::Done | foreman_core::place::Place::Dropped
-        )
-    {
-        return Can::Not(ENDED);
-    }
+    // 排第一：合併那格在跑時 `passed_one_way` 已經有值，排在後面會被當成已合併、另開一件。
     if let S::Running { step, .. } = status
         && now.table.steps.get(*step).is_some_and(is_merge)
     {
         return Can::Not(MERGING);
     }
-    if foreman_core::switch::passed_one_way(now.job, now.table).is_some() {
-        return Can::Not(MERGED);
-    }
-    if matches!(
-        status,
-        S::WaitingYou {
-            why: Why::WrapUp,
-            ..
+    if let Some(elsewhere) = ended(now) {
+        let why = match elsewhere {
+            Ok(why) => why,
+            Err(why) => return Can::Not(why),
+        };
+        if let Some(f) = now.fixed.filter(|f| !f.done) {
+            return Can::Fixed(f.clone());
         }
-    ) {
-        return Can::Not(WRAPPED);
+        if let Some(no) = now.no_copy {
+            return Can::Not(no);
+        }
+        return Can::Elsewhere(why);
     }
     if matches!(status, S::Pending | S::Halted { .. })
         || !foreman_core::place::may_go(now.place, now.started)

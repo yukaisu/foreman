@@ -339,7 +339,7 @@
     {
       "button": "B92",
       "job": null,
-      "sent": {"format": 4, "button": "B92", "action": "job_new", "job": null, "version": null, "check": null, "input": {"title": "書目頁加上封面", "purpose": "讀者認封面比認書名快", "project": "findmybook", "stream": null, "type": "fix", "parent": null, "start": false}},
+      "sent": {"format": 4, "button": "B92", "action": "job_new", "job": null, "version": null, "check": null, "input": {"title": "書目頁加上封面", "purpose": "讀者認封面比認書名快", "project": "findmybook", "stream": null, "type": "fix", "parent": null, "start": false, "note": null}},
       "reply": {
         "format": 4,
         "ok": true,

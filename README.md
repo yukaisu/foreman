@@ -1110,7 +1110,7 @@ foreman job take-code C1038
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`subproject set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import`、`outputs move`、`outputs back`、`prevent add`、`prevent decide`、`prevent back`、`prevent merge`、`prevent split`、`prevent again`、`prevent waive` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`subproject set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import`、`outputs move`、`outputs back`、`prevent add`、`prevent decide`、`prevent back`、`prevent merge`、`prevent split`、`prevent again`、`prevent waive`、`note drop`、`note open` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
 | `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
@@ -1133,7 +1133,7 @@ foreman job take-code C1038
 
 收了就走網頁按鈕同一段程式，面板會擋的照擋。歷史在核准、退回前面多一行 `由編輯器裡的 AI 代按，你 12/31 14:02 說「可以」`。合併、放棄、小修的〔開始〕、〔做到好〕這類還不能代按，照舊到面板按。程式看不懂意思，AI 會錯意（例如把「可以，第三點改成每天跑」當成核准）它擋不住。
 
-只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`prevent list`、`prevent show`、`prevent discuss`、`job takeover`、`job said`、`job settled`（都不帶 `--file`）、`mainline list`、`mainline settled`、`small list`、`upgrade show`、`table list`、`board show`、`stats` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
+只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`prevent list`、`prevent show`、`prevent discuss`、`note discuss`、`job takeover`、`job said`、`job settled`（都不帶 `--file`）、`mainline list`、`mainline settled`、`small list`、`upgrade show`、`table list`、`board show`、`stats` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
 
 `prevent decide`、`prevent back`、`prevent waive` 是你在做決定：編輯器裡的 AI 只能代你記，一定要用 `--said` 附你的原話，沒附就不收、什麼都沒寫。`prevent merge` 併進已經決定過的那筆時也一樣（見〈避免再犯〉）。
 
@@ -3041,6 +3041,7 @@ AI 做到一半拿不準、選錯要整段重做時，交 `asking` 帶題目（�
 - **選了之後去哪裡**：選項可以多寫 `goes`，六種：等外部（`outside`，`what` 寫等誰）、等你通知（`notice`，`what` 寫等到什麼時候）、等到某日（`date`）、等另一件工作（`job`）、暫停（`pause`）、不做（`end`）。沒寫就是交回 AI 接著做。`what` 空白、超過 60 字、換行，日期讀不懂，或 AI 標退得掉的題（可能到期照預設答）預設那個選項寫了 `goes`，整份請 AI 重交。
 - **〔再討論〕**：這題到期不自己答，選項照樣能按；同一次問的其他題也跟著等，全部答完 AI 才接著做。
 - **全部答完才叫 AI**：同一格換新的執行編號、接回同一段對話；派工單多一段「你問過的題，使用者的答案」，每題寫你選了什麼、是你選的還是照預設。每答一題版本號加一、歷史記一筆；資料檔 `answered_as` 記 `chosen`（你選的）或 `default`（照預設到期），給之後算「被問幾次、改選預設以外的比例」。
+- **合併後改選**：已經合併、停在收尾、或做完的工作，照建議答掉的題改選不會倒回原本那件（合併過的程式已經在 main 上），而是照原本那件另開一件、馬上開始（後端 `Handle::repick_later`，面板的〔另開一件去改〕還沒畫）。新那件的專案、主線、類型、要懂到多深、風險理由、開工作時填的資料照抄，標題寫「原標題｜改成「新選項」」，說明寫原本那件、那題、當時照什麼做、改成什麼、AI 出題時寫的要重做哪一段；核准計畫與合併照它那張表的規則走。原本那件一個字都不改，新那件的歷史記一筆「從工作 N 改選另開」，原本那件靠它認得「已另開」：同一題選一樣的回那件、不多開；那件還在做時選別的不收；那件放棄了（而且沒重新開啟）又能另開；那件做完了，選一樣的不收、換第三個可以。新那件不記成從原本那件重新開啟的，剩下的事、每日整理、分好的話都不跟過來。不收的：放棄而沒合併過（要做請按〔重新開啟〕）、正在合併、選項帶去向、併進別件或步驟表改版開的、統籌工作。
 - **移出本週或放棄**：沒答的題作廢。回本週按開始，AI 接回同一段對話，已答的照樣帶給它，沒答的它要再問一次。
 - **什麼時候該問、怎麼問**：每個 AI 格子的派工單都印「問清楚」手冊的兩段原文（派工時從手冊讀，記號寫在 `tables/prompts/asking.md`），後面接這裡的交件格式。
 - **升版檢查第 12 項**只驗交題目這條路通不通（題目明說要它問）；會不會自己看出該問，由 `claude_real` 第 4 支在本機驗。
@@ -5006,7 +5007,7 @@ bash scripts/control-lines.sh --detail
 
 ## 新首頁
 
-控制程式開著時（`foreman run`，或裝成常駐服務），瀏覽器打開 `http://127.0.0.1:7341/` 就是新面板（標題寫「工作面板」），有變動自己更新；`/?job=<編號>` 直接打開那一件。上方搜尋框打字就跳出清單，比編號、名稱、標題、指揮線名稱，已結束的也找得到，點一列（或上下鍵選、按 Enter）就打開；只搜這裡的工作，舊看板的不在裡面。這份文件其他地方寫的「新首頁」是原本的首頁，網址 `http://127.0.0.1:7341/index.html` 還打得開，新面板不再連過去：上面還在用的都搬進新面板了。系統出問題的提醒（備份沒做成、網頁按鈕沒開、連不上這類）寫在新面板最上面，一則一塊、寫全文，問題解決了那塊才不見；系統提醒旁的〔複製〕複製整則。兩個帳號的額度（5 小時、7 天各用了幾成）寫在頁尾。排法那排右邊的〔每日整理〕〔系統通知〕從右邊滑出：〔每日整理〕停在最新那天、能切前幾天、按反應與〔變成工作〕，最新那天還沒看過時帶〔新〕；〔系統通知〕列步驟表換新版與還沒看的系統通知，〔已讀〕那頁列看過的回報。〔尚未建立工作的事項〕照專案分組列記下來、還沒開成工作的事，最上面能當場記一句、選放在哪個專案；不要的按〔移除〕，三天內在最下面「最近移除」按〔取回〕。合併後剩下的事在〔收尾〕；剩下的事要你決定、原本那件還停在收尾的，那件會列在「需要處理」，點開按〔檢視遺留事項〕。執行中的統籌工作點開那件就能勾「子工作計畫審查通過後直接執行」、跟它對話。新面板記得上次選的排法、專案與篩選（存在這個瀏覽器，手機與桌機各記各的），重新整理後照舊；搜尋字不記。停下來等你的分兩種：還沒點開看過的是新的（亮金框、名稱前寫〔新〕，〔需要處理〕只數這種），點開看過、還沒回的是「已讀未回覆」，旁邊另有一顆按鈕只看這種；點開的那件關掉才從新的變成看過，連按〔下一件〕不會跳過其他新的。剛開好、沒人動過的工作（還沒決定要不要做、本週還沒按開始）也算新的，點開看過就收回等待中。AI 在跑的卡寫多久前還有動靜，滿 24 小時沒動靜改寫停了幾天。舊的看板網頁在 7331，兩個可以同時開，分頁別認錯。看東西不用配對；總表與點開的面板是資料檔裡真的工作。點開一件工作，摘要最下面看得到裡面的 AI 被擋下幾次，按〔檢視遭拒操作〕列最近 5 次（沒被擋過就沒有這行）。
+控制程式開著時（`foreman run`，或裝成常駐服務），瀏覽器打開 `http://127.0.0.1:7341/` 就是新面板（標題寫「工作面板」），有變動自己更新；`/?job=<編號>` 直接打開那一件。上方搜尋框打字就跳出清單，比編號、名稱、標題、指揮線名稱，已結束的也找得到，點一列（或上下鍵選、按 Enter）就打開；只搜這裡的工作，舊看板的不在裡面。這份文件其他地方寫的「新首頁」是原本的首頁，網址 `http://127.0.0.1:7341/index.html` 還打得開，新面板不再連過去：上面還在用的都搬進新面板了。系統出問題的提醒（備份沒做成、網頁按鈕沒開、連不上這類）寫在新面板最上面，一則一塊、寫全文，問題解決了那塊才不見；系統提醒旁的〔複製〕複製整則。兩個帳號的額度（5 小時、7 天各用了幾成）寫在頁尾。排法那排右邊的〔每日整理〕〔系統通知〕從右邊滑出：〔每日整理〕停在最新那天、能切前幾天、按反應與〔變成工作〕，最新那天還沒看過時帶〔新〕；〔系統通知〕列步驟表換新版與還沒看的系統通知，〔已讀〕那頁列看過的回報。〔尚未建立工作的事項〕照專案分組列記下來、還沒開成工作的事，最上面能當場記一句、選放在哪個專案；不要的按〔移除〕，三天內在最下面「最近移除」按〔取回〕。每條的〔建立工作〕打開填好那條內容的〔新增工作〕表，類型、指揮線照平常自己選，送出後那條記成開成那件、從清單拿掉（那條已經被移除或開過時不收、不會多開一件）。每組組頭的〔引導討論〕複製一句，貼到編輯器的新對話，AI 照 `foreman note discuss --project <專案>`（不分專案那組是 `--no-project`）印的做法，把那組每條查過現況、一次列完建議，你回了才照做：`foreman note drop <號> --why <理由>` 移除，`foreman note open <號> --job <工作編號>` 記成開成哪件；工作裡的 AI 下的不收。選〔全部〕時每組都收著，選了某個專案才攤開那組。合併後剩下的事在〔收尾〕；剩下的事要你決定、原本那件還停在收尾的，那件會列在「需要處理」，點開按〔檢視遺留事項〕。執行中的統籌工作點開那件就能勾「子工作計畫審查通過後直接執行」、跟它對話。新面板記得上次選的排法、專案與篩選（存在這個瀏覽器，手機與桌機各記各的），重新整理後照舊；搜尋字不記。停下來等你的分兩種：還沒點開看過的是新的（亮金框、名稱前寫〔新〕，〔需要處理〕只數這種），點開看過、還沒回的是「已讀未回覆」，旁邊另有一顆按鈕只看這種；點開的那件關掉才從新的變成看過，連按〔下一件〕不會跳過其他新的。剛開好、沒人動過的工作（還沒決定要不要做、本週還沒按開始）也算新的，點開看過就收回等待中。AI 在跑的卡寫多久前還有動靜，滿 24 小時沒動靜改寫停了幾天。舊的看板網頁在 7331，兩個可以同時開，分頁別認錯。看東西不用配對；總表與點開的面板是資料檔裡真的工作。點開一件工作，摘要最下面看得到裡面的 AI 被擋下幾次，按〔檢視遭拒操作〕列最近 5 次（沒被擋過就沒有這行）。
 
 點卡片打開右側說明，看完直接在那裡按。除了每種停下該按的那顆，還有：
 

@@ -222,7 +222,7 @@ function fold(key, label, cx, ...body) {
 }
 
 // 一格指令的字：單引號包起來，路徑有空白也跑得動。
-const quote = (v) => `'${v.replaceAll("'", "'\\''")}'`;
+export const quote = (v) => `'${v.replaceAll("'", "'\\''")}'`;
 // 塊名、標題是 AI 寫的字：換行、看不見的字拿掉（接表情用的那個留著），最多 40 字，「」換掉才不會提早收尾。
 const NAME_MAX = 40;
 function shortName(v) {
@@ -276,13 +276,20 @@ function showCopied(root) {
   }
 }
 
+// 別處的〔帶我討論〕（記下的事每一組）也走這裡：剪貼簿只放得下一句，整頁只有最後按的那顆寫「已複製」。
+// key 要跟收尾的 job:、block: 分得開。回複製成功沒。
+export async function copyAndShow(key, text) {
+  copied = { key, text, ok: await toClipboard(text) };
+  showCopied(document);
+  return copied.ok;
+}
+export { showCopied };
+
 // 一顆複製的按鈕：acts 放標題右邊，raw 是複製不了時才出現的那句原文。
 function talk(cx, code, label, what, cls) {
   const key = 'job' in what ? `job:${what.job}` : `block:${what.block}`;
   const onClick = async () => {
-    const text = sentence(what, cx.snapshot.discuss);
-    copied = { key, text, ok: await toClipboard(text) };
-    showCopied(document);
+    await copyAndShow(key, sentence(what, cx.snapshot.discuss));
   };
   return {
     acts: h('div', { class: 'talk' }, h('span', { 'aria-live': 'polite', 'data-copied': key }), button(cx, null, null, code, label, { cls, always: true, attrs: { 'data-item': key }, onClick })),

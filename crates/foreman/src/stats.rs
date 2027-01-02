@@ -200,6 +200,8 @@ fn press(note: &Note) -> Press {
         | Note::Stalled { .. }
         | Note::Dropped { .. }
         | Note::Reopened { .. }
+        // 改選另開：開新工作那筆裡的 `Started` 已經算一次按。
+        | Note::RepickedLater { .. }
         | Note::Retitled { .. }
         | Note::StreamChanged { .. }
         | Note::BriefChanged { .. }

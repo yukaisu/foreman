@@ -8,12 +8,15 @@
 //! - 同樣的內容 10 分鐘內再送一次，回原本那件（`same_as_before`）：斷線後重按不會多開。防連按（`web/press/dedupe.rs`）只記 5 秒。
 //!   只比標題、為什麼、類型、專案、這次會存的主線（算好的那條，不是送來的值：選一般專案時送來的是空的）。按的是另一顆（開始、先放著）也回原本那件，不替使用者改它。
 //!   這次選了子專案、原本那件不在它底下的不收並說明：回原本那件的話，使用者會以為放進去了。
+//! - 從記下的事開的（`note` 有值）：開好那件之後、提交之前把那條記成開成它（`notes::open_in`），那條已經不在清單上就整筆不寫，
+//!   同一條在兩個分頁各按一次不會多開一件。10 分鐘內重送回原本那件時也記到那件。
 //! - 升級是另開一件統籌、把原本那件收進去，不改原本那件的步驟表：改了會打斷正在跑的 AI。
 //!
 //! 每道檢查拿掉，`tests/store_lane.rs` 都有一支會紅。
 
 use super::*;
 use crate::engine::program::github::issue;
+use crate::store::notes;
 use crate::store::read::{project_in, projects_in};
 use crate::store::writer::insert_job_under;
 use crate::store::{
@@ -113,10 +116,12 @@ fn current(tx: &Connection, table: &str) -> Result<Option<(Snapshot, Frozen)>, S
 }
 
 /// 從網頁開一件。檢查與寫入同一筆交易，任何一項不過什麼都沒寫。
+/// `note` 是從哪一條記下的事開的（網頁〔開成工作〕），一般開的是 `None`。
 pub(in crate::store) fn open_new(
     conn: &mut Connection,
     now: Millis,
     act: &LaneNew,
+    note: Option<i64>,
 ) -> Result<LaneOpened, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let title = one_line("工作名稱", &act.title, TITLE_MAX)?;
@@ -142,6 +147,10 @@ pub(in crate::store) fn open_new(
             ));
         }
         let version = load(&tx, job)?.version;
+        if note.is_some() {
+            note_opened(&tx, now, note, job)?;
+            tx.commit()?;
+        }
         return Ok(LaneOpened {
             job,
             version,
@@ -175,6 +184,7 @@ pub(in crate::store) fn open_new(
         Err(StoreError::ProjectNotReady { why, .. }) => return no(why),
         other => other?,
     };
+    note_opened(&tx, now, note, job)?;
     tx.commit()?;
     Ok(LaneOpened {
         job,
@@ -182,6 +192,22 @@ pub(in crate::store) fn open_new(
         new: true,
         lead: act.parent.zip(lead),
     })
+}
+
+/// 把開工作的那條記下的事記成開成 `job`；不收就換成給使用者看的那句，呼叫的一方不提交、整筆不寫。
+fn note_opened(
+    tx: &Connection,
+    now: Millis,
+    note: Option<i64>,
+    job: JobId,
+) -> Result<(), StoreError> {
+    let Some(n) = note else {
+        return Ok(());
+    };
+    match notes::open_in(tx, now, n, job, By::Web)? {
+        notes::NoteDone::Done(_) => Ok(()),
+        notes::NoteDone::Refused(why) => no(format!("{why}，沒有開")),
+    }
 }
 
 /// 標題會進主分支的提交訊息，GitHub 照著關單。提到單號、不會關的照收。
