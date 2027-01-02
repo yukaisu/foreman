@@ -8,14 +8,14 @@
 //! 2. 已另開：選一樣的回同一件、不多開；那件還在做時選別的不收；那件放棄後又能另開；那件放棄後被〔重新開啟〕另開的仍算同一件，
 //!    巡查替它開的補答不算；那件做完後選一樣的不收、選第三個能開。
 //! 3. 不收的：畫面過期、同一個答案、不在選項、別件的題、不是照建議答的、帶去向的、還沒合併、放棄而沒合併過、
-//!    步驟表改版的工作；什麼都沒寫。〔確定改選〕碰到已合併的也不收。
+//!    步驟表改版的工作、合併後收尾時併進別件的；什麼都沒寫。〔確定改選〕碰到已合併的也不收。
 //! 4. 做完、沒有 PR 的：說明寫「已經做完」、不寫「已經在 main 上」；停在收尾的寫「已經收尾」；合併前改選過的，說明與紀錄寫合併時的答案。
 //! 5. 新那件的標題：太長截原標題那段；選項帶換行壓成一行、太長截選項那段，總長不超過上限。原本那件沒寫風險理由、
 //!    照表會跳過核准計畫的，補「風險照原本那件」那句。
 //!
 //! 保護不到：畫面那一塊與按鈕（面板還沒有「AI 替你決定的」那一塊，另一條線做）；專案不能開、步驟表多要資料的原因
-//! 跟〔重新開啟〕共用同一支（`reopen.rs` 的 `given_now`），在 `store_reopen.rs` 守。併進別件與統籌工作兩道擋走不到：
-//! 併進別件的一定是放棄而沒合併過（先回「放棄」那句），統籌工作沒有 AI 格子會問題；兩道留著是跟〔重新開啟〕共用的同一支。
+//! 跟〔重新開啟〕共用同一支（`reopen.rs` 的 `given_now`），在 `store_reopen.rs` 守。統籌工作那道擋沒在這裡走：內建的統籌表
+//! 沒有會問題的 AI 格子，`where_to` 碰到它回什麼在 `store_picks.rs` 逐列。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -23,7 +23,7 @@ mod web_store;
 
 use foreman::store::said::{Gave, Goes, Said, SaidOption, SaidQuestion};
 use foreman::store::{
-    Act, Actor, Check, JobId, Millis, PrSaid, QuestionWrite, Readable, ReopenAct, Reopening,
+    Act, Actor, Check, JobId, Millis, Move, PrSaid, QuestionWrite, Readable, ReopenAct, Reopening,
     RepickLaterAct, StoreError, Words,
 };
 use foreman_core::criteria::Report;
@@ -288,6 +288,20 @@ fn finish(w: &World, id: JobId) {
         }
     }
     panic!("走了 30 格還沒結束：{:?}", status(w, id));
+}
+
+/// 走到收尾那格在跑（合併那格過了、還沒做完）。
+fn to_wrap(w: &World, id: JobId) {
+    for _ in 0..30 {
+        match status(w, id) {
+            Status::Running { .. } if step(w, id) == "wrap" => return,
+            Status::Ready { .. } => w.event(id, Event::Next, Actor::Program),
+            Status::Running { .. } => pass(w, id),
+            Status::WaitingYou { why: Why::Gate, .. } => approve(w, id),
+            other => panic!("沒走到收尾：{other:?}"),
+        }
+    }
+    panic!("走了 30 格還沒到收尾：{:?}", status(w, id));
 }
 
 /// 合併那關按核准。
@@ -795,6 +809,11 @@ fn option_text_with_newlines_or_too_long_keeps_the_title_one_line() {
             format!("{TITLE}｜改成「全通路 週榜」"),
         ),
         (
+            "看不見的字",
+            "全通路\u{200b}週榜\u{202e}".to_string(),
+            format!("{TITLE}｜改成「全通路 週榜」"),
+        ),
+        (
             "很長",
             "長".repeat(150),
             format!("{TITLE}｜改成「{}…」", "長".repeat(49)),
@@ -814,4 +833,28 @@ fn option_text_with_newlines_or_too_long_keeps_the_title_one_line() {
         assert_eq!(title, want, "{key}");
         assert!(title.chars().count() <= 100, "{key}：{title}");
     }
+}
+
+/// 合併那格過了、收尾時被併進別件：改選不另開，請他到那件改；什麼都沒寫。
+/// 拿掉 `copyable` 的併進別件那道，這支會紅（會另開一件）。
+#[test]
+fn merged_into_another_while_wrapping_is_refused() {
+    let mut w = World::empty("repick_later_merged_into");
+    w.publish(snapshot_of(TABLE, "做一件事"));
+    let into = w.open("留下的", "留下的那件", TABLE, false);
+    let id = w.open("收尾中", TITLE, TABLE, true);
+    to_code(&w, id);
+    let q = ask(&w, id);
+    due(&w, id, q);
+    to_wrap(&w, id);
+    w.exec("UPDATE prs SET state = 'merged' WHERE job_id = ?1", [id]);
+    store_common::move_to(&w.h, id, Move::MergeInto { into }, Actor::Program).unwrap();
+    let same = untouched(&w, id, q);
+    let count = jobs(&w);
+    assert_eq!(
+        refused(repick_later(&w, id, q, "b", "a")),
+        "這件已經併進別件了，要改請到那件改"
+    );
+    assert_eq!(jobs(&w), count);
+    same(&w);
 }

@@ -18,6 +18,7 @@
 //! 測試在 `tests/store_repick_later.rs`；`where_to` 的表在 `tests/store_picks.rs`。
 
 use super::lane::TITLE_MAX;
+use super::leftovers::one_line;
 use super::reopen::{CopyHow, NoCopy, Stop, copy_new, copyable, given_now, kept};
 use super::*;
 use crate::store::codes;
@@ -141,18 +142,14 @@ fn open_in(tx: &Transaction, now: Millis, act: &RepickLaterAct) -> Result<Reopen
 /// 標題裡新選項那段最多幾個字：再長就把原標題整段擠掉，看不出是哪件的重做。
 const PICK_MAX: usize = TITLE_MAX / 2;
 
-/// 新那件的標題：`原標題｜改成「新選項」`，一行、不超過 `TITLE_MAX` 字。選項的換行與連續空白壓成一個空白，
+/// 新那件的標題：`原標題｜改成「新選項」`，一行、不超過 `TITLE_MAX` 字。選項的換行、看不見的字與連續空白壓成一個空白，
 /// 超過 `PICK_MAX` 字截掉加「…」；還放不下就截原標題那段、加「…」。
 fn title_of(title: &str, picked: &str) -> String {
-    let picked = cut(&flat(picked), PICK_MAX);
+    // 選項是 AI 寫的：看不見的字、方向字元先換成空白，再壓成一行（開工作時的標題不收這些字）。
+    let picked = cut(&one_line(&foreman_core::said::plain(picked)), PICK_MAX);
     let tail = format!("｜改成「{picked}」");
     let room = TITLE_MAX.saturating_sub(tail.chars().count());
     format!("{}{tail}", cut(title, room))
-}
-
-/// 換行、tab、連續空白壓成一個空白，去掉頭尾。
-fn flat(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// 超過 `max` 字就留前 `max - 1` 字加「…」。
