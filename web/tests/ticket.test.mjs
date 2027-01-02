@@ -301,7 +301,8 @@ test('run -- <指令>：照指令的結束碼結束', () => {
 const setPsi = (file, percent) => writeFileSync(file, `some avg10=0.00 avg60=${percent} avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n`);
 // 門檻照預設（不帶環境變數）、讀假壓力檔的一份。
 function busyBox(slots, percent, extra = {}) {
-  const b = box(slots, { FOREMAN_TICKET_PSI_MAX: undefined, ...extra });
+  // 排隊上限 30 秒：該發卻沒發時 take 回 1、那條直接紅，不會等滿 30 分鐘。
+  const b = box(slots, { FOREMAN_TICKET_PSI_MAX: undefined, FOREMAN_TICKET_MAX_WAIT: '30', ...extra });
   const psi = join(b.dir, 'psi');
   setPsi(psi, percent);
   b.env.FOREMAN_TICKET_PRESSURE_FILE = psi;
@@ -343,7 +344,7 @@ test('壓力檔不存在、看不懂、門檻設 0：有人拿著牌也照發', 
     ['psi-max 檔設 0', (b) => writeFileSync(join(b.dir, 'psi-max'), '0\n')],
     ['環境變數設 0', (b) => (b.env.FOREMAN_TICKET_PSI_MAX = '0')],
   ]) {
-    const b = busyBox(3, '40.00', { FOREMAN_TICKET_MAX_WAIT: '5' });
+    const b = busyBox(3, '40.00');
     const [a, o2] = [owner(), owner()];
     assert.equal(await take(b, a.pid).done, 0, why);
     change(b);
