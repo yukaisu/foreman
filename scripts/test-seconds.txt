@@ -1,4 +1,4 @@
-最多 403 筆
+最多 384 筆
 crates/foreman/tests/access_watch.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
 crates/foreman/tests/backup_daily.rs	比時間	assert!(Instant::now() < until, "回來了沒收");
 crates/foreman/tests/backup_daily.rs	比時間	assert!(Instant::now() < until, "提醒沒交");
@@ -309,19 +309,6 @@ scripts/web-check-work.mjs	固定睡	const press = async (sel) => { const n = se
 scripts/web-check-work.mjs	固定睡	done: async (n) => { for (let i = 0; i < 100 && (box.sent.length < n || (await page.locator('.res', { hasText: '處理中' }).count())); i++) await page.waitForTimeout(30); await page.waitForTimeout(80); },
 scripts/web-check-work.mjs	固定睡	for (const _ of [1, 2]) { await at.btn(code).click({ force: true }); await page.waitForTimeout(700); }
 scripts/web-check-work.mjs	固定睡	see: async (id) => { await at.off(); await at.unfold(); await page.locator(`#main [data-id="${id}"]`).click(); await page.waitForTimeout(350); },
-scripts/web-check.mjs	固定睡	await a.page.waitForTimeout(300);
-scripts/web-check.mjs	固定睡	await b.page.waitForTimeout(300);
-scripts/web-check.mjs	固定睡	await c.page.waitForTimeout(300);
-scripts/web-check.mjs	固定睡	await gap(a.page);
-scripts/web-check.mjs	固定睡	await gap(c.page);
-scripts/web-check.mjs	固定睡	await gap(page);
-scripts/web-check.mjs	固定睡	await gap(page);
-scripts/web-check.mjs	固定睡	await gap(page);
-scripts/web-check.mjs	固定睡	await gap(page);
-scripts/web-check.mjs	固定睡	await gap(page);
-scripts/web-check.mjs	固定睡	await gap(page);
-scripts/web-check.mjs	固定睡	await gap(page);
-scripts/web-check.mjs	固定睡	await gap(page);
 scripts/web-check.mjs	固定睡	await gap(page);
 scripts/web-check.mjs	固定睡	await gap(page);
 scripts/web-check.mjs	固定睡	await gap(page);
@@ -347,18 +334,13 @@ scripts/web-check.mjs	固定睡	await page.waitForTimeout(150);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(150);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(150);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(150);
-scripts/web-check.mjs	固定睡	await page.waitForTimeout(150);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(200);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(200);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(30);
-scripts/web-check.mjs	固定睡	await page.waitForTimeout(30);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(300);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(300);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(300);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(300);
-scripts/web-check.mjs	固定睡	await page.waitForTimeout(300);
-scripts/web-check.mjs	固定睡	await page.waitForTimeout(300);
-scripts/web-check.mjs	固定睡	await page.waitForTimeout(3200);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(3200);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(400);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(500);
@@ -368,7 +350,6 @@ scripts/web-check.mjs	固定睡	await page.waitForTimeout(500);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(CONFIRM_GAP_MS + 100);
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(Math.max(0, NEXT_QUESTION_MS + 100 - (Date.now() - firstAt)));
 scripts/web-check.mjs	固定睡	await page.waitForTimeout(Math.max(0, NEXT_QUESTION_MS + 100 - (Date.now() - firstAt)));
-scripts/web-check.mjs	固定睡	const tap = async (go) => { await gap(page); await go(); await page.waitForTimeout(100); tops.push(await top()); };
 scripts/web-check.mjs	比時間	await Promise.race([stopped, new Promise((ok) => setTimeout(ok, 2000))]);
 scripts/web-check.mjs	比時間	const timer = setTimeout(() => fail(new Error(`控制程式 10 秒沒印出「網頁：」：${said}`)), 10_000);
 scripts/web-check.mjs	比時間	const timer = setTimeout(() => fail(new Error(`控制程式 10 秒沒印出「網頁：」：${said}`)), 10_000);
