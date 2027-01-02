@@ -39,18 +39,18 @@ use super::spoken::SpokenWrite;
 use super::stall::{self, Acted as StallActed, Key as StallKey, StallWrite};
 use super::talks::{self, TalkWrite};
 use super::{
-    ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
-    BlockWrite, BoardTable, Brief, BriefAct, By, Changed, ChoreDrop, ChoreDropped, DigestOpened,
-    DropTrial, Dropped, DueAct, DueSet, EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId,
-    KeepAct, LaneNew, LaneOpened, LaneWrap, LaneWrapped, Ledger, LedgerAct, LeftoverDone,
-    LeftoverWrite, LoanDone, LoanWrite, LookAct, MainlineDone, MainlineSet, MarkAct, Marked,
-    Millis, MoveAct, NewChild, NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened, Opening,
-    PaceWrite, PickAct, PreventAct, PreventDone, Project, Publish, PublishOutcome, Published,
-    PullDone, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct, Reopening, SeenWrite,
-    SettleAct, Settled, SettledDone, SettledWrite, StoreError, SubprojectDone, SubprojectSet,
-    SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words,
-    apply, probe,
+    ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, ALERT_STALL_FINE, AccountWrite, Act, AlertWrite,
+    Applied, BlockDone, BlockWrite, BoardTable, Brief, BriefAct, By, Changed, ChoreDrop,
+    ChoreDropped, DigestOpened, DropTrial, Dropped, DueAct, DueSet, EditAct, EffectId, GrantAct,
+    HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened, LaneWrap, LaneWrapped, Ledger,
+    LedgerAct, LeftoverDone, LeftoverWrite, LoanDone, LoanWrite, LookAct, MainlineDone,
+    MainlineSet, MarkAct, Marked, Millis, MoveAct, NewChild, NewJob, NoUpgrade, OpenChildren,
+    OpenDigest, Opened, Opening, PaceWrite, PickAct, PreventAct, PreventDone, Project, Publish,
+    PublishOutcome, Published, PullDone, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct,
+    Reopening, SeenWrite, SettleAct, Settled, SettledDone, SettledWrite, StoreError,
+    SubprojectDone, SubprojectSet, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState,
+    TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite,
+    WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -2216,11 +2216,12 @@ fn mark(conn: &mut Connection, act: &MarkAct) -> Result<Marked, StoreError> {
                  ON CONFLICT (id) DO UPDATE SET seen_all_at = ?1",
                 [now],
             )?;
-            // 換模型、還原時另存了提交這兩種提醒看過就收，別種不動（帳號停了、升版沒過要等事情好了才收）。
+            // 換模型、還原時另存了提交、看卡住的訊號報錯滿 3 次這三種提醒看過就收，別種不動（帳號停了、升版沒過要等事情好了才收）。
+            // 報錯那種收掉的時間就是「談過」的記號，之後從 0 重新數（`stall.rs` 的 `since`）。
             // 刻意不處理：提醒剛開、畫面還沒更新的那一瞬間按下，會沒看到就收掉；`job show` 照樣查得到。
             tx.execute(
-                "UPDATE alerts SET cleared_at = ?3 WHERE kind IN (?1, ?2) AND cleared_at IS NULL",
-                params![ALERT_MODEL, ALERT_PUT_BACK, now],
+                "UPDATE alerts SET cleared_at = ?4 WHERE kind IN (?1, ?2, ?3) AND cleared_at IS NULL",
+                params![ALERT_MODEL, ALERT_PUT_BACK, ALERT_STALL_FINE, now],
             )?;
             None
         }

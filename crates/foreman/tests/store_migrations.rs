@@ -364,8 +364,12 @@ const PINNED: &[(&str, &str)] = &[
         "f42b85f88e94b20e5d11074efd46a6e317786f6d8de8fae41aa16277f33c34c2",
     ),
     (
-        "080_settled_board",
-        "3cb06c670b18a7f5a8f311029cae2b7d1462a045f2f31f59033f7748b3f7ada9",
+        "080_stall_misses",
+        "d9248ebf1cc169a46f8c6621eeaea6738e36889a4765c7a5e6b0a5757c524092",
+    ),
+    (
+        "081_settled_board",
+        "b79966bd4888e2f2acb9339dfce8abe5bea0b56e9323f409a2ebca1032f80bc7",
     ),
 ];
 
@@ -514,6 +518,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (78, BUILT_V18),
     (79, BUILT_V18),
     (80, BUILT_V18),
+    (81, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1477,6 +1482,8 @@ fn a_newer_file_is_refused_and_left_alone() {
 /// 換版與改版三張表（`job_switches`、`upgrades`、`upgrade_items`）早就有程式寫，但走一遍要發布新版、判斷、換過去，
 /// 那條路由 `job_switch`、`job_upgrade` 兩支測試走；這裡只要每張表有一列，直接塞。
 /// 剩下的事三張表同樣直接塞，走程式的由 `store_leftovers` 走。
+/// 可能漏抓（`stall_misses`）也直接塞：走程式要多開一件做了 15 分鐘的 AI 格子再放棄，會動到上面每一版的件數與去處；
+/// 走程式的由 `stall_talk` 走。
 const FILL_UNWRITTEN: &str = "
 UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令', issue = 412,
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
@@ -1551,6 +1558,7 @@ INSERT INTO checkups (job_id, run, ran, state, why, at, started_at, tries, fault
   (5, 12, 1, 'gave_up', '舊版記的', 3, 3, 0, NULL);
 INSERT INTO settled_wait VALUES (2, 1, '[]', '{}', 3, 2, 3, NULL),
   (2, 2, '[]', '{}', 5, 4, NULL, NULL);
+INSERT INTO stall_misses VALUES (6, 1, 5, 'cancelled', 1200000, 300000);
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
@@ -2088,7 +2096,7 @@ fn build_sample(db: &Path) -> String {
     // 照建表的先後（重建過的表排在重建那時）：只有指到前面的表，照這個順序塞不會被外鍵擋。
     // `blocks`、`chores` 排最前面：`leftovers` 建得比它們早，指它們的那兩欄是後來加的；它們自己不指別的表。
     // `jobs` 第 45 版整張重建、排到最後，幾乎每張表都指它：拉回 `snapshots` 後面。
-    // `mainline_settled` 第 80 版整張重建，`settled_to` 指它、它只指 `jobs`：排在 `jobs` 後面。
+    // `mainline_settled` 第 81 版整張重建，`settled_to` 指它、它只指 `jobs`：排在 `jobs` 後面。
     let tables: Vec<String> = conn
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
@@ -2340,12 +2348,12 @@ fn rebuilding_jobs_changes_one_check_only() {
     assert!(own.contains("CHECK constraint failed"), "{own}");
 }
 
-/// 第 80 版重建 `mainline_settled`：第 79 版的每一列每一欄照搬、新欄位是空的，`settled_to` 照舊指得到、號碼接著數；
+/// 第 81 版重建 `mainline_settled`：第 80 版的每一列每一欄照搬、新欄位是空的，`settled_to` 照舊指得到、號碼接著數；
 /// 從舊看板抄來的（沒有工作）收得下，兩邊欄位混寫的不收。漏搬一欄、搬錯欄位、檢查條件寫反，這支會紅。
 #[test]
 fn rebuilding_settled_keeps_every_row_and_takes_board_rows() {
     let db = temp_dir("mig-settled-board").join("foreman.db");
-    load_sample_then_upgrade(&db, 79, &MIGRATIONS[..79]);
+    load_sample_then_upgrade(&db, 80, &MIGRATIONS[..80]);
     let mut conn = Connection::open(&db).unwrap();
     // 樣本只有一列、`over` 空、主題與鍵一樣：多塞一列，漏搬 `over`、主題與鍵對調才看得出來。
     let sql = "INSERT INTO mainline_settled (id, job_id, topic, key, body, at, over) \
@@ -2356,7 +2364,7 @@ fn rebuilding_settled_keeps_every_row_and_takes_board_rows() {
     const TO: &str = "SELECT * FROM settled_to ORDER BY id";
     let (old, to) = (dump(&conn, OLD), dump(&conn, TO));
     assert!(!old.is_empty() && !to.is_empty(), "樣本沒有定案");
-    migrate(&mut conn, &MIGRATIONS[..80]).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..81]).unwrap();
     assert_eq!(dump(&conn, OLD), old);
     assert_eq!(dump(&conn, TO), to);
     let blank = "SELECT count(*) FROM mainline_settled WHERE board IS NOT NULL OR source IS NOT NULL \
