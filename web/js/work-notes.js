@@ -3,12 +3,12 @@
 // 一則長什麼樣照格式說明「記下的事」；規則以後端（store/notes.rs）為準，這裡只擋沒寫字（超過字數由後端回不收）。
 // 按完的結果句都寫在最上面同一格（scope 'notes'）：劃掉、拿回來之後那一列會換到別段，寫在列上就跟著不見。
 // 組頭不用 <details>：〔帶我討論〕要跟收合那顆同一列，放進 <summary> 會變成按鈕套按鈕（讀螢幕軟體報錯、點了也會收合）。
-import { fill, h, icon } from './dom.js';
+import { h, icon } from './dom.js';
 import { draft, setDraft } from './act.js';
 import { button, draftSelect, isEnter, rowState, tell, whyLine } from './rows.js';
 import { monthDay } from './text.js';
 import { NOT_YET } from './topbar.js';
-import { toClipboard } from './wrap.js';
+import { copyAndShow, quote as shell, showCopied } from './wrap.js';
 import { canNew, NO_PROJECT, openFromNote } from './work-new.js';
 
 const SCOPE = 'notes';
@@ -32,7 +32,6 @@ const quote = (v) => {
   const s = [...v.replace(/\s+/g, ' ').trim()];
   return s.length > QUOTE_MAX ? `${s.slice(0, QUOTE_MAX).join('')}…` : s.join('');
 };
-const shell = (v) => `'${v.replaceAll("'", "'\\''")}'`;
 
 // 〔帶我討論〕複製的那句，只在這裡組。g 是 noteGroupsOf 的一組；at 是整包的 discuss（{exe, db}），沒給就用 foreman 這個名字。
 // 指令那邊的正本是 crates/foreman/src/cmd_note（`note discuss --project <名>`、`--no-project`、`--db`），
@@ -48,8 +47,6 @@ export function talkLine(g, at) {
 const folds = new Map();
 const more = new Set();
 let seq = 0;
-// 最後一次複製的：{key, text, ok}。剪貼簿只放得下一句，所以只有最後按的那組寫「已複製」。
-let copied = null;
 
 // 照專案分組：[{project, name, items, open}]。組照件數多到少、同數照名字，不分專案（project 是 null）最後；組內新記的在前。
 // open：預設攤開哪一組，是看板正選的那個專案（有那組才算）；選〔全部〕時每組都收著：
@@ -159,37 +156,22 @@ function groupBox(g, ctx, view) {
   ]);
   box.el.dataset.group = g.name;
   talk.box = box;
+  showCopied(box.el);
   return box.el;
-}
-
-// 照 copied 填一格結果字或那句原文。按了之後原地換字、不重畫，剛按的那顆才留著鍵盤焦點；重畫時建好就填。
-function showCopied(el) {
-  const mine = copied?.key === el.dataset.copied ? copied : null;
-  if (el.classList.contains('raw')) {
-    el.hidden = !mine || mine.ok;
-    fill(el, el.hidden ? null : mine.text);
-  } else {
-    el.className = `res${mine ? (mine.ok ? ' ok' : ' bad') : ''}`;
-    fill(el, mine ? (mine.ok ? '已複製，貼到新對話' : '瀏覽器不讓複製，自己選起來') : null);
-  }
 }
 
 // 〔帶我討論〕：acts 放組頭右邊，raw 是複製不了時才出現的那句原文（那組會攤開，看得到它）。
 // B79 是收尾〔帶我討論〕那一顆：只複製、不送後端，所以不受連線、配對影響（always）。
 function talkOf(g, key, ctx) {
   const t = {};
+  const ck = `note:${key}`;
   const onClick = async () => {
-    const text = talkLine(g, ctx.snapshot.discuss);
-    copied = { key, text, ok: await toClipboard(text) };
-    if (!copied.ok && t.box?.inner.hidden) t.box.fold.click();
-    for (const el of document.querySelectorAll('.nt-g [data-copied]')) showCopied(el);
+    const ok = await copyAndShow(ck, talkLine(g, ctx.snapshot.discuss));
+    if (!ok && t.box?.inner.hidden) t.box.fold.click();
   };
   const btn = button(ctx, null, null, 'B79', '帶我討論', { cls: 'line', always: true, attrs: { 'data-k': `note:talk:${key}` }, onClick });
-  const said = h('span', { 'aria-live': 'polite', 'data-copied': key });
-  t.acts = h('div', { class: 'talk' }, said, btn);
-  t.raw = h('code', { class: 'raw', 'data-copied': key });
-  showCopied(said);
-  showCopied(t.raw);
+  t.acts = h('div', { class: 'talk' }, h('span', { 'aria-live': 'polite', 'data-copied': ck }), btn);
+  t.raw = h('code', { class: 'raw', 'data-copied': ck });
   return t;
 }
 

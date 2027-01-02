@@ -232,8 +232,11 @@ fn open_only_takes_notes_still_on_the_list_and_a_job_that_exists() {
         NoteDone::Refused(NoteRefusal::NoSuchNote)
     );
     assert_eq!(w.open_as(a, job), NoteDone::Done(a));
-    // 開過的再記一次不收：同一條在兩個分頁各按一次，第二次不算。
-    assert_eq!(w.open_as(a, job), NoteDone::Refused(NoteRefusal::NotOpen));
+    // 開成別件的不收：同一條在兩個分頁各開一件，第二件不算。同一件重送（斷線重按）照做了、不重寫。
+    let other = w.w.handle().open_job(new_job("另一件")).unwrap();
+    assert_eq!(w.open_as(a, other), NoteDone::Refused(NoteRefusal::NotOpen));
+    w.later(1_000);
+    assert_eq!(w.open_as(a, job), NoteDone::Done(a));
     assert_eq!(w.open_ids(), vec![b], "開成的不該列在清單上");
     assert!(
         !w.dropped().contains(&a),
@@ -242,15 +245,16 @@ fn open_only_takes_notes_still_on_the_list_and_a_job_that_exists() {
     // 開成的拿不回來：拿回來只收劃掉的。
     assert_eq!(w.restore(a), NoteDone::Refused(NoteRefusal::NotDropped));
     let conn = rusqlite::Connection::open(&w.db).unwrap();
-    let row: (String, String, String, i64) = conn
+    let row: (String, String, String, i64, i64) = conn
         .query_row(
-            "SELECT state, closed_by, closed_why, job_id FROM notes WHERE id = ?1",
+            "SELECT state, closed_by, closed_why, job_id, closed_at FROM notes WHERE id = ?1",
             [a],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .unwrap();
     assert_eq!(
-        (row.0.as_str(), row.1.as_str(), row.2.as_str(), row.3),
-        ("opened", "cli", OPENED_WHY, job)
+        (row.0.as_str(), row.1.as_str(), row.2.as_str(), row.3, row.4),
+        ("opened", "cli", OPENED_WHY, job, NOW),
+        "重送不該改寫開成的時間"
     );
 }

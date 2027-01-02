@@ -110,7 +110,6 @@ let now = null; // {view, choices, leads, env}：最近一次重畫拿到的
 let open = null; // 開著的那張：{box, parts, seen, focus}
 let told = null; // 最近一次在開著的表裡畫出來過的結果
 let asking = null; // 〔開成工作〕遇到表裡有別的字：等你選換不換的那條記下的事
-let unlinked = null; // 原本連的那條記下的事送出前就不在清單上了：那條的那句，表上寫明這張會當一般工作送出
 // 打開時已經有的結果，哪些算舊的、不用再寫：成功的，與畫給使用者看過的「沒成功」。
 // 關著的時候才到的「沒成功」要寫出來；送出中的也照寫，結果到了才接得上。
 export const oldResult = (r, shown) => (r?.phase === 'ok' || (r?.phase === 'bad' && r === shown) ? r : null);
@@ -133,7 +132,6 @@ export function openFromNote(n) {
   else {
     form = noteForm(form, n);
     asking = null;
-    unlinked = null;
     if (open) refill();
   }
   if (open) paint();
@@ -156,6 +154,7 @@ function hide() {
 }
 // 自己拿掉，不等瀏覽器晚一拍才來的 close 事件：不然那一拍裡再按入口會沒反應。
 function gone() {
+  asking = null;
   if (!open) return;
   const { box } = open;
   open = null;
@@ -247,25 +246,23 @@ function paint() {
   foot(view, env);
 }
 
-// 表頭下面那行：從哪一條記下的事開的、〔不連這條〕；或表裡有別的字時問換不換；或原本連的那條已經不在清單上。
+// 表頭下面那行：從哪一條記下的事開的、〔不連這條〕；或表裡有別的字時問換不換；或連的那條已經不在清單上。
 function noteLine(view) {
   const notes = Array.isArray(view.snapshot?.notes) ? view.snapshot.notes : null;
   const busy = ['start', 'hold'].some((key) => isPending({ code: 'B92', scope: SCOPE, key }));
-  // 表開著時那條被 AI 處理掉：清掉連結，不然之後每次送出都被退。送出中不清：這一送本來就會讓它離開清單。
-  if (form.note && notes && !busy && !notes.some((n) => n?.id === form.note.id)) {
-    unlinked = form.note.line;
-    form = { ...form, note: null };
-  }
+  // 表開著時那條被別處處理掉（AI 劃掉、另一個分頁開成別件）：不自己拿掉連結，不然接著送出就多開一件；
+  // 照樣連著讓後端整筆退回，這行寫明，要當一般工作送出由你按〔不連這條〕。送出中不算：這一送本來就會讓它離開清單。
+  const missing = Boolean(form.note && notes && !busy && !notes.some((n) => n?.id === form.note.id));
   if (asking && notes && !notes.some((n) => n?.id === asking.id)) asking = null;
+  const unlink = () => act('不連這條', 'unlink', () => { form = { ...form, note: null }; paint(); });
   const act = (label, key, onClick) => h('button', { class: 'btn sm line', type: 'button', 'data-k': `new:note:${key}`, on: { click: onClick } }, label);
   const say = (text, ...acts) => [h('p', {}, text), acts.length ? h('div', { class: 'nw-note-acts' }, acts) : null];
   const line = asking ? say(`表裡還有沒送出的字。要換成「${short(noteForm(form, asking).note.line)}」嗎？`,
-    act('換成這條', 'swap', () => { form = noteForm(form, asking); asking = null; unlinked = null; bad = {}; open.keys = {}; refill(); paint(); }),
+    act('換成這條', 'swap', () => { form = noteForm(form, asking); asking = null; bad = {}; open.keys = {}; refill(); paint(); }),
     act('保留原本的', 'keep', () => { asking = null; paint(); }))
-    : form.note ? say(`這張是從記下的事開的：「${short(form.note.line)}」，送出後它會從清單拿掉`,
-      act('不連這條', 'unlink', () => { form = { ...form, note: null }; paint(); }))
-      : unlinked ? say(`原本連的「${short(unlinked)}」已經不在清單上，這張會當一般工作送出`) : null;
-  once('note', [asking?.id ?? null, form.note?.id ?? null, unlinked], () => fill(open.parts.note, line));
+    : missing ? say(`連的「${short(form.note.line)}」已經不在清單上了，送出會被退回；要當一般工作送出，按〔不連這條〕`, unlink())
+      : form.note ? say(`這張是從記下的事開的：「${short(form.note.line)}」，送出後它會從清單拿掉`, unlink()) : null;
+  once('note', [asking?.id ?? null, form.note?.id ?? null, missing], () => fill(open.parts.note, line));
   open.parts.note.hidden = !line;
 }
 
@@ -303,7 +300,6 @@ function foot(view, env) {
       list: { B92: { can: true } }, scope: SCOPE, key, input: read(start), attrs: { 'data-k': `new:${key}` },
       onOk: (reply) => {
         form = { ...emptyForm(), type: form.type };
-        unlinked = null;
         gone();
         if (Number.isFinite(reply.job?.id)) env.on.open(reply.job.id);
       },

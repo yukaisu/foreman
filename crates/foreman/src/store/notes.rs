@@ -153,6 +153,12 @@ fn state_of(conn: &Connection, note: i64) -> Result<Option<(String, Option<Milli
     Ok(row.optional()?)
 }
 
+/// 開成哪件；沒開成過是 `None`。
+fn opened_as(conn: &Connection, note: i64) -> Result<Option<JobId>, StoreError> {
+    let sql = "SELECT job_id FROM notes WHERE id = ?1";
+    Ok(conn.query_row(sql, [note], |r| r.get(0))?)
+}
+
 fn drop_note(
     conn: &Connection,
     now: Millis,
@@ -189,7 +195,8 @@ fn restore(conn: &Connection, now: Millis, note: i64, by: By) -> Result<NoteDone
     Ok(NoteDone::Done(note))
 }
 
-/// 把還在清單上的一條記成開成 `job` 那件。劃掉的、開過的不收（`NotOpen`），工作不在不收（`NoSuchJob`），都什麼都沒寫。
+/// 把還在清單上的一條記成開成 `job` 那件。劃掉的、開成別件的不收（`NotOpen`），工作不在不收（`NoSuchJob`），都什麼都沒寫。
+/// 早就記成開成同一件的回照做了、不重寫：斷線後重送（網頁 10 分鐘內重送回原本那件、指令經通道逾時重下）不該說「沒有開」。
 /// 不自己開交易：`write` 的 `Open` 與網頁開工作（`lane.rs` 的 `open_new`，開工作與記成開成同一筆）都在交易裡呼叫它。
 pub(super) fn open_in(
     conn: &Connection,
@@ -200,6 +207,9 @@ pub(super) fn open_in(
 ) -> Result<NoteDone, StoreError> {
     match state_of(conn, note)? {
         None => return Ok(NoteDone::Refused(NoteRefusal::NoSuchNote)),
+        Some((state, _)) if state == "opened" && opened_as(conn, note)? == Some(job) => {
+            return Ok(NoteDone::Done(note));
+        }
         Some((state, _)) if state != "open" => return Ok(NoteDone::Refused(NoteRefusal::NotOpen)),
         Some(_) => {}
     }

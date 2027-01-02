@@ -1702,9 +1702,9 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.click('[data-k="note:talk:findmybook"]');
     // 秒數只防卡死：等按鈕旁那句寫出來
-    await page.waitForFunction(() => document.querySelector('.res[data-copied="findmybook"]')?.textContent.includes('已複製'), null, { timeout: 5_000 }).catch(() => {});
+    await page.waitForFunction(() => document.querySelector('.res[data-copied="note:findmybook"]')?.textContent.includes('已複製'), null, { timeout: 5_000 }).catch(() => {});
     const talked = await page.evaluate(() => navigator.clipboard.readText()).catch(() => '');
-    ok((await text('.res[data-copied="findmybook"]')) === '已複製，貼到新對話' && talked.includes("note discuss --project 'findmybook'") && sent.length === 0, `〔帶我討論〕該複製那組那一句、旁邊寫已複製，現在複製「${talked}」`);
+    ok((await text('.res[data-copied="note:findmybook"]')) === '已複製，貼到新對話' && talked.includes("note discuss --project 'findmybook'") && sent.length === 0, `〔帶我討論〕該複製那組那一句、旁邊寫已複製，現在複製「${talked}」`);
     await page.click(`${group('findmybook')} .nt-fold`);
     ok((await expanded('findmybook')) === 'true', '按組頭該攤開那組');
     await look(page, '帶我討論');
@@ -1754,8 +1754,21 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.locator('.drawer[data-other="notes"]').waitFor({ timeout: 5000 }).catch(() => {});
     const nid = Number(await page.locator(`${group('findmybook')} li[data-note]`).first().getAttribute('data-note'));
     const nline = await firstLine('findmybook');
+    // 先從 foreman 那條開、按〔不連這條〕：說明那行不見、字留著；關掉再從 findmybook 那條開，表裡有別的字不直接蓋掉。
+    await page.click(`${group('foreman')} .nt-fold`);
+    const xid = await page.locator(`${group('foreman')} li[data-note]`).first().getAttribute('data-note');
+    const xline = await firstLine('foreman');
+    await page.click(`[data-k="note:open:${xid}"]`);
+    await page.locator('dialog.nw[open]').waitFor({ timeout: 5000 }).catch(() => {});
+    const noteSaid = () => page.locator('.nw-note').evaluate((e) => (e.hidden ? '' : e.textContent)).catch(() => '');
+    ok((await noteSaid()).includes('這張是從記下的事開的') && (await page.inputValue('#nw-title')) === xline, '從 foreman 那條開該填好、寫從記下的事開的');
+    await page.click('[data-k="new:note:unlink"]');
+    ok((await noteSaid()) === '' && (await page.inputValue('#nw-title')) === xline, '按〔不連這條〕說明那行該不見、字留著');
+    await page.click('dialog.nw [aria-label="關閉"]');
     await page.click(`[data-k="note:open:${nid}"]`);
     await page.locator('dialog.nw[open]').waitFor({ timeout: 5000 }).catch(() => {});
+    ok((await noteSaid()).includes('表裡還有沒送出的字') && (await page.inputValue('#nw-title')) === xline, '表裡有別的字時不該蓋掉、要問換不換');
+    await page.click('[data-k="new:note:swap"]');
     ok((await page.inputValue('#nw-title')) === nline && (await page.inputValue('#nw-project')) === 'findmybook' && (await text('.nw-note')).includes('這張是從記下的事開的'), `〔開成工作〕該打開填好那條的表，現在標題「${await page.inputValue('#nw-title').catch(() => '')}」`);
     await page.locator('.nw-type', { hasText: '功能開發' }).click();
     await lookNew(page, r, at, '開成工作', width);
