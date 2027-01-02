@@ -665,6 +665,8 @@ button.crumb{text-decoration:underline;text-decoration-color:var(--edge-3);text-
 .op.opn-o{grid-template-columns:15px minmax(0,1fr);text-align:left;color:inherit;font:inherit;cursor:pointer}
 .op.opn-o span{grid-column:2}
 .op.opn-o em{margin-left:8px}
+.op.opn-o:disabled{cursor:default;opacity:.6}
+.op.opn-o:disabled:hover{border-color:#3A4A58;background:rgba(9,13,18,.22)}
 .op.opn-o:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 .opn-f{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:14px 18px;border-top:1px solid var(--line);font-size:14px}
 .opn-f .go:disabled{opacity:.5;cursor:not-allowed}
