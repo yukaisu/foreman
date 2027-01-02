@@ -23,7 +23,7 @@ use crate::store::facts::{MergeFacts, ReturnedBy};
 use crate::store::read::Reader;
 use crate::store::snap::Side;
 use crate::store::spoken::{self, At, Button, Kind, ticket};
-use crate::store::{JobId, Read, StoreError, ThroughStop};
+use crate::store::{AutoBlocked, JobId, MOST_AUTO, Read, StoreError, ThroughStop};
 use crate::typed::TICKET;
 use crate::web::data;
 use crate::web::press::table::{self, Seen};
@@ -326,6 +326,7 @@ fn fact_lines(f: &MergeFacts) -> Vec<String> {
                 ReturnedBy::You => "使用者退回",
                 ReturnedBy::Retry => "重試",
                 ReturnedBy::Step(name) => name.as_str(),
+                ReturnedBy::Program => "程式自己退回",
             };
             format!("{by} {n} 次")
         });
@@ -354,8 +355,8 @@ fn stop_words(stop: &ThroughStop) -> String {
     match stop {
         ThroughStop::StillTalking(raw) => format!("還有事情沒談定：{}", lines(raw)),
         ThroughStop::NotLatest => "PR 上的不是控制程式最後做出來的那一版".to_string(),
-        ThroughStop::NotReviewed => "最後一次改完之後，還沒有另一個 AI 審過".to_string(),
-        ThroughStop::CriteriaChanged => "審過之後他改了完成條件".to_string(),
+        ThroughStop::NotReviewed(b) => blocked_words("最後一次改完之後，還沒有另一個 AI 審過", *b),
+        ThroughStop::CriteriaChanged(b) => blocked_words("審過之後他改了完成條件", *b),
         ThroughStop::OldTable => "這件照舊的步驟表做，判斷不了該不該先給他看".to_string(),
         ThroughStop::Guarded(file) if file.is_empty() => "改到自動檢查的設定或檢查腳本".to_string(),
         ThroughStop::Guarded(file) => format!("改到自動檢查的設定或檢查腳本：{file}"),
@@ -369,8 +370,17 @@ fn stop_words(stop: &ThroughStop) -> String {
         ThroughStop::Others => "PR 裡有別人推的提交，沒有審過".to_string(),
         ThroughStop::OnlyYou => "改到他指定要自己按〔合併〕的檔".to_string(),
         ThroughStop::JustSettled(raw) => format!("剛談定的事，程式可能還沒照著改：{}", lines(raw)),
-        ThroughStop::WordsWaiting => "他在〔對話〕說的話還沒有 AI 讀到".to_string(),
+        ThroughStop::WordsWaiting(b) => blocked_words("他在〔對話〕說的話還沒有 AI 讀到", *b),
         ThroughStop::Unsorted => "他在〔對話〕說的話 AI 讀過，還沒有人看過談定了沒".to_string(),
+    }
+}
+
+/// 程式會自己退回的那三種，沒退、停下的原因接在後面；畫面那份在 `web/js/text.js` 的 `THROUGH_BLOCKED`。
+fn blocked_words(why: &str, blocked: Option<AutoBlocked>) -> String {
+    match blocked {
+        None => why.to_string(),
+        Some(AutoBlocked::SameRound) => format!("{why}。同一版已經自動退回過一次，這次停下等他"),
+        Some(AutoBlocked::TooMany) => format!("{why}。已經自動退回 {MOST_AUTO} 次，這次停下等他"),
     }
 }
 
