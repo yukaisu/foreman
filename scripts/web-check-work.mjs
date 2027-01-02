@@ -3106,13 +3106,14 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
         ok(JSON.stringify(kid.sent) === '[{"on":true},{"on":false}]', `子工作按〔做到好〕再按〔停〕，共送了 ${JSON.stringify(kid.sent)}`);
       }
       // 過了合併那關才停下、暫停又拉回本週、還沒按開始的（借 trouble 465 的 PR）：說明寫得出原因，按鈕是〔開始〕〔停〕。
+      // 另開一頁：同一頁按過的回應會疊在之後每包上（source.js 的 overlay），改整包蓋不掉；原本首頁那段也是重新載入。
       const { snapshot: tr } = await loadFx('trouble');
-      kid.cur = { ...kid.cur, version: kid.cur.version + 1, state: 'not_started', you: null, pr: tr.jobs.find((j) => j.id === 465).pr, through: { at: kid.cur.changed_at, stopped: { why: 'criteria_changed', raw: null } }, buttons: { B10: { can: true }, B33: { can: true }, B83: { can: true } } };
-      await changed(c.page, c.box);
-      const hc = await held(c.page);
-      ok(hc.why === STOPPED && hc.above && hc.plain && hc.stop === '停' && (await c.page.locator('#drawer [data-button="B33"]').count()) === 1, `停下的子工作寫「${hc.why}」、在按鈕上面 ${hc.above}、正常字色 ${hc.plain}、〔${hc.stop}〕`);
-      ok(!(await look(c.page)).wide, '停下的子工作有橫向捲動');
-      await snap(c.page.locator('#drawer .drawer'), { path: join(out, `work-through-child-stopped-${width}.png`) });
+      const stopped = { ...kid.cur, version: kid.cur.version + 1, state: 'not_started', you: null, pr: tr.jobs.find((j) => j.id === 465).pr, through: { at: kid.cur.changed_at, stopped: { why: 'criteria_changed', raw: null } }, buttons: { B10: { can: true }, B33: { can: true }, B83: { can: true } } };
+      const sc = await twice(b, 'normal', 'B83', (j) => j.id === 421, r, { width, edit: (s) => { s.jobs = s.jobs.map((j) => (j.id !== 421 ? j : stopped)); } });
+      const hc = await held(sc.page);
+      ok(hc.why === STOPPED && hc.above && hc.plain && hc.stop === '停' && (await sc.page.locator('#drawer [data-button="B33"]').count()) === 1, `停下的子工作寫「${hc.why}」、在按鈕上面 ${hc.above}、正常字色 ${hc.plain}、〔${hc.stop}〕`);
+      ok(!(await look(sc.page)).wide, '停下的子工作有橫向捲動');
+      await snap(sc.page.locator('#drawer .drawer'), { path: join(out, `work-through-child-stopped-${width}.png`) });
       // trouble 的 465 掛到 461 底下：照樣寫得出停下的原因。
       const u = await twice(b, 'trouble', 'B83', (j) => j.id === 465, r, { width, edit: (s) => { const j = s.jobs.find((x) => x.id === 465); j.parent = { id: 461, title: '書目頁加上出版社連結' }; } });
       const hu = await held(u.page);
@@ -3185,7 +3186,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       const pg = q.page;
       const foot = () => pg.locator('#drawer .dfoot span.res').allTextContents().then((x) => x.join(''));
       const want2 = async (text, when) => { const got = await foot(); ok(got === text, `複製原文 ${when}：底部寫「${got}」，該是「${text}」`); };
-      const copy2 = async (how) => { await pg.click('#drawer [data-button="B75"]'); await q.redraw(); await q.settle(how); };
+      const copy2 = async (how) => { await (await reveal(pg, 'B75')).click(); await q.redraw(); await q.settle(how); };
       await openJob(pg, 450);
       await copy2('done');
       await want2('已複製原文', '按下後先收到新資料、剪貼簿才回來');
@@ -3194,8 +3195,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       await copy2('fail');
       await want2('複製不了：在上面「原文」那格自己選起來複製', '複製不了、剪貼簿回來前收到新資料');
       // 〔放棄〕按一下開原因框，空著再按一下：不送，寫一句為什麼。之後再複製：按鈕下面那格寫一般字色的「已複製原文」。
-      await pg.click('#drawer [data-button="B23"]');
-      await pg.click('#drawer [data-button="B23"]');
+      await (await showDrop(pg)).click();
+      await (await showDrop(pg)).click();
       await q.redraw();
       ok((await foot()).includes('先寫一句原因再送'), `複製之後又有新的結果：底部寫「${await foot()}」`);
       await copy2('done');
@@ -3284,7 +3285,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       await page.setViewportSize({ width: 1200, height: 900 });
     };
     try {
-      const p = await copying(b, 1200, 'wrap-up', r);
+      // 假資料做完的三件都掛在塊裡，沒有自己一組的：把 601 從塊裡拿出來，它才有〔討論結果〕（原本首頁每件做完的都有）。
+      const p = await copying(b, 1200, 'wrap-up', r, { edit: (x) => { x.wrap_up.done.find((d) => d.job.id === 601).blocks = []; } });
       const { page } = p;
       page.on('request', (q) => { if (q.method() === 'POST' && new URL(q.url()).pathname.endsWith('/api/press') && q.postDataJSON()?.button === 'B81') sent.n++; });
       await page.click('[data-k="entry:wrap"]');
