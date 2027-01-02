@@ -2,7 +2,7 @@
 // 有哪些按鈕、什麼時候按不動、說明句都由 views.js 的 footParts 算（跟原本的首頁同一份），這裡只決定放在哪一堆。
 import { h, icon } from './dom.js';
 import { pressable } from './rules.js';
-import { askedQuestion, GLOBAL_WHY, HELD_BY, monthDay, resumedText, unreadWords, whyText } from './text.js';
+import { askedQuestion, GLOBAL_WHY, HELD_BY, monthDay, resumedText, throughSince, unreadWords, whyText } from './text.js';
 import { draft, resultFor, setDraft } from './act.js';
 import { answerWaits, button, draftSelect, isEnter, modelPick, resultSpan, rowState, tell, throughArea, throughHeld, whyLine } from './rows.js';
 import { dropNotes, loadJob } from './views.js';
@@ -333,7 +333,8 @@ export function renderAct(job, view, tab, env) {
   const others = cut.rest.filter((el) => !has(el, 'btn'));
   const wrap = job.buttons?.B91 ? env.wrapForm?.(job, ctx, rs) ?? null : null;
   if (model || type || cut.rest.length || job.buttons?.B91) {
-    pops.more = [others.filter((el) => !has(el, 'reason')), row(type), row(model), row(buttons), others.filter((el) => has(el, 'reason')), cut.says.rest.map(note), h('div', { 'data-slot': 'wrap' }, wrap)];
+    // 原因框排在按鈕那排上面：浮框貼著底部往上長，排在下面會把按鈕往上推，原地按第二下就按空。
+    pops.more = [others.filter((el) => !has(el, 'reason')), row(type), row(model), others.filter((el) => has(el, 'reason')), row(buttons), cut.says.rest.map(note), h('div', { 'data-slot': 'wrap' }, wrap)];
     // 〔開指揮線〕的輸入框還沒接上、又沒有別的：不畫一個空的〔更多〕。
     if (!model && !type && !cut.rest.length && !wrap) pops.more = null;
   }
@@ -341,7 +342,7 @@ export function renderAct(job, view, tab, env) {
   const toggle = (key, label) => pops[key] && h('button', { class: 'go', type: 'button', 'aria-expanded': String(ui.pop === key), 'data-k': `pop:${key}`, on: { click: () => { const open = ui.pop === key; closePop(); if (!open) ui.pop = key; env.on.redraw(); } } }, label, icon('w-down', ''));
 
   const back = r?.phase === 'ok' && Object.hasOwn(BACK, r.code) ? button(ctx, rs, job, BACK[r.code][0], BACK[r.code][1], { cls: 'line', okText: BACK[r.code][2], attrs: { 'data-option': 'back' } }) : null;
-  const said = rs.res.textContent ? rs.res : null;
+  const said = rs.res.textContent || rs.res.dataset.room ? rs.res : null;
   const from = carried.get(job.id);
   const lane = laneNote(job, ctx.snapshot);
   const all = !ctx.up ? 'offline' : ctx.snapshot.paired !== true ? 'unpaired' : ctx.snapshot.buttons_open !== true ? 'buttons_off' : null;
@@ -353,14 +354,18 @@ export function renderAct(job, view, tab, env) {
     row(whyLine(rs)),
     from !== undefined ? note(`從 ${from} 另開的${job.state === 'not_started' ? '，按〔開始〕才會動' : ''}。`) : null,
     lane ? note(lane) : null,
-    row(said, back), parts.tip?.text ? row(resultSpan(parts.tip)) : null,
+    row(said, back), parts.tip ? row(resultSpan(parts.tip)) : null,
     copied?.id === job.id ? note(copiedText(job, view)) : null,
   ];
   const has1 = flat(above).length;
+  // 做到好開著（或停下）時（跟 throughArea 換成〔停〕用同一個判斷）「做到好中」與〔停〕靠右：子工作一起開始時〔開始〕會消失，留在原位〔停〕會滑到剛才按的那顆上。
+  const thr = through.map((el) => (codeOf(el) ? dress(el, false) : el));
+  // 做到好停下、後端又沒給〔停〕時（暫停、已結束）沒東西可搬，不畫空的靠右框。
+  const thrOn = thr.length > 0 && Boolean(throughSince(job, ctx.tz));
   return h('div', { class: 'dfoot' },
     has1 ? h('div', { class: 'fa' }, above) : null,
     ui.pop ? h('div', { class: `pop p-${ui.pop}`, role: 'group', 'aria-label': { revise: '要求修改', wait: '暫不處理', more: '更多' }[ui.pop] }, pops[ui.pop]) : null,
-    h('div', { class: 'acts' }, main, cut.fields, toggle('revise', '要求修改'), through.map((el) => (codeOf(el) ? dress(el, false) : el)), toggle('wait', '暫不處理'), toggle('more', '更多'),
+    h('div', { class: 'acts' }, main, cut.fields, toggle('revise', '要求修改'), thrOn ? null : thr, toggle('wait', '暫不處理'), toggle('more', '更多'), thrOn ? h('span', { class: 'thr-on' }, thr) : null,
       h('button', { class: 'go end', type: 'button', 'data-k': 'session', on: { click: () => openSession(job, env) } }, icon('w-term', ''), '到編輯器處理')));
 }
 

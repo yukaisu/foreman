@@ -6,7 +6,7 @@
 - 交出去之前跑這幾樣，都過才交：
   - `cargo fmt --all --check`
   - `cargo clippy --workspace --all-targets --locked -- -D warnings`
-  - 改到的測試檔，一次一個：`cargo test --locked -p foreman --test all <檔名>::`（自己編成一支的用 `--test <檔名>`，名單在 `crates/foreman/Cargo.toml`）
+  - 改到的測試檔，一次一個：`cargo test --locked -p foreman --test all <檔名>::`（自己編成一支的用 `--test <檔名>`，名單在 `crates/foreman/Cargo.toml`）；`crates/foreman-core/tests/` 的每個檔都自己編成一支，用 `cargo test --locked -p foreman-core --test <檔名>`
   - 改到 `web/` 時：`node --test web/tests/*.test.mjs`
 - 加了測試檔：在 `scripts/long-tests.mjs` 的 `TESTS` 加一列，寫改到哪些程式才跑它（怎麼寫見 README〈加測試檔〉那段）。沒寫的檢查會紅。
 - 不用跑整套，也不用跑 `scripts/checks.sh`：你交出去之後會自動檢查，紅的會退回來給你。專案公開時跑檢查那一格只查排版和語法，測試在 GitHub 跑；兩邊紅的都會退回來。
@@ -18,7 +18,7 @@
 寫的人自己照做；審程式的人看不到你中間跑了什麼，不審這段。
 
 - 改到一半想知道寫得對不對（型別、借用、少了 `use`），跑 `cargo check --workspace --locked`：只檢查、不產出執行檔，改一行之後幾秒就好，編整套測試要二十秒上下。改到測試檔，或改了測試會用到的函式、型別長什麼樣（名稱、參數、回傳型別、欄位、拿掉 `pub`）時，加 `--all-targets` 連測試一起檢查：會慢一些，最慢跟編測試差不多。
-- 要跑測試時才編測試，只跑要跑的那個檔：`cargo test --locked -p foreman --test all <檔名>::`（自己編成一支的用 `--test <檔名>`，名單在 `crates/foreman/Cargo.toml`）。這道會把合成一支的測試整支編一次（二十秒上下），所以只在真的要跑測試時用；不為了確認語法去編測試：`cargo test --no-run`、`cargo build --tests` 一樣是在編測試，也不用它們確認語法。
+- 要跑測試時才編測試，只跑要跑的那個檔：`cargo test --locked -p foreman --test all <檔名>::`（自己編成一支的用 `--test <檔名>`，名單在 `crates/foreman/Cargo.toml`）；`crates/foreman-core/tests/` 的檔用 `cargo test --locked -p foreman-core --test <檔名>`。`-p foreman --test all` 那道會把合成一支的測試整支編一次（二十秒上下），所以只在真的要跑測試時用；不為了確認語法去編測試：`cargo test --no-run`、`cargo build --tests` 一樣是在編測試，也不用它們確認語法。
 - 指令輸出出現「排號碼牌」是在排隊，不是卡住：這台同時最多 3 件編譯、測試、檢查、截圖，輪到會自己開始（README〈號碼牌：這台同時最多幾件重活〉）。排隊的時間會算進你自己套的 `timeout`，別套太短；要等很久就改用背景跑。
 
 ## 寫 Rust 時
