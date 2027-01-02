@@ -3,6 +3,7 @@
 import { fill, h, icon } from './dom.js';
 import { toClipboard } from './wrap.js';
 import { autoArea, choices, priorityButton, renderAct, reopenRow } from './work-act.js';
+import { opinionBlock } from './work-opinion.js';
 import { COLUMN_NAME as COLUMN, COLUMNS, effort, haltText, kidsLine, leadsShown, visible } from './work-data.js';
 
 const $ = (id) => document.getElementById(id);
@@ -318,7 +319,7 @@ export function renderDrawer(d, it, nav, env, enter) {
     h('div', { class: 'cards' }, h('section', { class: `story${need ? ' mine' : ''}` },
       h('div', { class: 'now-h' }, state({ ...d.status, turn: d.turn }), age(d.age)), h('dl', {}, d.rows.map(line)),
       d.left ? h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'left', on: { click: () => env.on.other('wrap') } }, '看剩下的事')) : null, underBtn(it, env), choices(it.job, env),
-      d.note ? h('div', { class: 'memo', 'data-row': 'note' }, h('span', {}, '備註'), h('p', {}, d.note)) : null), sheet(it.view, it.tab, env)),
+      d.note ? h('div', { class: 'memo', 'data-row': 'note' }, h('span', {}, '備註'), h('p', {}, d.note)) : null), opinionBlock(it.job, it.view, env), sheet(it.view, it.tab, env)),
     renderAct(it.job, it.view, it.tab, env)));
   if (old === String(d.id)) box.querySelector('.cards').scrollTop = top;
 }

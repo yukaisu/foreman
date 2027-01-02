@@ -668,6 +668,7 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
                     | Note::StreamChanged { .. }
                     | Note::TypeChanged { .. }
                     | Note::BriefChanged { .. }
+                    | Note::DigestJoined { .. }
                     | Note::ChildAdded { .. }
                     | Note::AddRefused { .. }
                     | Note::Attached { .. }

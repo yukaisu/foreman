@@ -224,6 +224,90 @@ fn settle_at_end_a_discussion_sorts_a_chat_line_when_concluding() {
     take_common::a_chat_line_is_sorted_at_the_end("topic", "talk");
 }
 
+/// 第 1 版問兩題、回一句、第 2 版只列一題、談完了：面板配的是最新那版，寫結論那格拿到兩版問過的每一題，並寫明沒回的不算同意。
+/// 拿掉巡查填派工單那段（`watch.rs` 的 `asked`），寫結論的題目少了第 1 版的「甲」，這支紅。
+#[test]
+fn concluding_gets_every_question_asked_in_any_version() {
+    let q = |text: &str| {
+        json!({"text": text, "options": [
+            {"key": "yes", "text": "要", "outcome": "開一件", "recommended": true},
+            {"key": "no", "text": "先不做", "outcome": "記下來", "recommended": false},
+        ]})
+    };
+    let mut rig = Rig::new("topic-asked");
+    rig.script(
+        "talk",
+        1,
+        &[&take_common::take_asking(
+            "第一版",
+            &json!([q("甲要不要做？"), q("乙要不要做？")]),
+        )],
+    );
+    rig.script(
+        "talk",
+        2,
+        &[&take_common::take_asking(
+            "第二版",
+            &json!([q("乙要不要做？")]),
+        )],
+    );
+    rig.script("conclude", 1, &[SAVES, &wraps(&[])]);
+    let job = rig.open("topic", "demo");
+    rig.until_look(job);
+    assert!(rig.asked("talk", 1).contains("## 一句結論與要他決定的題"));
+    let shown = &rig.panel(job)["summary"]["opinion"];
+    assert_eq!(shown["questions"].as_array().unwrap().len(), 2, "{shown}");
+    let sent = rig.press(
+        job,
+        "B20",
+        "take_comment",
+        json!({"text": "回你問的題：\n甲要不要做？ → 要\n乙要不要做？ → 沒回（不算同意）"}),
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    rig.until_look(job);
+    let shown = &rig.panel(job)["summary"]["opinion"];
+    assert_eq!(shown["questions"][0]["text"], "乙要不要做？", "{shown}");
+    let done = rig.press(job, "B19", "take_accept", Value::Null);
+    assert_eq!(done["ok"], true, "{done}");
+    rig.until_conclusion(job);
+    let last = rig.asked("conclude", 1);
+    assert!(last.contains("## 這次討論你問過的題"), "{last}");
+    assert!(
+        last.contains("1. 甲要不要做？") && last.contains("2. 乙要不要做？"),
+        "{last}"
+    );
+    assert!(last.contains("他沒回的不算同意"), "{last}");
+}
+
+/// 看法的格式兩輪都不合格（兩個選項都標建議，請補那輪照樣交一樣的）：不照收，停在沒做完那張卡，
+/// 原因寫得出請補過、缺的是看法的哪一題哪裡，〔重試〕從這一格重來。拿掉 `gave::check` 查看法那段，這支紅。
+#[test]
+fn a_bad_opinion_twice_stops_and_says_what_is_missing() {
+    let both = json!([{"text": "甲要不要做？", "options": [
+        {"key": "yes", "text": "要", "outcome": "開一件", "recommended": true},
+        {"key": "no", "text": "先不做", "outcome": "記下來", "recommended": true},
+    ]}]);
+    let mut rig = Rig::new("topic-bad-opinion");
+    rig.script("talk", 1, &[&take_common::take_asking("看法", &both)]);
+    let job = rig.open("topic", "demo");
+    rig.until_it_stops(job);
+    let you = &rig.row(job)["you"];
+    assert_eq!(you["kind"], "failed", "{you}");
+    let raw = you["detail"]["raw"].as_str().unwrap_or_default();
+    assert!(
+        raw.starts_with("請 AI 補過一次還是少了：")
+            && raw.contains(
+                "opinion 的 questions 第 1 題的 recommended 要剛好一個是 true（現在 2 個）"
+            ),
+        "{you}"
+    );
+    assert_eq!(you["detail"]["retry_from"], "想一想、回你", "{you}");
+    assert!(
+        rig.panel(job)["summary"]["opinion"].is_null(),
+        "不合格的看法被存起來給面板畫"
+    );
+}
+
 /// 討論寫結論的 AI 交代談定的事：結論最後列出來，網頁按〔收掉〕才寫進去。
 #[test]
 fn settle_at_close_a_discussion_tells_where_and_closing_writes_it() {
