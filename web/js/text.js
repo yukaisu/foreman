@@ -505,6 +505,9 @@ export function waitsText(w, timeZone, wait = null, yours = 0) {
   if (!w) return '馬上接著走。';
   if (w.leftovers > 0) return `還有 ${w.leftovers} 件剩下的事沒處理${yours > 0 && yours < w.leftovers ? `，其中 ${yours} 件要你決定` : ''}。`;
   if (w.leftovers === -1) return '沒有交過剩下的事清單，要你看過再核准。';
+  // 停在收尾、剩事都處理完、還差交代或還在談（沒交代的要先補，兩種都有時寫這句）。
+  if (w.settled?.left > 0) return `${w.settled.left} 件談定的事還沒交代（${w.settled.first}${w.settled.left > 1 ? '…' : ''}）。`;
+  if (w.settled?.talking > 0) return `還有 ${w.settled.talking} 件還在談（${w.settled.first}${w.settled.talking > 1 ? '…' : ''}）。`;
   const parts = [];
   const jobs = (Array.isArray(w.jobs) ? w.jobs : []).filter((j) => j && typeof j === 'object');
   if (jobs.length) parts.push(`等${jobs.map((j) => `「${typeof j.title === 'string' ? j.title : `#${j.id}`}」`).join('、')}做完`);

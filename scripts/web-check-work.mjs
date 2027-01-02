@@ -59,7 +59,9 @@ function odd(j, now) {
 function expected(s, now) {
   const unreadable = (j) => j.state === 'failed' && j.you?.kind === 'unreadable';
   const stuck = (j) => !Number.isFinite(s.stalled_since) && odd(j, now);
-  const need = (j) => unreadable(j) || (['needs_you', 'failed'].includes(j.state) && !!j.you) || stuck(j);
+  // 停在收尾、談定的事還差交代或還在談的，也算需要你處理（state 是 waiting、you 是 null）。
+  const settled = (j) => j.state === 'waiting' && !!j.waits_for?.settled;
+  const need = (j) => unreadable(j) || (['needs_you', 'failed'].includes(j.state) && !!j.you) || settled(j) || stuck(j);
   const over = (j) => !unreadable(j) && (['done', 'dropped'].includes(j.place) || j.state === 'finished');
   // 新的：停下等你、還沒看過這一輪的（看過＝這件的 seen_at 與整包的 last_seen_all_at 較晚那個晚於開始等你的時間）；
   // 開好沒人動過（沒搬來、去處沒換過）、也還沒看過的也算。看過還沒回：停下等你、看過了的。

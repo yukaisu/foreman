@@ -399,7 +399,7 @@
           "sub": null, "stream": "找書", "moved_from": null, "kind": "work", "parent": null, "children": null, "created_at": 1796436000000, "place": "this_week", "place_since": 1796608800000,
           "state": "waiting",
           "you": null,
-          "waits_for": {"jobs": [], "until": null, "leftovers": 1},
+          "waits_for": {"jobs": [], "until": null, "leftovers": 1, "settled": null},
           "ai": {"running": false, "last_output_at": 1796777400000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null, "step": null},
           "snooze": null,
           "progress": {"track": "work", "at": 2}, "card": null, "pr": {"number": 268, "state": "merged", "url": "https://github.com/example/findmybook/pull/268", "others": [], "local_only": false}, "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "label_pass": null, "words": [], "talking": [], "held": [], "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null, "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [], "goal": null, "review_pick": null,

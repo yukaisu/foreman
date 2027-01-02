@@ -203,6 +203,13 @@ pub(super) struct Close {
     returned: Option<String>,
 }
 
+impl Close {
+    /// 收尾哪一次執行、收成哪一種。
+    pub(super) fn ended(&self) -> (u64, &'static str) {
+        (self.run, self.result)
+    }
+}
+
 /// 這次寫入要記的歷史、要做的事、要收尾的執行。`apply`、`move_job`、開工作三處都經 `record` 寫。
 pub(super) struct Trail<'a> {
     pub(super) notes: &'a [Note],
@@ -1880,6 +1887,9 @@ fn write(
         close: &c.close,
     };
     record(tx, job, version, now, actor.by(), &trail)?;
+    // 你親手停掉有人看的 AI 格子、做了 15 分鐘以上、沒被判過卡住：同一筆記一筆可能漏抓（條件全在 `note_miss`）。
+    // 跟停掉同一筆：寫入被拒（版本號對不上）就一起不算。
+    super::stall::note_miss(tx, now, job, actor, &trail)?;
     // 工作結束了：記它答過以後怎麼防沒有、結掉從「避免再犯」開成的那一筆。每條會結束的路都經過這裡。
     // 拿掉 tests/prevent_owed.rs 會紅。
     if let Some(state) =

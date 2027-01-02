@@ -170,6 +170,12 @@ test('在等什麼：等工作、等時間、兩樣都有、都沒有', () => {
   assert.equal(waitsText({ jobs: [], until: null, leftovers: 5 }, TZ, null, 2), '還有 5 件剩下的事沒處理，其中 2 件要你決定。');
   assert.equal(waitsText({ jobs: [], until: null, leftovers: 2 }, TZ, null, 2), '還有 2 件剩下的事沒處理。', '全部都是就不重複寫');
   assert.equal(waitsText({ jobs: [], until: null, leftovers: -1 }, TZ), '沒有交過剩下的事清單，要你看過再核准。');
+  const settled = (o) => ({ jobs: [], until: null, leftovers: null, settled: { left: 0, talking: 0, first: '庫存只顯示有或沒有', ...o } });
+  assert.equal(waitsText(settled({ left: 1 }), TZ), '1 件談定的事還沒交代（庫存只顯示有或沒有）。');
+  assert.equal(waitsText(settled({ left: 3 }), TZ), '3 件談定的事還沒交代（庫存只顯示有或沒有…）。');
+  assert.equal(waitsText(settled({ talking: 1 }), TZ), '還有 1 件還在談（庫存只顯示有或沒有）。');
+  assert.equal(waitsText(settled({ talking: 2 }), TZ), '還有 2 件還在談（庫存只顯示有或沒有…）。');
+  assert.equal(waitsText(settled({ left: 1, talking: 2 }), TZ), '1 件談定的事還沒交代（庫存只顯示有或沒有）。', '兩種都有寫沒交代那句');
   assert.equal(waitsText({ jobs: [{ id: 1, title: 'A' }], until: null, leftovers: null }, TZ), '等「A」做完。');
 });
 

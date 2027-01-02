@@ -346,8 +346,8 @@ fn step_of(r: &Readable, side: &Side) -> Value {
                 |at| json!({"kind": "start", "action": null, "since": Some(at).filter(|a| *a > 0)}),
             );
         }
-        // 停在收尾：剩下的事集中在〔收尾〕那區談，沒有 `you`；清單收完、還有話沒談定時 `waits_for` 也是 null，
-        // 面板要靠這個認出它在等你談完，不然會當成沒人在動。剩事都處理完（`Open(0)`）的照理在收掉最後一件的
+        // 停在收尾：剩下的事集中在〔收尾〕那區談，沒有 `you`；清單收完、還有話沒談定時細節在 `waits_for.settled`，
+        // 這裡標出它在等你談完，不然會當成沒人在動。剩事都處理完（`Open(0)`）的照理在收掉最後一件的
         // 同一筆寫入就結束收尾，還留著就是漏接，不算在等你：給 null，照停多久標異常。
         Status::WaitingYou {
             why: Why::WrapUp, ..
@@ -657,20 +657,16 @@ fn send_back_name(s: &Seen, r: &Readable) -> Option<String> {
 }
 
 /// 在等什麼：只有還沒開始走的才算在等（按過〔照樣開始〕的就不等了，等的那幾件可能還沒結束）。
-/// 停在收尾的寫剩下的事還有幾件（沒交過清單是 -1）；都處理完還停著的不在本週或沒按開始，那兩組有自己的字。
+/// 停在收尾的寫剩下的事還有幾件（沒交過清單是 -1），都處理完還差交代或還在談的寫 `settled`（`WrapUp::waits`）；
+/// 都處理完還停著的不在本週或沒按開始，那兩組有自己的字。
 /// 放著等日期、等別件的照那一筆寫；等外部、等通知的字在 `card.wait`，這裡是空的。
 fn waits_for(r: &Readable, side: &Side, heads: &BTreeMap<JobId, Head>, now: Millis) -> Value {
     if let Some(w) = side.parked() {
         let (_, until, job) = w.on.parts();
         return waiting_on(job.as_slice(), until, heads, now);
     }
-    let leftovers = match &r.wrap_up {
-        Some(WrapUp::NoList) => Some(-1),
-        Some(WrapUp::Open(n)) if *n > 0 => Some(*n),
-        Some(WrapUp::Open(_) | WrapUp::Settled(_)) | None => None,
-    };
-    if leftovers.is_some() {
-        return json!({"jobs": [], "until": null, "leftovers": leftovers});
+    if let Some(w) = r.wrap_up.as_ref().and_then(WrapUp::waits) {
+        return w;
     }
     let before_start = matches!(
         r.row.job.status,
@@ -702,5 +698,5 @@ fn waiting_on(
     if jobs.is_empty() && until.is_none() {
         return Value::Null;
     }
-    json!({"jobs": jobs, "until": until, "leftovers": null})
+    json!({"jobs": jobs, "until": until, "leftovers": null, "settled": null})
 }

@@ -2083,6 +2083,10 @@ pub const ALERT_TIMER: &str = "timer";
 /// 這台電腦多了你沒認過的登入鑰匙、開機自動執行，或看不出來（`access.rs`）：`subject` 是 `access::Spot::name`，一處一則；
 /// 還沒認過、認得的名單讀不懂、檢查卡住共用一則、是空字串。刪掉、認了、讀得到了就收掉。
 pub const ALERT_ACCESS: &str = "access";
+/// 同一種「看 AI 有沒有卡住」的訊號滿 3 件不同的執行看完都說沒卡住（`store/stall.rs` 的 `talk`）：`subject` 是訊號種類
+/// （`stall::Ring::as_str`），一種一則，原文附那幾件與同一段時間可能漏抓的。你按〔全部看過〕就收掉，收掉的時間就是「談過」，
+/// 之後從 0 重新數。程式不自己改標準。
+pub const ALERT_STALL_FINE: &str = "stall_fine";
 /// 送不出去的提醒最多開幾天（毫秒）。
 pub const HELD_ALERT_KEEP: Millis = 7 * 24 * 60 * 60 * 1000;
 
