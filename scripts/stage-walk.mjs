@@ -418,7 +418,7 @@ try {
     await press('#panel button[data-button="B23"]', '〔放棄〕', `測試環境驗收 ${SMALL} 看完了`);
     await until('放棄', (x) => x.place === 'dropped', 2 * MIN);
     if (SMALL !== 'ci') return;
-    // 放棄的收尾會把沒推的推上去保存；改到 .github/ 的不能推。等收尾寫出結果再查，太早查一定查不到。
+    // 放棄的收尾只有你看得到的專案才把沒推的推上去保存，其他的存成這台的檔；playground 是公開專案，所以會存這台、不推。等收尾寫出結果再查，太早查一定查不到。
     let line = null;
     for (const t = Date.now(); !line && Date.now() - t < 3 * MIN; await page.waitForTimeout(3000)) {
       line = (await foreman('job', 'show', String(id))).split('\n').find((l) => l.startsWith('放棄後收尾') && !/等下一輪收|正在收/.test(l)) ?? null;

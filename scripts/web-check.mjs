@@ -4035,7 +4035,7 @@ async function checkWaysOut(page, width) {
   await again();
   const doing = await see(458, '6-working', {
     labels: '暫停、放棄', blue: '',
-    notes: ['〔暫停〕：AI 停下來，做到一半的留著，移到左欄「暫停」；之後按〔繼續〕再按〔開始〕，從這一步重新做。', '放棄會關掉 PR，資料夾留一天才刪。沒做完的程式碼會先推到 GitHub 的分支。', ASK],
+    notes: ['〔暫停〕：AI 停下來，做到一半的留著，移到左欄「暫停」；之後按〔繼續〕再按〔開始〕，從這一步重新做。', '放棄會關掉 PR，資料夾留一天才刪。沒做完的程式碼會先存好：只有你看得到的專案存在 GitHub，其他的只存這台電腦。', ASK],
   });
   if (doing) {
     await page.click(`${foot} button[data-button="B22"]`);
