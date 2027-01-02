@@ -205,18 +205,23 @@ pub const GONE: &str = "步驟換過了，請直接在〔對話〕說";
 pub const OTHER: &str = "AI 正在等你答另一題，先答那題再改";
 pub const NEWER: &str = "這題 AI 後來又問了一次，改最新那筆";
 
-/// 這件裡有同一句題目、較新的一列：較舊那列不能再改（改了也沒人讀），畫面不畫、寫入不收（`apply.rs` 的 `repick_at` 先問這支）。
+/// 「同一句題目有較新、而且答了的一列」（表名要叫 `q`）：`superseded`、`for_order`、合併卡（`facts.rs` 的 `defaulted`）共用，
+/// 三處對「較新的列」說法才一致。不算還沒答的：還在等的那列輪不到改舊的（`where_to` 會說先答那題），
+/// 永遠不會答的（那次執行停了、移出本週）不該讓舊答案卡住、派工單也要照舊列舊的
+/// （拿掉 `n.answer IS NOT NULL` `tests/store_picks.rs`「還沒答的新一列不蓋掉舊的」會紅）。
+pub(super) const NEWER_ANSWERED: &str = "EXISTS (SELECT 1 FROM questions n WHERE n.job_id = q.job_id \
+     AND n.question = q.question AND n.id > q.id AND n.answer IS NOT NULL)";
+
+/// 這件裡有同一句題目、較新而且答了的一列：較舊那列不能再改（改了也沒人讀），畫面不畫、寫入不收（`apply.rs` 的 `repick_at` 先問這支）。
 pub(super) fn superseded(
     conn: &Connection,
     job: super::JobId,
     id: i64,
 ) -> Result<bool, StoreError> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM questions q JOIN questions n ON n.job_id = q.job_id AND n.question = q.question \
-         AND n.id > q.id WHERE q.id = ?1 AND q.job_id = ?2)",
-        rusqlite::params![id, job],
-        |r| r.get(0),
-    )?)
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM questions q WHERE q.id = ?1 AND q.job_id = ?2 AND {NEWER_ANSWERED})"
+    );
+    Ok(conn.query_row(&sql, rusqlite::params![id, job], |r| r.get(0))?)
 }
 
 /// 照預設答掉（或改選過）的一題，現在改選的話工作怎麼走。畫面（要不要畫〔改選〕、寫什麼原因）與寫入（`apply.rs` 的 `repick`）
@@ -292,22 +297,21 @@ pub fn where_to(now: &Now, q_step: usize, q_run: u64) -> Can {
 
 /// 這件 AI 先替使用者選的題（到期或當場照建議答掉的、沿用使用者之前選的、之後改選過的），照問的順序，給派工單「AI 先替使用者選的」那段。
 /// 第 `step` 格第 `entry` 次進格問的不列：那幾題在「你問過的題」那段（`Reader::answered_in`）。
-/// 同一句題目只列最新那列：AI 後來又問了一次的，之前那列不能再改、答案也以新的為準。
+/// 同一句題目只列最新那列（`NEWER_ANSWERED`）：AI 後來又問了一次、也答了的，之前那列不能再改、答案也以新的為準。
 pub(super) fn for_order(
     conn: &Connection,
     job: super::JobId,
     step: usize,
     entry: u32,
 ) -> Result<Vec<Picked>, StoreError> {
-    let mut stmt = conn.prepare(
-        "SELECT q.question, q.options, q.answer, q.was, q.kept_from IS NOT NULL AND q.was IS NULL FROM questions q \
+    let mut stmt = conn.prepare(&format!(
+        "SELECT q.question, q.options, q.answer, q.was, q.kept_from IS NOT NULL FROM questions q \
          LEFT JOIN runs r ON r.job_id = q.job_id AND r.run = q.run \
          WHERE q.job_id = ?1 AND q.answer IS NOT NULL \
          AND (q.answered_as = 'default' OR q.was IS NOT NULL OR q.kept_from IS NOT NULL) \
          AND NOT (coalesce(r.step, -1) = ?2 AND coalesce(r.entry, -1) = ?3) \
-         AND NOT EXISTS (SELECT 1 FROM questions n WHERE n.job_id = q.job_id AND n.question = q.question AND n.id > q.id) \
-         ORDER BY q.id",
-    )?;
+         AND NOT {NEWER_ANSWERED} ORDER BY q.id"
+    ))?;
     let step = super::apply::sql_int(step)?;
     let rows = stmt.query_map(rusqlite::params![job, step, entry], |r| {
         Ok((

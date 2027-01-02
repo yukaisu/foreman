@@ -290,7 +290,8 @@ pub struct Answered {
 }
 
 /// AI 先替使用者選的一題（到期或當場照建議答掉的、沿用使用者之前選的，或之後改選過的）：每個 AI 格子的派工單都帶（`worker/parts.rs` 的 `push_picks`）。
-/// `picked` 是現在那個答案的字；`was` 有值是使用者改選過，寫原本 AI 建議的那個字；`kept` 是沿用使用者之前選的、之後沒改過。
+/// `picked` 是現在那個答案的字；`was` 有值是使用者改選過，寫這列原本的答案（照建議答的是 AI 建議的字，沿用的是他之前選的字）；
+/// `kept` 是這列原本沿用使用者之前選的（之後改選過也是）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Picked {
     pub text: String,

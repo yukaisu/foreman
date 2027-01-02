@@ -929,6 +929,19 @@ fn picks_are_printed_after_the_answers() {
             was: None,
             kept: true,
         },
+        // 沿用的題改選過：原本是使用者之前選的，不寫成 AI 的建議。
+        Picked {
+            text: "書名要不要加副標".to_string(),
+            picked: "不加".to_string(),
+            was: Some("加".to_string()),
+            kept: true,
+        },
+        Picked {
+            text: "作者要不要列譯者".to_string(),
+            picked: "列".to_string(),
+            was: Some("列".to_string()),
+            kept: true,
+        },
     ];
     let text = prompt_text(&o);
     has(
@@ -939,6 +952,8 @@ fn picks_are_printed_after_the_answers() {
             "- 排序放第幾個 → 放第二個（照建議，使用者還沒改）\n",
             "- 要不要附封面 → 要（使用者改選過，最後選回你原本的建議）\n",
             "- 「暢銷」要不要算預購 → 不算（沿用使用者之前選的）\n",
+            "- 書名要不要加副標 → 不加（使用者改選的，原本沿用他之前選的「加」）\n",
+            "- 作者要不要列譯者 → 列（使用者改選過，最後選回他之前選的）\n",
             "使用者改選過的照他選的做，不要再問同一題",
         ],
     );

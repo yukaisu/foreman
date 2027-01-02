@@ -271,12 +271,12 @@ impl Reader {
     }
 
     fn defaulted(&self, row: &JobRow) -> Result<Vec<(String, String)>, StoreError> {
-        let mut stmt = self.conn.prepare(
-            // 同一句題目只看最新那列：AI 重問、都照建議答的只列一次；最新那列是你選的或沿用你的，整題不列。
+        // 同一句題目只看最新那列（`picks::NEWER_ANSWERED`）：AI 重問、都照建議答的只列一次；最新那列是你選的或沿用你的，整題不列。
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT question, answer, coalesce(options, '[]') FROM questions q \
-             WHERE job_id = ?1 AND answered_as = 'default' AND NOT EXISTS (SELECT 1 FROM questions n \
-             WHERE n.job_id = q.job_id AND n.question = q.question AND n.id > q.id AND n.answer IS NOT NULL) ORDER BY id",
-        )?;
+             WHERE job_id = ?1 AND answered_as = 'default' AND NOT {} ORDER BY id",
+            super::picks::NEWER_ANSWERED
+        ))?;
         let rows = stmt
             .query_map([row.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<Vec<(String, String, String)>, _>>()?;

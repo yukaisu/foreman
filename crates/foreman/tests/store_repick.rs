@@ -10,6 +10,7 @@
 //! 6. 改選過的同一題 AI 又問：照你改選的答（沿用），另一題照建議答。
 //! 7. 接手看的「你說過的話」與合併前那段都收到「問「…」，答「…」」。
 //! 8. 派工單「AI 先替使用者選的」那段讀到的：照建議的、改選過的；問那題那次進格的不列。
+//! 9. 改選沿用你之前選的那題：給 AI 的那句與派工單那段不把你之前選的寫成 AI 的建議。
 //!
 //! 保護不到：那段印成什麼字（`prompt_parts.rs`）、真的走一遍時每一格都帶（`picks_flow.rs`）；畫面（這張還沒有，面板與〔改選〕按鈕另一張做，測試跟著放 `web/tests/`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -616,6 +617,96 @@ fn the_same_question_asked_again_after_a_repick_keeps_your_pick() {
         "兩題都答掉，AI 接著做：{:?}",
         status(&w, id)
     );
+}
+
+/// 沿用你之前選的那題再改選：給 AI 的那句寫「原本沿用他之前選的」與 AI 真正的建議，派工單那段也分開寫；
+/// 不把你之前選的當成 AI 的建議（拿掉 `repickable` 讀 `default_answer`、改回讀 `coalesce(was, answer)` 會紅）。
+#[test]
+fn repicking_a_kept_answer_does_not_call_it_the_ai_suggestion() {
+    use foreman::store::said::Picked;
+    let mut w = World::empty("repick_kept");
+    let (id, q) = asked(&mut w, "改沿用的", None, "review");
+    repick(&w, id, q, "b", "a").unwrap();
+    go(&w, id, "code");
+    let kept = ask(&w, id, vec![question("「暢銷」照哪一個榜算？", None)])[0];
+    assert_eq!(row(&w, kept).0, "b", "沿用你改選的 b");
+    // 這一格「你問過的題」那段（`answered_in`）：沿用的記 kept，改選之後記 chosen（拿掉那句 SQL 的兩支 `CASE` 會紅）。
+    let how_now = |w: &World| -> Option<String> {
+        let sql = "SELECT r.entry FROM runs r JOIN questions q ON q.job_id = r.job_id AND q.run = r.run WHERE q.id = ?1";
+        let entry: u32 = w.sql.query_row(sql, [kept], |r| r.get(0)).unwrap();
+        let answered = w.reader.answered_in(id, CODE, entry).unwrap();
+        answered.last().map(|a| a.how.clone())
+    };
+    assert_eq!(how_now(&w).as_deref(), Some(foreman::store::HOW_KEPT));
+    let said = |w: &World| -> String {
+        let feedback = now(w, id).row.job.feedback;
+        (feedback.iter().find(|f| f.from == CODE))
+            .map(|f| f.reason.clone())
+            .unwrap_or_default()
+    };
+
+    // AI 建議 a、沿用的是 b：改成 a 時，原本那個寫成沿用的 b，建議寫 a。
+    repick(&w, id, kept, "a", "b").unwrap();
+    let text = said(&w);
+    assert!(
+        text.contains("原本沿用他之前選的「選 b」，你的建議是「選 a」"),
+        "{text}"
+    );
+    assert!(!text.contains("原本照你的建議是「選 b」"), "{text}");
+    assert_eq!(how_now(&w).as_deref(), Some("chosen"));
+
+    // 再改回 b：寫改回他之前選的，不寫改回你原本的建議。
+    repick(&w, id, kept, "b", "a").unwrap();
+    let text = said(&w);
+    assert!(text.contains("改回他之前選的「選 b」"), "{text}");
+    assert!(!text.contains("改回你原本建議的"), "{text}");
+
+    // 走到審程式那格：派工單那段列最新那列（沿用、改選過、最後選回 b），較舊那列不列。
+    go(&w, id, "review");
+    let sql = "SELECT entry FROM runs WHERE job_id = ?1 AND run = ?2";
+    let run = i64::try_from(w.run(id)).unwrap();
+    let entry: u32 = w.sql.query_row(sql, (id, run), |r| r.get(0)).unwrap();
+    let listed = w.reader.picks_for_order(id, 3, entry).unwrap();
+    let expect = Picked {
+        text: "「暢銷」照哪一個榜算？".to_string(),
+        picked: "選 b".to_string(),
+        was: Some("選 b".to_string()),
+        kept: true,
+    };
+    assert_eq!(listed, [expect]);
+}
+
+/// 派工單「AI 先替使用者選的」那段讀的：照建議的列「還沒改」，改選過的帶原本的字；問那題的那一格同一次進格不列
+/// （那幾題在「你問過的題」那段；拿掉 `picks::for_order` 排除同一次進格那句會紅）。
+#[test]
+fn orders_list_what_the_ai_picked() {
+    use foreman::store::said::Picked;
+    let mut w = World::empty("repick_order");
+    let (id, q) = asked(&mut w, "派工單", None, "review");
+    let entry = |w: &World, id: JobId| -> u32 {
+        let sql = "SELECT entry FROM runs WHERE job_id = ?1 AND run = ?2";
+        let run = i64::try_from(w.run(id)).unwrap();
+        w.sql.query_row(sql, (id, run), |r| r.get(0)).unwrap()
+    };
+    let text = "「暢銷」照哪一個榜算？".to_string();
+    let review = w.reader.picks_for_order(id, 3, entry(&w, id)).unwrap();
+    let first = Picked {
+        text: text.clone(),
+        picked: "選 a".to_string(),
+        was: None,
+        kept: false,
+    };
+    assert_eq!(review, [first]);
+    assert!(w.reader.picks_for_order(id, CODE, 1).unwrap().is_empty());
+    repick(&w, id, q, "b", "a").unwrap();
+    let again = w.reader.picks_for_order(id, CODE, entry(&w, id)).unwrap();
+    let changed = Picked {
+        text,
+        picked: "選 b".to_string(),
+        was: Some("選 a".to_string()),
+        kept: false,
+    };
+    assert_eq!(again, [changed]);
 }
 
 /// 接手看的「你說過的話」收到改選那句，記成網頁按的；照預設答的那次不算。拿掉 `repick` 的 `how: "chosen"` 會紅。

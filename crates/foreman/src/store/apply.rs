@@ -2288,7 +2288,7 @@ fn write_asked(
             how,
             text: None,
         };
-        match answer(tx, now, &a) {
+        match record_answer(tx, now, &a) {
             Ok(_) => {}
             // 被拒（例如選到帶去向的選項）時什麼都沒寫：這題改成一直等你，交題目照收（工人收到拒絕不會重送，整筆失敗題目會丟）。
             // 只在那一列還沒答時改：答案已經寫進去才出錯的照樣往外丟，不留答了卻沒人叫 AI 的題。
@@ -2386,12 +2386,23 @@ fn open_now(tx: &Transaction, job: JobId, id: i64) -> Result<(QuestionAt, Loaded
     }
 }
 
-/// 答一題。網頁〔選項〕到時送出、巡查到期照預設、交題目當下程式答（`write_asked`）、測試直接答都走這裡；先驗後寫在同一筆交易。
+/// 答一題。網頁〔選項〕到時送出、巡查到期照預設、命令列、測試直接答都走這裡；交題目當下程式答（`write_asked`）走 `record_answer`，
+/// 驗與寫是同一套（在 `record_answer`）；先驗後寫在同一筆交易。
 /// 驗：還沒答、是這件現在這次執行問的、`key` 在選項裡、（人按的）題目原文沒變。
 /// 寫：答案、怎麼答的、誰、何時；版本號加一、歷史一筆 `QuestionAnswered`。這次執行的題全答完，
 /// 同一筆送 `Event::Answered`（同一格換編號、叫 AI 接著做）——「全答完才叫 AI」只在這裡判，
 /// 從哪個入口答都一樣（拿掉判斷 tests/store_questions.rs「答一題不叫 AI」會紅）。
 fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreError> {
+    // 交題目當下由程式答的兩種只由 `write_asked` 送（它叫 `record_answer`）：從別的入口送進來的不收，
+    // `auto_at` 才只標真的當場答掉的題。擋在這裡，網頁 10 秒〔選項〕到時送出、巡查到期、命令列都經過。
+    if matches!(a.how, AnswerHow::Auto | AnswerHow::Kept { .. }) {
+        return Err(StoreError::Refused(Refusal::NotNow));
+    }
+    record_answer(tx, now, a)
+}
+
+/// `answer` 的本體，不擋怎麼答的：只有 `write_asked`（交題目當下程式答）直接叫，其他入口都走 `answer`。
+fn record_answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreError> {
     let not_now = || StoreError::Refused(Refusal::NotNow);
     let (q, row) = open_now(tx, a.job, a.question)?;
     if a.text.as_ref().is_some_and(|t| *t != q.text) {
@@ -2480,14 +2491,19 @@ struct Repickable {
     options: Vec<SaidOption>,
     answer: String,
     redo: Option<String>,
-    /// AI 原本建議的 key：改選過的是 `was`，還沒改過的就是現在的答案。
+    /// AI 原本建議的 key（`default_answer`）：沿用你之前選的那題，原本的答案不是 AI 的建議，不能拿 `was` 或答案當。
     ai: String,
+    /// 這列原本的答案：改選過的是 `was`，還沒改過的就是現在的答案。
+    first: String,
+    /// 這列原本是沿用你之前選的（`kept_from` 有值；改選過也照樣是）。
+    kept: bool,
 }
 
 fn repickable(tx: &Transaction, job: JobId, id: i64) -> Result<Option<Repickable>, StoreError> {
     let row = tx
         .query_row(
-            "SELECT run, question, coalesce(options, '[]'), answer, redo, coalesce(was, answer) FROM questions \
+            "SELECT run, question, coalesce(options, '[]'), answer, redo, default_answer, coalesce(was, answer), \
+             kept_from IS NOT NULL FROM questions \
              WHERE id = ?1 AND job_id = ?2 AND answer IS NOT NULL \
              AND (answered_by = 'program' OR was IS NOT NULL)",
             params![id, job],
@@ -2499,11 +2515,13 @@ fn repickable(tx: &Transaction, job: JobId, id: i64) -> Result<Option<Repickable
                     r.get::<_, String>(3)?,
                     r.get::<_, Option<String>>(4)?,
                     r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, bool>(7)?,
                 ))
             },
         )
         .optional()?;
-    let Some((run, text, options, answer, redo, ai)) = row else {
+    let Some((run, text, options, answer, redo, ai, first, kept)) = row else {
         return Ok(None);
     };
     Ok(Some(Repickable {
@@ -2513,6 +2531,8 @@ fn repickable(tx: &Transaction, job: JobId, id: i64) -> Result<Option<Repickable
         answer,
         redo,
         ai,
+        first,
+        kept,
     }))
 }
 
@@ -2563,6 +2583,42 @@ pub(super) fn repick_at(
     Ok((picks::where_to(&now, q_step, q_run), merged))
 }
 
+impl Repickable {
+    /// 選項 `key` 的字；選項裡沒有的（舊資料）照 key 原樣。
+    fn text_of(&self, key: &str) -> String {
+        (self.options.iter())
+            .find(|o| o.key == key)
+            .map_or_else(|| key.to_string(), |o| o.text.clone())
+    }
+}
+
+/// 改選後要回到那一格重做時，給 AI 的那句。歷史的 `was` 寫這次改之前的答案（`was_text`）；這句比的是 AI 原本的建議
+/// （改第二次以上時兩者不同）。沿用的那題原本是你之前選的、不是 AI 的建議，分開寫
+/// （拿掉 `tests/store_repick.rs`「改選沿用的題」會紅）。
+fn redo_note(q: &Repickable, key: &str, picked: &str, was_text: &str) -> String {
+    let redo = (q.redo.as_deref())
+        .map(|r| format!("，照這個重做{r}"))
+        .unwrap_or_default();
+    let text = &q.text;
+    if q.kept && key == q.first {
+        format!(
+            "使用者把「{text}」這題改回他之前選的「{picked}」（中間改選過「{was_text}」）{redo}。"
+        )
+    } else if q.kept {
+        let (first, ai) = (q.text_of(&q.first), q.text_of(&q.ai));
+        format!(
+            "使用者把「{text}」這題改成「{picked}」（原本沿用他之前選的「{first}」，你的建議是「{ai}」）{redo}。"
+        )
+    } else if key == q.ai {
+        format!(
+            "使用者把「{text}」這題改回你原本建議的「{picked}」（中間改選過「{was_text}」）{redo}。"
+        )
+    } else {
+        let ai = q.text_of(&q.ai);
+        format!("使用者把「{text}」這題改成「{picked}」（原本照你的建議是「{ai}」）{redo}。")
+    }
+}
+
 /// 改選一題（網頁〔確定改選〕）：先驗後寫在同一筆交易，任何一步不過整筆不寫。
 /// 驗：題是這件的、照預設答過或改選過、畫面看到的答案跟資料檔一樣（不一樣回畫面過期）、`key` 在選項裡且不同、
 /// `picks::where_to` 說能改（不能改回 `NotNow`，原因只給畫面）。
@@ -2593,12 +2649,7 @@ fn repick(
     if key == q.answer {
         return Err(not_now());
     }
-    let text_of = |k: &str| {
-        (q.options.iter())
-            .find(|o| o.key == k)
-            .map_or_else(|| k.to_string(), |o| o.text.clone())
-    };
-    let was_text = text_of(&q.answer);
+    let was_text = q.text_of(&q.answer);
     let (table, state) = thaw(tx, &row)?;
     let (can, _) = repick_at(tx, &row, (id, q.run), &state, &table)?;
     let changed = tx.execute(
@@ -2621,25 +2672,7 @@ fn repick(
     let (computed, sent_back) = match &can {
         picks::Can::Not(_) => return Err(not_now()),
         picks::Can::Redo(to) => {
-            let redo = q
-                .redo
-                .as_deref()
-                .map(|r| format!("，照這個重做{r}"))
-                .unwrap_or_default();
-            // 歷史的 `was` 寫這次改之前的答案；給 AI 的這句比的是 AI 原本的建議（改第二次以上時兩者不同）。
-            let said = if key == q.ai {
-                format!(
-                    "使用者把「{}」這題改回你原本建議的「{}」（中間改選過「{was_text}」）{redo}。",
-                    q.text, picked.text
-                )
-            } else {
-                format!(
-                    "使用者把「{}」這題改成「{}」（原本照你的建議是「{}」）{redo}。",
-                    q.text,
-                    picked.text,
-                    text_of(&q.ai)
-                )
-            };
+            let said = redo_note(&q, key, &picked.text, &was_text);
             let event = Event::Redo {
                 to: *to,
                 note: said,
@@ -2830,10 +2863,6 @@ pub(super) fn question(
 ) -> Result<QuestionDone, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let done = match w {
-        // 交題目當下由程式答的兩種只由 `write_asked` 送：從這裡送進來的不收，`auto_at` 才只標真的當場答掉的題。
-        QuestionWrite::Answer(a) if matches!(a.how, AnswerHow::Auto | AnswerHow::Kept { .. }) => {
-            return Err(StoreError::Refused(Refusal::NotNow));
-        }
         QuestionWrite::Answer(a) => QuestionDone::Answered(Box::new(answer(&tx, now, a)?)),
         QuestionWrite::Rediscuss { job, question, on } => {
             let (_, row) = open_now(&tx, *job, *question)?;

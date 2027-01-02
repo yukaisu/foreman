@@ -2181,6 +2181,7 @@ pub enum AnswerHow {
 
 /// 歷史 `QuestionAnswered.how` 的兩種新寫法：交題目當下照建議答、沿用你之前選的。
 /// 讀「使用者說過什麼」的幾處只認 `chosen`，這兩種不會被當成你又說了一次。
+/// 舊的 `chosen`、`default` 還是字面值，散在 stats、said、sorted、brief、apply 幾處，不要模仿；新加的寫法照這裡做成常數。
 pub const HOW_AUTO: &str = "auto";
 pub const HOW_KEPT: &str = "kept";
 

@@ -1123,6 +1123,38 @@ fn at_most_three_rounds_per_entry() {
     assert_eq!(auto_row(&w, again), auto_answered("a"));
 }
 
+/// 輪數只數同一格：寫程式那格第 1 次進格當場答滿 3 次，走到收尾那格（也是第 1 次進格）問的照樣當場答
+/// （拿掉 `go_on` 數輪數那句的 `r.step = ?2` 會紅：別格的會算進來）。
+#[test]
+fn rounds_in_another_step_do_not_count() {
+    let mut w = World::empty("auto_rounds_step");
+    let id = w.open("別格不算", "搜尋結果標出暢銷榜的書", AUTO, true);
+    for text in ["一", "二", "三"] {
+        let q = ask_now(&w, id, vec![undoable(text)])[0];
+        assert_eq!(auto_row(&w, q), auto_answered("a"), "{text}");
+    }
+    w.pass(
+        id,
+        foreman_core::criteria::Report::default(),
+        serde_json::json!({}),
+    );
+    let run = w.run(id);
+    let seen = store_common::readable(w.reader.job(id).unwrap().unwrap())
+        .row
+        .version;
+    w.event(id, Event::Approve { run }, Actor::Web { seen });
+    if matches!(status_of(&w, id), Status::Ready { .. }) {
+        w.event(id, Event::Next, Actor::Program);
+    }
+    assert!(
+        matches!(status_of(&w, id), Status::Running { step: 2, .. }),
+        "{:?}",
+        status_of(&w, id)
+    );
+    let q = ask_now(&w, id, vec![undoable("收尾的題")])[0];
+    assert_eq!(auto_row(&w, q), auto_answered("a"));
+}
+
 /// 你選過的同一題再問：照你上次選的字答（key 不同照字），記成沿用；一直重問也受 3 次上限管；
 /// 上次是沿用的那列也算你的選擇。拿掉 `go_on` 先判輪數（排到沿用後面）第 4 次那題會紅。
 #[test]
@@ -1212,7 +1244,7 @@ fn a_question_you_answered_waits_when_it_does_not_match() {
 }
 
 /// 程式答的不選帶去向的選項：`answer` 不收、什麼都沒寫，`write_asked` 把那題改成等你、交題目照收；
-/// 從一般入口送「當場答」的兩種也不收。拿掉 `answer` 的去向那道這支會紅（工作會被暫停）。
+/// 從一般入口送「當場答」的兩種也不收。拿掉 `record_answer` 的去向那道、或 `answer` 開頭擋程式答的那道，這支會紅（工作會被暫停）。
 #[test]
 fn program_answers_never_move_the_job() {
     let mut w = World::empty("auto_goes");
@@ -1240,6 +1272,21 @@ fn program_answers_never_move_the_job() {
         );
     }
     assert!(waiting(&w, q));
+}
+
+/// AI 又問同一題、這次停著等你（還沒答）：較新的那列還沒答，不蓋掉舊的，派工單照舊列舊的那個答案
+/// （拿掉 `picks::NEWER_ANSWERED` 的 `n.answer IS NOT NULL` 會紅：那列要是永遠不答，舊答案就從派工單消失、也改不了）。
+#[test]
+fn an_unanswered_newer_copy_does_not_hide_the_old_answer() {
+    let mut w = World::empty("auto_newer_open");
+    let id = w.open("新的一列還沒答", "搜尋結果標出暢銷榜的書", AUTO, true);
+    let old = ask_now(&w, id, vec![undoable("照哪個榜")])[0];
+    let new = ask_now(&w, id, vec![needs_you("照哪個榜")])[0];
+    assert_eq!(auto_row(&w, old), auto_answered("a"));
+    assert!(waiting(&w, new));
+    let picks = w.reader.picks_for_order(id, 2, 1).unwrap();
+    assert_eq!(picks.len(), 1, "{picks:?}");
+    assert_eq!(picks[0].picked, "選 a");
 }
 
 /// AI 又問一次、都照建議答的同一題：改選只收最新那筆，派工單也只列它。
