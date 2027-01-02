@@ -342,7 +342,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "436": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":"書目頁每家店各一行寫有沒有書，合併進去了","scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":"書目頁每家店各一行寫有沒有書，合併進去了","scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -358,7 +358,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "437": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":"首頁推薦書先排你常去那家店有的，合併進去了","scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":"首頁推薦書先排你常去那家店有的，合併進去了","scope":null},
       "about": null,
       "direction": null,
       "plan": null,
