@@ -14,6 +14,11 @@
 //!   那件工作之後換主線，原本那條照樣擋、換進去那條不受影響。
 //! - 比先後用的時間：出處寫的那天 23:59:59.999（台北）與抄的時間較早的那個；出處沒寫日期是空的（排最舊）。
 //!   同一天兩邊都定同一個主題，多半算舊看板的：舊看板只有日期，分不出同一天誰先。
+//! - 刻意不處理（都要三、四步照順序發生才碰得到，補要讓一列記得住好幾列 `over`／`under`，改動比碰到的機會大）：
+//!   (1) 放回來的列已經記過 `over`（第一次抄進來時蓋的那列），放回來時另一列 foreman 定案在算數、比它早，記不進第二個 `over`；
+//!   舊看板之後又拿掉它，那列 foreman 定案會回來。
+//!   (2) foreman 兩列同主題 T1（早）、T2（晚，蓋 T1）都在時，抄進日期介於兩者之間的列只記壓在 T2 底下的 `under`，不記蓋過 T1 的 `over`（`over` 只記當下算數的那列）；
+//!   之後 AI 重寫掉 T2（整列當沒寫過）、舊看板又拿掉這列，T1 會回來。
 //! - 不套 AI 寫的字數上限（舊看板最長一條三千多字）；不加工作的版本號、不寫歷史（沒有工作）；網頁還沒有地方列，不發通知。
 
 use super::mainline;
@@ -184,7 +189,7 @@ fn insert_row(
 ) -> Result<(), StoreError> {
     let topic = row.topic.trim();
     let key = topic_key(topic);
-    let on = row.day.map(|d| (d + DAY - 1).min(now_ms));
+    let on = row.day.map(|d| d.saturating_add(DAY - 1).min(now_ms));
     let sql = "INSERT INTO mainline_settled (job_id, topic, key, body, at, board, source, said_at, fp) \
          VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
     conn.execute(

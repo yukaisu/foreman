@@ -563,7 +563,7 @@ pub(super) fn latest_recanted(
 /// 這個主題裡，被他改口的那幾列寫入當下換掉的列，再一路往前追它們換掉的。
 /// 不分現在算在哪條主線：寫的那件之後換了主線，他不要的舊定案也不會在原本那條跑回來。
 /// 他改口的是 foreman 寫的（不是舊看板拿掉的）時，路上另外帶兩種抄來的列、也接著往前追：
-/// 抄進來時壓在路上哪一列底下的（`under`），與路上抄來的列同一個舊看板代號、比它早的（抄來的互相不記 `over`）。
+/// 抄進來時壓在路上哪一列底下的（`under`），與路上抄來的列算在同一條主線（舊看板代號照現在的登記換）、比它早的（抄來的互相不記 `over`）。
 /// 舊看板拿掉的只帶 `over`：同一條主線裡早的那列照樣算數。
 fn covered(conn: &Connection, key: &str, skip: &[i64]) -> Result<BTreeSet<i64>, StoreError> {
     let sql =
@@ -574,6 +574,16 @@ fn covered(conn: &Connection, key: &str, skip: &[i64]) -> Result<BTreeSet<i64>, 
     })?;
     type Row = (Option<i64>, Option<i64>, Option<String>, Millis);
     let rows: BTreeMap<i64, Row> = all.collect::<Result<_, _>>()?;
+    // 舊看板代號現在登記在哪條主線：好幾個代號登記到同一條時，彼此也算同一張表。
+    let mut lines: BTreeMap<&str, String> = BTreeMap::new();
+    for (_, _, code, _) in rows.values() {
+        if let Some(code) = code.as_deref()
+            && !lines.contains_key(code)
+        {
+            lines.insert(code, mainline::named(conn, code)?);
+        }
+    }
+    let line = |code: &Option<String>| code.as_deref().and_then(|c| lines.get(c));
     let mut out = BTreeSet::new();
     for (&id, (_, _, board, _)) in &rows {
         if skip.contains(&id) || !recanted(conn, id)? {
@@ -590,7 +600,8 @@ fn covered(conn: &Connection, key: &str, skip: &[i64]) -> Result<BTreeSet<i64>, 
             let mut next: Vec<i64> = over.iter().copied().collect();
             if his {
                 for (&b, (_, under, b_code, b_on)) in &rows {
-                    let older_same = code.is_some() && b_code == code && b_on <= on;
+                    let older_same =
+                        line(code).is_some() && line(b_code) == line(code) && b_on <= on;
                     if b != x && (*under == Some(x) || older_same) {
                         next.push(b);
                     }

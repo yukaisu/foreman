@@ -1349,10 +1349,21 @@ fn board_and_ours_on_one_topic_the_later_counts() {
             .unwrap();
     assert_eq!(said, at, "抄的那天用抄的時間");
     assert_eq!(d.facts("P7")[0].by(), "舊看板 P7");
+
+    // 日期大到加一天會溢位：照「比抄的那天晚」夾成抄的時間，寫入的執行緒照常活著。
+    let d = Desk::new("pull-huge-day");
+    let row = board_row("排序", "照書名", Some(i64::MAX));
+    assert_eq!(d.pull(vec![board("P7", vec![row])]), [(1, 0, 0)]);
+    let sql = "SELECT at, said_at FROM mainline_settled";
+    let (at, said): (i64, i64) =
+        d.w.sql
+            .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+    assert_eq!(said, at);
 }
 
 /// foreman 的 AI 寫到抄來的主題：沒寫「換掉舊的」不收、印出舊看板那條；寫了就收。之後他改口，舊看板那條不回來，
-/// 不管是先抄、後寫（靠 `over`），還是先寫、後抄進一條比它早的（靠 `recanted_floor`）。
+/// 不管是先抄、後寫（靠 `over`），還是先寫、後抄進一條比它早的（靠抄進來時記的 `under`）。
 #[test]
 fn ai_writing_a_board_topic_needs_replace_and_a_recant_keeps_it_gone() {
     let mut d = Desk::new("pull-ai-writes");
@@ -1400,6 +1411,24 @@ fn ai_writing_a_board_topic_needs_replace_and_a_recant_keeps_it_gone() {
     assert_eq!(d.bodies("P8"), ["別條的"]);
     let gone = d.w.reader.mainline_settled("P7").unwrap().gone;
     assert_eq!(gone.len(), 1, "列在現在沒有定案的主題：{gone:?}");
+
+    // 兩個代號登記到同一條主線：蓋掉晚的那個代號的再改口，另一個代號更早的那列也不回來。
+    let mut d = Desk::new("pull-two-codes-recant");
+    d.olds(&["P7", "P8"]);
+    d.pull(vec![
+        board("P7", vec![board_row(STOCK, "照甲", Some(taipei_day(10)))]),
+        board("P8", vec![board_row(STOCK, "照乙", Some(taipei_day(11)))]),
+    ]);
+    d.t.set(20 * DAY);
+    let job = d.job("a", Some(LINE));
+    d.say(job, 1, SETTLED);
+    d.settle(job, vec![main(&[1], STOCK, "foreman 版", true)]);
+    d.say(job, 1, DROPPED);
+    assert_eq!(
+        d.bodies(LINE),
+        Vec::<String>::new(),
+        "另一個代號的舊條不回來"
+    );
 }
 
 /// 抄進一條比 foreman 早的、舊看板又拿掉：foreman 那條照樣算數（沒被它蓋過）。
