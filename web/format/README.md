@@ -290,7 +290,7 @@
 
 `why` 是第一個中的原因：`still_talking` 你說過的事還沒談定（按〔合併〕也不收），`not_latest` PR 上的不是控制程式最後做出來的那一版，`not_reviewed` 最後一次改完還沒審過，`criteria_changed` 審過之後你改了完成條件，`old_table` 舊的步驟表、判斷不了，`guarded` 改到自動檢查的設定或檢查腳本（步驟表有「推上去前看一眼」那關的，`.github/` 在那裡看過了，只剩檢查腳本會停在合併），`look_first` 審的 AI 說要先給你看，`ui_not_seen` 改到畫面、開工前說不用畫示意圖，所以你還沒看過，`others` PR 裡有不是控制程式推的、還沒審過的提交，`only_you` 改到專案指定要你本人按〔合併〕的檔（檔名在面板的 `facts.only_you`），`just_settled` 剛談定、程式可能還沒照著改，`words_waiting` 你在〔對話〕說的話還沒有 AI 讀到，`unsorted` AI 讀過、卻沒有人看過談定了沒（這兩種排最後；那幾句畫面列在這格上面，這裡不再重複），`other` 查不出是哪一種。`raw` 只有 `guarded`（哪個檔）、`look_first`（審的 AI 那句）、`still_talking` 與 `just_settled`（白話一句，一行一件）有，沒寫到的與其他種是 null。
 
-`not_reviewed`、`criteria_changed`、`words_waiting` 這三種，停在合併關卡時程式會自己退回寫程式那格、不停下（〔做到好〕還開著）；第一個中的是這三種之一、後面還有別的原因時，自動退回被它擋著，`why` 寫後面那個原因（例如 `look_first`、`unsorted`）；`blocked` 是這三種卻沒有退、停在這裡等你的原因：`same_round` 同一版（補的話那種：同一句話）為同一個原因已經自動退回過一次，`too_many` 這件已經自動退回 3 次。其他種、沒被擋下的是 null。畫面照它在原因後面多寫一句，不認得的不寫。
+`not_reviewed`、`criteria_changed`、`words_waiting` 這三種，停在合併關卡時程式會自己退回寫程式那格、不停下（〔做到好〕還開著）；第一個中的是這三種之一、後面還有這三種之外的原因時，自動退回被它擋著，`why` 寫後面那個原因（例如 `look_first`、`unsorted`）；`blocked` 是這三種卻沒有退、停在這裡等你的原因：`same_round` 同一版（補的話那種：同一句話）為同一個原因已經自動退回過一次，`too_many` 這件已經自動退回 3 次。其他種、沒被擋下的是 null。畫面照它在原因後面多寫一句，不認得的不寫。
 
 ### `look`
 
