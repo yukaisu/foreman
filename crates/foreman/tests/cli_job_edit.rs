@@ -714,6 +714,48 @@ fn the_sub_can_be_picked_and_put_back_and_a_wrong_name_lists_the_real_ones() {
     );
 }
 
+/// 挑過的名字後來不在名單上（這裡直接改資料檔演）：照標題算，改前那格點出存著的舊名字；
+/// `--sub-auto` 照收，把存著的清成空的。
+#[test]
+fn a_kept_name_off_the_list_shows_and_sub_auto_clears_it() {
+    let mut w = World::empty("edit-sub-stale");
+    let job = w.open("a", "庫存", FLOW, false);
+    w.h.set_subproject(SubprojectSet {
+        project: Words::new("foreman").unwrap(),
+        name: Words::new("本體").unwrap(),
+        scopes: Vec::new(),
+        projects: Vec::new(),
+        rest: Some(SubRest::Plain),
+    })
+    .unwrap();
+    w.exec(
+        "UPDATE jobs SET sub = '舊分類', version = version + 1 WHERE id = ?1",
+        [job],
+    );
+    let s = Site::new(w);
+    let id = job.to_string();
+    let stored = || -> Option<String> {
+        let c = rusqlite::Connection::open(&s.db).unwrap();
+        c.query_row("SELECT sub FROM jobs WHERE id = ?1", [job], |r| r.get(0))
+            .unwrap()
+    };
+    let (code, said) = s.run(&s.db, "editor", &[&id, "--sub-auto"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("子專案：本體（其他都算這個），存著挑過的「舊分類」不在名單上、沒生效 → 本體（其他都算這個）"),
+        "{said}"
+    );
+    let v = s.version(job).to_string();
+    let (code, said) = s.run(
+        &s.db,
+        "editor",
+        &[&id, "--sub-auto", "--seen", &v, "--why", "清掉舊的"],
+    );
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("改好了"), "{said}");
+    assert_eq!(stored(), None);
+}
+
 /// 根本不能挑子專案的三種（專案沒登記子專案、指揮線、已結束）：只看時先講原因、結束碼 1，
 /// 不印照抄就能下的那行，什麼都沒寫。
 #[test]

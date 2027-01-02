@@ -65,7 +65,7 @@ pub fn run(ctx: &Ctx, job: JobId, to: Option<&Words>, write: Option<&(i64, Words
     say(&format!(
         "改好了：工作 {} 的子專案：{} → {}（現在是第 {} 版），改前改後留在歷史裡。",
         now.name,
-        shown(now.sub.as_ref()),
+        before(&now),
         shown(will.as_ref()),
         applied.version
     ));
@@ -140,11 +140,7 @@ fn look(ctx: &Ctx, now: &Now, to: Option<&str>, will: Option<&Sub>) {
     if to == now.picked.as_deref() {
         say(&format!("工作 {} {}", now.name, same(to)));
     } else {
-        say(&format!(
-            "子專案：{} → {}",
-            shown(now.sub.as_ref()),
-            shown(will)
-        ));
+        say(&format!("子專案：{} → {}", before(now), shown(will)));
         say("接著做：先把改前改後給使用者看，他說要改才下。");
         let pick = to.map_or_else(
             || "--sub-auto".to_string(),
@@ -164,6 +160,19 @@ fn same(to: Option<&str>) -> String {
     match to {
         Some(name) => format!("的子專案本來就挑「{}」，不用改。", plain(name)),
         None => "本來就沒挑子專案、照標題算，不用改。".to_string(),
+    }
+}
+
+/// 改前那格：分到哪；存著挑過的名字、卻因為不在名單上沒生效時一起點出來，不然改前改後看起來一樣。
+fn before(now: &Now) -> String {
+    let live = now.sub.as_ref().filter(|s| matches!(s.how, SubHow::Picked));
+    match now.picked.as_deref() {
+        Some(kept) if live.is_none_or(|s| s.name != kept) => format!(
+            "{}，存著挑過的「{}」不在名單上、沒生效",
+            shown(now.sub.as_ref()),
+            plain(kept)
+        ),
+        _ => shown(now.sub.as_ref()),
     }
 }
 
