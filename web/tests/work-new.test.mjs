@@ -33,7 +33,7 @@ test('缺字、太長、沒選專案都不送，原因寫在那一格', () => {
 });
 
 test('送出的那包：頭尾空白拿掉、沒選指揮線是 null', () => {
-  assert.deepEqual(readForm(filled({ title: ' 甲 ', purpose: '乙\n' }), choices).input, { title: '甲', purpose: '乙', project: 'findmybook', stream: null, type: 'feature', parent: null });
+  assert.deepEqual(readForm(filled({ title: ' 甲 ', purpose: '乙\n' }), choices).input, { title: '甲', purpose: '乙', project: 'findmybook', stream: null, type: 'feature', parent: null, note: null });
   assert.equal(readForm(filled({ parent: 9 }), choices).input.parent, 9);
 });
 
@@ -129,7 +129,7 @@ test('從記下的事開：標題用看得懂的那句、沒有用第一行並�
   assert.equal([...noteForm(emptyForm(), { ...n, text: '字'.repeat(TITLE_MAX + 20) }).title].length, TITLE_MAX);
   assert.equal(noteForm(emptyForm(), { ...n, project: null }).project, '');
   assert.equal(readForm(noteForm({ ...emptyForm(), type: 'fix' }, n), choices).input.note, 7);
-  assert.equal('note' in readForm(filled(), choices).input, false, '一般開的不帶 note');
+  assert.equal(readForm(filled(), choices).input.note, null, '一般開的 note 是 null');
 });
 
 test('表裡原本空的、或原本就是從同一條開的直接換；有別的字要先問', () => {

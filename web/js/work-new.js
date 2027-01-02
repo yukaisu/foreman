@@ -98,8 +98,8 @@ export function readForm(form, choices) {
   if (purpose) bad.purpose = purpose;
   if (!project) bad.project = '選一個專案';
   if (Object.keys(bad).length) return { bad };
-  const note = form.note ? { note: form.note.id } : {};
-  return { input: { title: form.title.trim(), purpose: form.purpose.trim(), ...fromKey(project), type: form.type, parent: form.parent, ...note } };
+  // note 一律帶（沒連是 null）：動作表每次送出的欄名要剛好一樣，跟 parent 一樣。
+  return { input: { title: form.title.trim(), purpose: form.purpose.trim(), ...fromKey(project), type: form.type, parent: form.parent, note: form.note?.id ?? null } };
 }
 
 // ---- 表 ----

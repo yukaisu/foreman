@@ -812,7 +812,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.click('[data-k="new:start"]');
     await page.waitForSelector('.drawer[data-job="9500"]', { timeout: 5000 }).catch(() => {});
     ok((await count('dialog.nw')) === 0 && (await count('.drawer[data-job="9500"]')) === 1, '成功該關掉表、打開新的那件');
-    const want = { title: '搜尋結果加上庫存', purpose: '顧客搜到書，還要再點進去才知道這家店有沒有。', project: 'findmybook', stream: null, type: 'feature', parent: lead.id };
+    const want = { title: '搜尋結果加上庫存', purpose: '顧客搜到書，還要再點進去才知道這家店有沒有。', project: 'findmybook', stream: null, type: 'feature', parent: lead.id, note: null };
     ok(JSON.stringify(sent.map((x) => [x.action, x.job, x.input])) === JSON.stringify([['job_new', null, { ...want, start: false }], ['job_new', null, { ...want, start: true }]]), `送出的內容不對：${JSON.stringify(sent)}`);
     await page.keyboard.press('Escape');
     await page.click('#new-open');
