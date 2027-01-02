@@ -355,10 +355,13 @@ const DROP_PHRASES: &[&str] = &["不要做了", "不要了", "不做了", "不�
 /// （「不要放棄」「不用放棄」「不放棄」「沒有要放棄」「無需放棄」「勿放棄」）。簡體的「没」也算。
 /// 代價是「沒問題，放棄」「無所謂，放棄」這種也擋，他多說一次。
 const DROP_NOT: &[char] = &[
-    '不', '沒', '没', '別', '别', '免', '甭', '無', '无', '勿', '莫', '毋', '未',
+    '不', '沒', '没', '別', '别', '免', '甭', '無', '无', '勿', '莫', '毋', '未', '休',
 ];
-/// 英文的否定字（整個字、不分大小寫；`don't` 的撇號前後都算字界）。
-const DROP_NOT_EN: &[&str] = &["no", "not", "don", "dont", "never", "nope"];
+/// 英文的否定字（整個字、不分大小寫，全形先換成半形）。`can't`、`won't`、`don't` 先把 `n't` 換成 ` not` 再拆字，
+/// 不單認 `t`：「T418 放棄」的 T 是編號。
+const DROP_NOT_EN: &[&str] = &[
+    "no", "not", "dont", "cannot", "never", "nope", "stop", "wait",
+];
 /// 要晚點或捨不得：「明天再放棄」「放棄之前先跟我講」「放棄太可惜了」「暫緩放棄」。
 const DROP_LATER: &[&str] = &[
     "再", "留", "晚", "之前", "以前", "可惜", "太早", "暫緩", "稍後", "改天", "下週", "下周",
@@ -376,10 +379,13 @@ fn not_dropping(text: &str) -> bool {
     let (head, tail) = text.split_at(at);
     let head = (DROP_PHRASES.iter()).fold(head.to_string(), |h, p| h.replace(p, ""));
     let rest = format!("{head}{tail}");
-    let english = rest.split(|c: char| !c.is_ascii_alphabetic());
-    let english_no = english
-        .map(str::to_ascii_lowercase)
-        .any(|w| DROP_NOT_EN.contains(&w.as_str()));
+    let half: String = rest.chars().map(super::apply::chore_home::half).collect();
+    let half = half
+        .to_ascii_lowercase()
+        .replace('’', "'")
+        .replace("n't", " not");
+    let mut english = half.split(|c: char| !c.is_ascii_alphabetic());
+    let english_no = english.any(|w| DROP_NOT_EN.contains(&w));
     unsure(&rest)
         || rest.contains(DROP_NOT)
         || english_no
