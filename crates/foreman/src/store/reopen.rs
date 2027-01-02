@@ -30,8 +30,8 @@ use crate::store::read::LATEST;
 use crate::store::{ReopenAct, Reopened, Reopening, SettleAct, SettleHow};
 use foreman_core::table::FactSource;
 
-/// 沒寫成的兩種：不收（原因給人看）、出錯。兩種都丟掉整筆交易。
-enum Stop {
+/// 沒寫成的兩種：不收（原因給人看）、出錯。兩種都丟掉整筆交易。改選另開（`repick_later.rs`）也用這兩種。
+pub(super) enum Stop {
     No(String),
     Failed(StoreError),
 }
@@ -55,7 +55,7 @@ impl<E: Into<StoreError>> From<E> for Stop {
 }
 
 /// 重抄要的、`Loaded` 沒有的那幾欄。
-struct Kept {
+pub(super) struct Kept {
     project: String,
     purpose: Option<String>,
     about: Option<String>,
@@ -134,42 +134,81 @@ fn reopen_in(tx: &Transaction, now: Millis, act: &ReopenAct) -> Result<Reopened,
     if !matches!(job.status, Status::Done | Status::Cancelled) {
         return Err(Stop::Failed(StoreError::Refused(Refusal::NotNow)));
     }
-    let kept = tx.query_row(
-        "SELECT project, purpose, about, risk_why, know, depth, work_type, dropped_reason, merged_into \
-         FROM jobs WHERE id = ?1",
-        [row.id],
-        |r| {
-            Ok(Kept {
-                project: r.get(0)?,
-                purpose: r.get(1)?,
-                about: r.get(2)?,
-                risk_why: r.get(3)?,
-                know: r.get(4)?,
-                depth: r.get(5)?,
-                work_type: r.get(6)?,
-                dropped_reason: r.get(7)?,
-                merged_into: r.get(8)?,
-            })
-        },
-    )?;
-    if let Some(into) = kept.merged_into {
-        return Err(Stop::No(format!("已經併進 #{into}")));
-    }
-    if is_upgrade(tx, row.id)? {
-        return Err(Stop::No(
-            "它是步驟表改版的工作，要不要再開由程式決定".to_string(),
-        ));
-    }
+    let kept = kept(tx, row.id)?;
     let table = frozen(tx, &row.fingerprint)?.table;
-    if table.leads() {
-        return Err(Stop::No(
-            "統籌工作結束了不能重開，要再做就另開一件".to_string(),
-        ));
+    if let Some(no) = copyable(tx, row.id, &kept, &table)? {
+        return Err(Stop::No(no.reopen_why()));
     }
     match never_began(tx, row.id, &job)? {
         Some(from) => take_up(tx, now, act, &row, job, from, &kept),
         None => open_copy(tx, now, act, &row, &job, &table.name, &kept),
     }
+}
+
+/// 讀 `Kept` 那幾欄。
+pub(super) fn kept(tx: &Connection, id: JobId) -> Result<Kept, StoreError> {
+    let sql = "SELECT project, purpose, about, risk_why, know, depth, work_type, dropped_reason, merged_into \
+         FROM jobs WHERE id = ?1";
+    Ok(tx.query_row(sql, [id], |r| {
+        Ok(Kept {
+            project: r.get(0)?,
+            purpose: r.get(1)?,
+            about: r.get(2)?,
+            risk_why: r.get(3)?,
+            know: r.get(4)?,
+            depth: r.get(5)?,
+            work_type: r.get(6)?,
+            dropped_reason: r.get(7)?,
+            merged_into: r.get(8)?,
+        })
+    })?)
+}
+
+/// 結束了的工作不能照它另開一件的三種（〔重新開啟〕與合併後改選另開共用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoCopy {
+    /// 已經併進那件。
+    MergedInto(JobId),
+    /// 步驟表改版開的：要不要再開由程式決定。
+    Upgrade,
+    /// 統籌工作。
+    Leads,
+}
+
+impl NoCopy {
+    /// 〔重新開啟〕寫的原因。
+    fn reopen_why(self) -> String {
+        match self {
+            NoCopy::MergedInto(into) => format!("已經併進 #{into}"),
+            NoCopy::Upgrade => "它是步驟表改版的工作，要不要再開由程式決定".to_string(),
+            NoCopy::Leads => "統籌工作結束了不能重開，要再做就另開一件".to_string(),
+        }
+    }
+
+    /// 改選另開寫的原因（`picks::where_to` 只收固定的句子）。
+    pub(super) fn repick_why(self) -> &'static str {
+        match self {
+            NoCopy::MergedInto(_) => "這件已經併進別件了，要改請到那件改",
+            NoCopy::Upgrade => "它是步驟表改版的工作，改選不會另開",
+            NoCopy::Leads => "統籌工作改選不會另開，要再做就另開一件",
+        }
+    }
+}
+
+/// 照 `id` 另開一件之前要過的三道擋：併進別件、步驟表改版的工作、統籌工作。`table` 是那件凍結的步驟表。只讀。
+pub(super) fn copyable(
+    tx: &Connection,
+    id: JobId,
+    kept: &Kept,
+    table: &Table,
+) -> Result<Option<NoCopy>, StoreError> {
+    if let Some(into) = kept.merged_into {
+        return Ok(Some(NoCopy::MergedInto(into)));
+    }
+    if is_upgrade(tx, id)? {
+        return Ok(Some(NoCopy::Upgrade));
+    }
+    Ok(table.leads().then_some(NoCopy::Leads))
 }
 
 /// 從沒開始過就放棄的：回放棄前的去處。看最後一次放棄記的狀態，加上一格都沒進過。
@@ -493,6 +532,54 @@ fn open_copy(
     if dropped {
         one_per_item(tx, row.id)?;
     }
+    let given = given_now(tx, table, job)?;
+    let words = |s: &Option<String>| s.as_deref().and_then(Words::new);
+    // 小事湊成的一批只剩還要做的那幾件，說明跟著重寫；不是一批就照抄。
+    let whole = redone(tx, row.id)?;
+    let again = chores::again(tx, row.id, &row.title, false, whole)?.map_err(Stop::No)?;
+    let how = CopyHow {
+        title: again.title.clone().unwrap_or_else(|| row.title.clone()),
+        purpose: words(&again.purpose).or_else(|| words(&kept.purpose)),
+        about: words(&again.about).or_else(|| words(&kept.about)),
+        opening: Opening::ThisWeek,
+        came_from: Some(row.id),
+        risk_note: format!("重新開啟 #{}，風險照原本那件", row.id),
+    };
+    let id = copy_new(tx, now, act.actor.by(), row, given, kept, how)?;
+    chores::taken_up(tx, now, id, &again)?;
+    crate::store::sorted::follow(tx, now, row.id, id)?;
+    let note = Note::Reopened {
+        to: Place::ThisWeek,
+        from: Some(row.id),
+        left: None,
+    };
+    let trail = Trail {
+        notes: &[note],
+        effects: &[],
+        close: &[],
+    };
+    record(tx, id, 1, now, act.actor.by(), &trail)?;
+    let mut wrote = vec![(id, 1)];
+    if dropped {
+        digest::carry(tx, row.id, id)?;
+        wrote.extend(point_back(tx, now, row.id, id, kept)?);
+    }
+    Ok(Reopened {
+        job: id,
+        version: 1,
+        wrote,
+    })
+}
+
+/// 照現在發布的步驟表抄過來的：那一版、開工作時要填的資料、表本身。
+pub(super) struct GivenNow {
+    snapshot: Snapshot,
+    given: BTreeMap<String, Value>,
+    newest: Table,
+}
+
+/// 照步驟表 `table` 現在發布的版本，從 `job` 抄開工作時要填的資料；現在沒有發布的版本、多要原本那件沒有的，回原因。
+pub(super) fn given_now(tx: &Transaction, table: &str, job: &Job) -> Result<GivenNow, Stop> {
     let Some(snapshot) = current_table(tx, table)? else {
         return Err(Stop::No(format!(
             "它用的步驟表「{table}」現在沒有發布的版本"
@@ -518,66 +605,71 @@ fn open_copy(
             missing.join("、")
         )));
     }
-    let words = |s: &Option<String>| s.as_deref().and_then(Words::new);
-    // 小事湊成的一批只剩還要做的那幾件，說明跟著重寫；不是一批就照抄。
-    let whole = redone(tx, row.id)?;
-    let again = chores::again(tx, row.id, &row.title, false, whole)?.map_err(Stop::No)?;
-    let mut new = NewJob {
-        project: kept.project.clone(),
-        title: again.title.clone().unwrap_or_else(|| row.title.clone()),
+    Ok(GivenNow {
         snapshot,
         given,
+        newest,
+    })
+}
+
+/// 照原本那件另開時，各開法自己定的那幾樣。
+pub(super) struct CopyHow {
+    pub(super) title: String,
+    pub(super) purpose: Option<Words>,
+    pub(super) about: Option<Words>,
+    pub(super) opening: Opening,
+    /// 記成從哪件重新開啟來的；改選另開是空的（見 `repick_later.rs`）。
+    pub(super) came_from: Option<JobId>,
+    /// 原本那件沒寫過風險理由、照現在的表又會跳過核准計畫時補的那句。
+    pub(super) risk_note: String,
+}
+
+/// 照原本那件（`row`、`kept`）開一件新工作：專案、主線、要懂到多深、類型、風險理由、子專案照抄，
+/// 對應的工作單、上面的統籌工作、要等誰、最早哪天、截止日不抄。回新那件的編號（版本 1）。
+pub(super) fn copy_new(
+    tx: &Transaction,
+    now: Millis,
+    by: By,
+    row: &Loaded,
+    given: GivenNow,
+    kept: &Kept,
+    how: CopyHow,
+) -> Result<JobId, Stop> {
+    let words = |s: &Option<String>| s.as_deref().and_then(Words::new);
+    let mut new = NewJob {
+        project: kept.project.clone(),
+        title: how.title,
+        snapshot: given.snapshot,
+        given: given.given,
         after: Vec::new(),
         not_before: None,
         moved_from: None,
-        opening: Opening::ThisWeek,
+        opening: how.opening,
         stream: mainline::inherited(tx, row.stream.as_deref())?,
-        by: act.actor.by(),
+        by,
         brief: Brief {
-            purpose: words(&again.purpose).or_else(|| words(&kept.purpose)),
-            about: words(&again.about).or_else(|| words(&kept.about)),
+            purpose: how.purpose,
+            about: how.about,
             risk_why: words(&kept.risk_why),
             issue: None,
             know: kept.know.clone(),
             depth: kept.depth.clone(),
             work_type: kept.work_type.clone(),
-            came_from: Some(row.id),
-            sub: subproject::inherited(tx, row.id, &kept.project, newest.leads())?,
-            // 截止日不跟著走：重新開啟的是另一件事，要的話再填。
+            came_from: how.came_from,
+            sub: subproject::inherited(tx, row.id, &kept.project, given.newest.leads())?,
+            // 截止日不跟著走：另開的是另一件事，要的話再填。
             due: None,
         },
     };
     // 沒寫過理由、照現在的表會跳過核准計畫的才補：算完才寫，被擋下時什麼都還沒寫。
     let id = match crate::store::writer::insert_job_in(tx, now, &new) {
         Err(StoreError::NoRiskWhy { .. }) => {
-            new.brief.risk_why = Words::new(&format!("重新開啟 #{}，風險照原本那件", row.id));
+            new.brief.risk_why = Words::new(&how.risk_note);
             crate::store::writer::insert_job_in(tx, now, &new)?
         }
         done => done?,
     };
-    chores::taken_up(tx, now, id, &again)?;
-    crate::store::sorted::follow(tx, now, row.id, id)?;
-    let note = Note::Reopened {
-        to: Place::ThisWeek,
-        from: Some(row.id),
-        left: None,
-    };
-    let trail = Trail {
-        notes: &[note],
-        effects: &[],
-        close: &[],
-    };
-    record(tx, id, 1, now, act.actor.by(), &trail)?;
-    let mut wrote = vec![(id, 1)];
-    if dropped {
-        digest::carry(tx, row.id, id)?;
-        wrote.extend(point_back(tx, now, row.id, id, kept)?);
-    }
-    Ok(Reopened {
-        job: id,
-        version: 1,
-        wrote,
-    })
+    Ok(id)
 }
 
 /// 先前從這件另開、還沒開始也沒放棄的那件與它的版本號。
