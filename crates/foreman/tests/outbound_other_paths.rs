@@ -113,7 +113,8 @@ fn a_dropped_job_with_a_decoy_keeps_its_folders_and_pushes_nothing() {
     // AI 後來刪掉、但較早那顆還帶著：放棄時不壓成一顆，照樣查到。
     std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
     assert_passed(s.act(1, 4, "collect-changes"));
-    let mut o = s.order(1, 5, tidy::ACTION);
+    // 帶假 GitHub（預設演私人、只有你一個帳號）：走推的那條路才查金鑰；別人看得到的專案存這台、不推，不用查。
+    let mut o = s.gh_order(1, 5, tidy::ACTION, None, &[]);
     o.step_name = "tidy".to_string();
     o.sets = Vec::new();
     let (state, detail) = tidy_state(&tidy::run(&o, &mut |_| Ok(())).unwrap());

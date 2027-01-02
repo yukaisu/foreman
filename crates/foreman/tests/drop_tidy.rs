@@ -1024,7 +1024,7 @@ fn a_record_that_says_merged_is_asked_again_before_anything_is_dropped() {
     let tip = s.remote_branch(BRANCH).unwrap();
     assert!(file_on(&s, &tip, "late.txt").is_some(), "{got:?}");
 
-    // 專案接不上 GitHub（派工單沒有那段）：當成沒合併，照推。
+    // 專案接不上 GitHub（派工單沒有那段）：當成沒合併；也問不到誰看得到，當成別人看得到，存這台、不推。
     let s = site("tidy-claimed-nowhere");
     s.coded(1, "pub fn a() { 1; }\n");
     let pr = record(&opened_pr(&s), 1, "merged");
@@ -1033,12 +1033,17 @@ fn a_record_that_says_merged_is_asked_again_before_anything_is_dropped() {
     let ws = o.workspace.as_mut().unwrap();
     ws.github = None;
     ws.pr.as_mut().unwrap().head = head(&s);
+    let refs = remote_refs(&s);
     let got = run_both(&s, o);
     assert_eq!(got.state, "done", "{got:?}");
-    let tip = s.remote_branch(BRANCH).unwrap();
-    assert!(file_on(&s, &tip, "late.txt").is_some(), "{got:?}");
+    assert_eq!(remote_refs(&s), refs, "不推：{got:?}");
+    assert!(got.detail.contains("查不出這個專案誰看得到"), "{got:?}");
+    assert_eq!(
+        taken_back(&s, &got, "late.txt").as_deref(),
+        Some("還沒取回的\n")
+    );
 
-    // 同上，改動已經取回成提交、紀錄寫合的就是那一版：一樣照推，不能當成已經在主分支。
+    // 同上，改動已經取回成提交、紀錄寫合的就是那一版：一樣要存，不能當成已經在主分支。
     let s = site("tidy-claimed-nowhere-saved");
     s.coded(1, "pub fn a() { 1; }\n");
     let pr = record(&opened_pr(&s), 1, "merged");
@@ -1048,10 +1053,14 @@ fn a_record_that_says_merged_is_asked_again_before_anything_is_dropped() {
     let ws = o.workspace.as_mut().unwrap();
     ws.github = None;
     ws.pr.as_mut().unwrap().head = head(&s);
+    let refs = remote_refs(&s);
     let got = run_both(&s, o);
     assert_eq!(got.state, "done", "{got:?}");
-    let tip = s.remote_branch(BRANCH).unwrap();
-    assert!(file_on(&s, &tip, "late.txt").is_some(), "{got:?}");
+    assert_eq!(remote_refs(&s), refs, "不推：{got:?}");
+    assert_eq!(
+        taken_back(&s, &got, "late.txt").as_deref(),
+        Some("取回了還沒推的\n")
+    );
 }
 
 /// 紀錄的號碼是別人的、自己那張已經合併，AI 那份還有沒取回的：存成提交之後才被砍，重來照樣認得出自己那張合併過
@@ -3092,4 +3101,618 @@ fn measuring_the_control_copy_changes_nothing_in_it() {
     let listed = tree_list(&c, &snap.tree);
     assert!(listed.contains("new.txt"), "{listed}");
     assert_ne!(snap.tree, from, "改過沒提交的要算進去");
+}
+
+// ── 別人看得到的專案：存成這台的檔、不推 ──────────────────────────────────────────────
+
+/// 這次放棄存好的檔（派工單的 `since` 是 1）。
+fn bundle_path(s: &Site) -> std::path::PathBuf {
+    tidy_bundle(s, 1)
+}
+
+fn tidy_bundle(s: &Site, since: i64) -> std::path::PathBuf {
+    foreman::engine::program::workspace::left::bundle_file(&keep_path(s), since)
+}
+
+/// 假 GitHub 問誰看得到的三條各回什麼（`Faults::seen`，沒列的照預設：私人、一個帳號、沒邀請）。
+fn seen_as(s: &Site, answers: &[(&str, serde_json::Value)]) {
+    s.hub_set(|st| {
+        st.faults.seen.clear();
+        for (k, v) in answers {
+            st.faults.seen.insert((*k).to_string(), v.clone());
+        }
+    });
+}
+
+fn public(s: &Site) {
+    seen_as(
+        s,
+        &[(
+            "repo",
+            serde_json::json!({"visibility": "public", "private": false}),
+        )],
+    );
+}
+
+/// 存好那句裡「要拿回來：」後面到「；」之前那段（整行指令）。
+fn take_back_line(saved: &str) -> String {
+    let rest = saved
+        .split("要拿回來：")
+        .nth(1)
+        .unwrap_or_else(|| panic!("沒寫怎麼拿回來：{saved}"));
+    rest.split('；').next().unwrap().trim().to_string()
+}
+
+/// 照存好那句的指令原樣貼進終端機跑（進的是派工單登記的你的 repo），回拿回來的分支上某個檔。
+fn taken_back(s: &Site, got: &Said, file: &str) -> Option<String> {
+    let saved = got.saved.as_deref().unwrap_or(&got.detail);
+    let line = take_back_line(saved);
+    let out = std::process::Command::new("sh")
+        .args(["-c", &line])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{line}：{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let o = std::process::Command::new("git")
+        .args(["show", &format!("{BRANCH}:{file}")])
+        .current_dir(&s.user)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    o.status
+        .success()
+        .then(|| String::from_utf8(o.stdout).unwrap())
+}
+
+/// 第一段跑一次（中間不砍）。
+fn first(o: &ProgramOrder) -> Said {
+    said(tidy::run(o, &mut |_| Ok(())).unwrap())
+}
+
+/// 一張表：GitHub 怎麼回答誰看得到 → 推、存這台、再試。
+#[test]
+fn who_can_see_the_project_decides_push_or_keep_here() {
+    use serde_json::json;
+    let public = json!({"visibility": "public", "private": false});
+    let internal = json!({"visibility": "internal", "private": true});
+    let two = json!([{"login": "you"}, {"login": "them"}]);
+    let invited = json!([{"id": 1}]);
+    let refused = json!({"error": "gh: Must have admin rights to Repository. (HTTP 403)"});
+    let missing = json!({"error": "gh: Not Found (HTTP 404)"});
+    let logged_out =
+        json!({"error": "To get started with GitHub CLI, please run:  gh auth login", "code": 4});
+    #[derive(Debug, PartialEq)]
+    enum Want {
+        Push,
+        Here(&'static str),
+        Retry(&'static str),
+    }
+    const SEEN: &str = "這個專案別人也看得到";
+    const UNKNOWN: &str = "查不出這個專案誰看得到";
+    type Answers<'a> = Vec<(&'a str, serde_json::Value)>;
+    let cases: Vec<(&str, Answers, Want)> = vec![
+        ("公開", vec![("repo", public)], Want::Here(SEEN)),
+        ("內部", vec![("repo", internal)], Want::Here(SEEN)),
+        ("私人一人", vec![], Want::Push),
+        (
+            "私人一人加邀請",
+            vec![("invitations", invited)],
+            Want::Here(SEEN),
+        ),
+        ("私人兩人", vec![("collaborators", two)], Want::Here(SEEN)),
+        (
+            "沒權限",
+            vec![("collaborators", refused)],
+            Want::Here(UNKNOWN),
+        ),
+        ("找不到", vec![("repo", missing)], Want::Here(UNKNOWN)),
+        (
+            "看不懂",
+            vec![("repo", json!("<html>"))],
+            Want::Here(UNKNOWN),
+        ),
+        ("不在 GitHub", vec![], Want::Here(UNKNOWN)),
+        (
+            "斷線",
+            vec![("invitations", serde_json::Value::Null)],
+            Want::Retry("連不上"),
+        ),
+        (
+            "沒登入",
+            vec![("repo", logged_out)],
+            Want::Retry("gh auth login"),
+        ),
+    ];
+    for (n, (case, answers, want)) in cases.into_iter().enumerate() {
+        let s = site(&format!("seen-{n}"));
+        s.opened(1);
+        ai_writes(&s, "src/lib.rs", "pub fn a() { 7; }\n");
+        seen_as(&s, &answers);
+        let mut o = order(&s, 10, None);
+        if case == "不在 GitHub" {
+            o.workspace.as_mut().unwrap().github = None;
+        }
+        let refs = remote_refs(&s);
+        let got = first(&o);
+        match want {
+            Want::Push => {
+                assert_eq!(got.state, "todo", "{case}：{got:?}");
+                assert!(s.remote_branch(BRANCH).is_some(), "{case}：該推：{got:?}");
+                assert!(!bundle_path(&s).exists(), "{case}：推了就不存檔");
+            }
+            Want::Here(why) => {
+                assert_eq!(got.state, "todo", "{case}：{got:?}");
+                assert_eq!(remote_refs(&s), refs, "{case}：不推：{got:?}");
+                let saved = got.saved.clone().unwrap();
+                assert!(
+                    saved.contains("還沒推的 1 個提交存在這台電腦，沒有推上去")
+                        && saved.contains(why),
+                    "{case}：{saved}"
+                );
+                assert!(bundle_path(&s).is_file(), "{case}：存好的檔");
+                assert_eq!(
+                    taken_back(&s, &got, "src/lib.rs").as_deref(),
+                    Some("pub fn a() { 7; }\n"),
+                    "{case}"
+                );
+            }
+            Want::Retry(words) => {
+                assert_eq!(got.state, "retry", "{case}：{got:?}");
+                assert!(got.detail.contains(words), "{case}：{got:?}");
+                assert_eq!(remote_refs(&s), refs, "{case}：不推");
+                assert!(!bundle_path(&s).exists(), "{case}：不存");
+                assert!(s.control(1).exists(), "{case}：不刪");
+            }
+        }
+    }
+
+    // 沒東西要推的放棄不問 GitHub 誰看得到。
+    let s = site("seen-nothing");
+    s.coded(1, "pub fn a() { 1; }\n");
+    s.push(1);
+    let got = first(&order(&s, 10, None));
+    assert_eq!(got.state, "todo", "{got:?}");
+    let asked = s.hub_state().asked;
+    assert!(!asked.iter().any(|a| a.starts_with("repos/")), "{asked:?}");
+}
+
+/// 升級前排進去的派工單沒有 `dropped` 那格，專案又是公開的：沒地方放存好的檔，卡住、不推、資料夾留著。
+#[test]
+fn an_old_order_for_a_public_project_stops_without_pushing() {
+    let s = site("here-old-order");
+    s.opened(1);
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 7; }\n");
+    public(&s);
+    let mut o = order(&s, 10, None);
+    o.workspace.as_mut().unwrap().dropped = None;
+    let got = first(&o);
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert!(got.detail.contains("不推"), "{got:?}");
+    assert_eq!(s.remote_branch(BRANCH), None);
+    assert!(s.ai(1).exists() && s.control(1).exists());
+}
+
+/// 公開專案、AI 那份有帶不走的檔：存這台，那句照樣寫出沒存的檔（一天後資料夾刪掉就沒了）。
+#[test]
+fn a_file_too_big_is_still_named_when_kept_here() {
+    let s = site("here-too-big");
+    s.opened(1);
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 7; }\n");
+    let big = std::fs::File::create(s.ai(1).join("big.bin")).unwrap();
+    big.set_len(60 * 1024 * 1024).unwrap();
+    public(&s);
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    let saved = got.saved.unwrap();
+    assert!(
+        saved.contains("帶不走、沒存的檔：big.bin（60 MB") && saved.contains("存在這台電腦"),
+        "{saved}"
+    );
+}
+
+/// 照印出來的指令原樣貼進另一份 clone（路徑有空格）：拿得回全部改動，含取回了沒推的、AI 那份沒取回的、舊份裡的。
+#[test]
+fn everything_kept_here_comes_back_with_the_printed_command() {
+    let (s, pr, _) = busy("here-take-back");
+    public(&s);
+    let other = s.dir.join("my other clone");
+    let out = std::process::Command::new("git")
+        .args(["clone", "-q"])
+        .arg(&s.remote)
+        .arg(&other)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    sh_git(&other, &["config", "user.name", "使用者"]);
+    sh_git(&other, &["config", "user.email", "me@example.com"]);
+    let mut o = order(&s, 10, Some(&pr));
+    o.workspace.as_mut().unwrap().project.path = other.to_str().unwrap().to_string();
+    let refs = remote_refs(&s);
+    let got = run_both(&s, o);
+    assert_eq!(got.state, "done", "{got:?}");
+    assert_eq!(got.pr.as_deref(), Some("closed"));
+    assert_eq!(remote_refs(&s), refs, "GitHub 上的分支不動：{got:?}");
+    assert!(gone(&s), "一天後照刪");
+    assert!(bundle_path(&s).is_file(), "存好的檔不刪");
+    let line = take_back_line(got.saved.as_deref().unwrap());
+    assert!(line.contains("'"), "路徑要加引號：{line}");
+    let ok = std::process::Command::new("sh")
+        .args(["-c", &line])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "{line}：{ok:?}");
+    let show = |f: &str| sh_git(&other, &["show", &format!("{BRANCH}:{f}")]);
+    assert_eq!(show("src/lib.rs"), "pub fn a() { 2; }\n");
+    assert_eq!(show("ai.txt"), "AI 那份沒取回的\n");
+    let subs = sh_git(&other, &["log", "--format=%s", &format!("main..{BRANCH}")]);
+    assert!(subs.contains("放棄時舊份"), "{subs}");
+    let kept = sh_git(
+        &other,
+        &["log", "--all", "--format=%H", &format!("main..{BRANCH}")],
+    );
+    assert!(
+        kept.lines()
+            .any(|c| sh_git(&other, &["ls-tree", "-r", "--name-only", c]).contains("kept.txt")),
+        "舊份裡的改動也拿得回來"
+    );
+}
+
+/// 公開專案的半成品改到 `.github/`、帶假金鑰、跟遠端分支分岔：那幾道是推上去才要擋的，存這台不卡住，一天後照刪。
+#[test]
+fn what_would_block_a_push_does_not_block_keeping_here() {
+    use workspace_common::fake_gitleaks::MARK;
+    for case in ["ci", "decoy", "diverged"] {
+        let s = site(&format!("here-{case}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let pr = opened_pr(&s);
+        match case {
+            "ci" => ai_writes(&s, WF, "on: [push, pull_request]\n"),
+            "decoy" => ai_writes(
+                &s,
+                "src/lib.rs",
+                &format!("pub fn a() {{ \"{MARK}jjjj\"; }}\n"),
+            ),
+            _ => {
+                s.push_other(BRANCH, "other.txt");
+                ai_writes(&s, "src/lib.rs", "pub fn a() { 2; }\n");
+            }
+        }
+        public(&s);
+        let refs = remote_refs(&s);
+        let got = run(&s, 10, Some(&pr));
+        assert_eq!(got.state, "done", "{case}：{got:?}");
+        assert_eq!(remote_refs(&s), refs, "{case}：不推");
+        assert!(gone(&s), "{case}：一天後照刪");
+        assert!(got.saved.unwrap().contains("存在這台電腦"), "{case}");
+    }
+}
+
+/// 存好之後檔不見了、或換成別的分支打包的：一天後不刪、停下寫原因。
+#[test]
+fn a_kept_file_that_went_missing_or_changed_keeps_the_folders() {
+    for case in ["gone", "other"] {
+        let s = site(&format!("here-lost-{case}"));
+        s.opened(1);
+        ai_writes(&s, "src/lib.rs", "pub fn a() { 7; }\n");
+        public(&s);
+        first_only(&s, None);
+        let file = bundle_path(&s);
+        if case == "gone" {
+            std::fs::remove_file(&file).unwrap();
+        } else {
+            let c = s.control(1);
+            let tree = sh_git(&c, &["rev-parse", "origin/main^{tree}"]);
+            let side = sh_git(
+                &c,
+                &[
+                    "commit-tree",
+                    tree.trim(),
+                    "-p",
+                    "origin/main",
+                    "-m",
+                    "別的",
+                ],
+            );
+            sh_git(&c, &["update-ref", "refs/heads/side", side.trim()]);
+            std::fs::remove_file(&file).unwrap();
+            let f = file.to_str().unwrap();
+            sh_git(
+                &c,
+                &[
+                    "bundle",
+                    "create",
+                    "-q",
+                    f,
+                    "refs/heads/side",
+                    "--not",
+                    "origin/main",
+                ],
+            );
+            sh_git(&c, &["update-ref", "-d", "refs/heads/side"]);
+        }
+        let got = a_day_later(&s, None);
+        assert_eq!(got.state, "stuck", "{case}：{got:?}");
+        assert!(
+            got.detail
+                .contains("存好的檔不見了，或裡面不是存好的那一顆"),
+            "{case}：{got:?}"
+        );
+        assert!(s.ai(1).exists() && s.control(1).exists(), "{case}");
+    }
+}
+
+/// 打包完到核對之間又改了：改 AI 那份的再存一次、檔裡有；提交到控制程式那份的重打包。都不會被當成存過。
+#[test]
+fn changes_made_while_keeping_here_are_kept_too() {
+    for case in ["ai", "control"] {
+        let s = site(&format!("here-late-{case}"));
+        s.opened(1);
+        ai_writes(&s, "src/lib.rs", "pub fn a() { 7; }\n");
+        public(&s);
+        let mut once = true;
+        let o = order(&s, 10, None);
+        let got = said(
+            tidy::run(&o, &mut |m| {
+                if m == "tidy:saved-here" && std::mem::take(&mut once) {
+                    if case == "ai" {
+                        ai_writes(&s, "late.txt", "打包時寫的\n");
+                    } else {
+                        let c = s.control(1);
+                        sh_git(&c, &["commit", "-q", "--allow-empty", "-m", "打包時提交的"]);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap(),
+        );
+        assert_eq!(got.state, "todo", "{case}：{got:?}");
+        let inside = sh_git(
+            &s.control(1),
+            &["bundle", "list-heads", bundle_path(&s).to_str().unwrap()],
+        );
+        assert!(
+            inside.starts_with(&head(&s)),
+            "{case}：檔裡是最後那一顆：{inside}"
+        );
+        if case == "ai" {
+            assert_eq!(
+                taken_back(&s, &got, "late.txt").as_deref(),
+                Some("打包時寫的\n")
+            );
+            let got = a_day_later(&s, None);
+            assert_eq!(got.state, "done", "{case}：{got:?}");
+        } else {
+            // 不是收尾自己寫的操作紀錄：照現有的規矩當成有人動過，一天後資料夾留著（東西都已經在檔裡）。
+            let got = a_day_later(&s, None);
+            assert_eq!(got.state, "stuck", "{case}：{got:?}");
+        }
+    }
+}
+
+/// 上次存到一半留下鎖檔：照樣存得成。放存好的檔的資料夾寫不進去：再試，之後接著存。
+#[test]
+fn a_leftover_lock_or_an_unwritable_folder_does_not_lose_anything() {
+    let s = site("here-lock");
+    s.opened(1);
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 7; }\n");
+    public(&s);
+    let lock = std::path::PathBuf::from(format!("{}.part.lock", bundle_path(&s).display()));
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::write(&lock, "").unwrap();
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    assert!(!lock.exists());
+    assert!(bundle_path(&s).is_file());
+
+    use std::os::unix::fs::PermissionsExt;
+    let s = site("here-unwritable");
+    s.opened(1);
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 7; }\n");
+    public(&s);
+    let dir = bundle_path(&s).parent().unwrap().to_path_buf();
+    let o = order(&s, 10, None);
+    // 記下的樣子寫好（`tidy:pr` 之前）之後才把資料夾改成只能讀。
+    let got = said(
+        tidy::run(&o, &mut |m| {
+            if m == "tidy:pr" {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap(),
+    );
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(got.state, "retry", "{got:?}");
+    assert!(
+        got.detail.contains("沒有權限寫") && got.detail.contains("分鐘後再試"),
+        "{got:?}"
+    );
+    assert_eq!(s.remote_branch(BRANCH), None);
+    let got = run(&s, 11, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    assert!(bundle_path(&s).is_file());
+}
+
+/// 同一次放棄第一段重試，上次留下的檔跟現在的分支接不起來：卡住、不蓋掉，附那份的拿回指令。
+#[test]
+fn a_kept_file_that_does_not_fit_is_never_overwritten() {
+    let s = site("here-misfit");
+    s.opened(1);
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 7; }\n");
+    public(&s);
+    let c = s.control(1);
+    let tree = sh_git(&c, &["rev-parse", "origin/main^{tree}"]);
+    let side = sh_git(
+        &c,
+        &[
+            "commit-tree",
+            tree.trim(),
+            "-p",
+            "origin/main",
+            "-m",
+            "別的",
+        ],
+    );
+    sh_git(&c, &["update-ref", "refs/heads/side", side.trim()]);
+    let file = bundle_path(&s);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    sh_git(
+        &c,
+        &[
+            "bundle",
+            "create",
+            "-q",
+            file.to_str().unwrap(),
+            "refs/heads/side",
+            "--not",
+            "origin/main",
+        ],
+    );
+    sh_git(&c, &["update-ref", "-d", "refs/heads/side"]);
+    let before = std::fs::read(&file).unwrap();
+    let got = first(&order(&s, 10, None));
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert!(
+        got.detail.contains("接不起來") && got.detail.contains("要拿回上次那份：git -C"),
+        "{got:?}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before, "不蓋掉");
+    assert_eq!(s.remote_branch(BRANCH), None);
+}
+
+/// 上一輪存成檔之後被砍，重試前專案改成只有你看得到、AI 那份又改了：這一輪走推，照常寫好記下的樣子，一天後照刪。
+#[test]
+fn a_project_turned_private_before_the_retry_is_pushed_and_removed() {
+    let s = site("here-then-private");
+    s.opened(1);
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 7; }\n");
+    public(&s);
+    let o = order(&s, 10, None);
+    let killed = tidy::run(&o, &mut |m| {
+        if m == "tidy:saved-here" {
+            Err("砍在存好之後".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(killed.is_err());
+    assert!(bundle_path(&s).is_file());
+    seen_as(&s, &[]);
+    ai_writes(&s, "late.txt", "重試前寫的\n");
+    let got = first(&order(&s, 11, None));
+    assert_eq!(got.state, "todo", "{got:?}");
+    assert!(
+        got.saved.as_deref().unwrap().contains("推到分支"),
+        "{got:?}"
+    );
+    let tip = s.remote_branch(BRANCH).unwrap();
+    assert!(file_on(&s, &tip, "late.txt").is_some());
+    let got = a_day_later(&s, None);
+    assert_eq!(got.state, "done", "{got:?}");
+}
+
+/// 同一件放棄、改回來、再放棄：兩個檔都在，第二次的拿回指令指第二個檔。
+#[test]
+fn dropped_twice_keeps_two_files() {
+    let s = site("here-twice");
+    s.opened(1);
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 7; }\n");
+    public(&s);
+    first_only(&s, None);
+    ai_writes(&s, "second.txt", "第二次放棄之前寫的\n");
+    let mut o = order(&s, 20, None);
+    o.workspace
+        .as_mut()
+        .unwrap()
+        .dropped
+        .as_mut()
+        .unwrap()
+        .since = 2;
+    let got = first(&o);
+    assert_eq!(got.state, "todo", "{got:?}");
+    assert!(tidy_bundle(&s, 1).is_file() && tidy_bundle(&s, 2).is_file());
+    let line = take_back_line(got.saved.as_deref().unwrap());
+    assert!(
+        line.contains(tidy_bundle(&s, 2).to_str().unwrap()),
+        "{line}"
+    );
+    assert_eq!(
+        taken_back(&s, &got, "second.txt").as_deref(),
+        Some("第二次放棄之前寫的\n")
+    );
+}
+
+/// 公開專案，兩段的每個 `mark` 各砍一次：結果一樣，拿回來的指令也一樣。
+#[test]
+fn killed_after_every_step_a_public_project_ends_the_same_way() {
+    let setup = |name: &str| {
+        let (s, pr, _) = busy(name);
+        public(&s);
+        (s.remote_branch(BRANCH), s, pr)
+    };
+    let (_, s, pr) = setup("here-crash-count");
+    let mut marks = Vec::new();
+    let mut log = |m: &str| {
+        marks.push(m.to_string());
+        Ok(())
+    };
+    let whole = said(tidy::run(&order(&s, 10, Some(&pr)), &mut log).unwrap());
+    tidy::run(&to_delete(order(&s, 10, Some(&pr))), &mut log).unwrap();
+    assert!(marks.iter().any(|m| m == "tidy:saved-here"), "{marks:?}");
+    assert!(!marks.iter().any(|m| m == "tidy:pushed"), "{marks:?}");
+    // 只比存好那句（前面關 PR 那句被砍在關完之後會變成「已經關掉」）。
+    let plain = |got: &str, s: &Site| {
+        let at = got.find("還沒推的").unwrap_or(0);
+        got[at..].replace(s.dir.to_str().unwrap(), "<場地>")
+    };
+    let want = plain(whole.saved.as_deref().unwrap(), &s);
+    for k in 1..=marks.len() {
+        let (before, s, pr) = setup(&format!("here-crash-{k}"));
+        let mut n = 0;
+        let mut kill = |m: &str| {
+            n += 1;
+            if n == k {
+                Err(format!("砍在第 {k} 個（{m}）"))
+            } else {
+                Ok(())
+            }
+        };
+        let got = match tidy::run(&order(&s, 10, Some(&pr)), &mut kill) {
+            Err(_) => run(&s, 11, Some(&pr)),
+            Ok(o) => {
+                let saved = said(o).saved;
+                let second = tidy::run(&to_delete(order(&s, 10, Some(&pr))), &mut kill);
+                assert!(second.is_err(), "第 {k} 個該被砍");
+                let o = to_delete(order(&s, 11, Some(&pr)));
+                Said {
+                    saved,
+                    ..said(tidy::run(&o, &mut |_| Ok(())).unwrap())
+                }
+            }
+        };
+        assert_eq!(
+            got.state,
+            "done",
+            "砍在第 {k} 個（{}）：{got:?}",
+            marks[k - 1]
+        );
+        assert!(gone(&s), "砍在第 {k} 個：資料夾要刪掉");
+        assert_eq!(s.remote_branch(BRANCH), before, "砍在第 {k} 個：不推");
+        assert_eq!(
+            plain(got.saved.as_deref().unwrap(), &s),
+            want,
+            "砍在第 {k} 個"
+        );
+        assert_eq!(
+            taken_back(&s, &got, "ai.txt").as_deref(),
+            Some("AI 那份沒取回的\n"),
+            "砍在第 {k} 個"
+        );
+    }
 }

@@ -30,6 +30,7 @@ mod only_checks;
 pub mod open_pr;
 pub mod others;
 pub mod push;
+pub mod seen;
 mod since_agreed;
 mod take_in;
 pub mod title;

@@ -1,5 +1,6 @@
 //! 放棄的收尾「記下存好那一刻的樣子、滿一天再比」（`tidy.rs` 檔頭第 1、3 步與第二段）。
-//! 每一份資料夾（AI 那份、控制程式那份、每一份 `.kept-` 舊份）各一格，加上存好的檔裡是哪一顆。比的時候整份相等才算沒動過，不逐項判。
+//! 每一份資料夾（AI 那份、控制程式那份、每一份 `.kept-` 舊份）各一格，加上存好的檔（`bundle_file`，別人看得到的專案才有）裡是哪一顆。
+//! 比的時候整份相等才算沒動過，不逐項判。
 //!
 //! 一格記：
 //! - 在不在。
@@ -42,7 +43,7 @@ pub struct LeftFile {
     pub left: Option<Shape>,
 }
 
-/// 整份樣子：每一份資料夾一格，加上存好的檔裡是哪一顆（沒有存成檔就空的）。
+/// 整份樣子：每一份資料夾一格，加上存好的檔裡是哪一顆（這次放棄沒存成檔就空的；`left::measure` 一律填空的，由 `tidy.rs` 補）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shape {
     pub copies: Vec<Copy>,
@@ -582,25 +583,30 @@ fn git_differ(a: &GitLook, b: &GitLook) -> String {
     said.join("、")
 }
 
-/// 一個存好的檔（`git bundle`）裡這條分支指到哪一顆；讀不到回 `None`。在 `control` 裡下指令（不在 AI 那份）。
-pub fn bundle_head(control: &Path, bundle: &Path, branch_ref: &str) -> Option<String> {
+/// 一個存好的檔（`git bundle`）裡那一條分支指到哪一顆（`git bundle list-heads` 唯一那一行）；檔不在、讀不出、不止一行都回 `None`。
+/// 在 `control` 裡下指令（不在 AI 那份）。
+pub fn bundle_head(control: &Path, bundle: &Path) -> Option<String> {
     if !bundle.is_file() {
         return None;
     }
     let out = Git::local(control)
         .args(["bundle", "list-heads"])
         .arg(bundle)
-        .arg(branch_ref)
         .output()
         .ok()?;
     if out.code != 0 {
         return None;
     }
-    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
-        l.split_once(' ')
-            .filter(|(_, r)| *r == branch_ref)
-            .map(|(s, _)| s.to_string())
-    })
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let (sha, name) = lines.next()?.split_once(' ')?;
+    let sane = sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit());
+    (lines.next().is_none() && sane && name.starts_with("refs/heads/")).then(|| sha.to_string())
+}
+
+/// 這次放棄存好的檔（`<keep>-<放棄的時間>.bundle`）：同一件再放棄一次是另一個檔，不會蓋掉上一次的。
+pub fn bundle_file(keep: &Path, since: i64) -> PathBuf {
+    with_suffix(keep, &format!("-{since}.bundle"))
 }
 
 /// 這一份資料夾在不在（捷徑也算在）。

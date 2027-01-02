@@ -1,5 +1,5 @@
-//! `tidy-dropped`：放棄的工作的收尾，分兩段。第一段關掉開著的 PR、把還沒推的改動推到 GitHub 上這件工作的分支（之後找得回）、
-//! 記下兩份資料夾存好那一刻的樣子（`left.rs`），交回 `todo`；資料夾不刪。巡查滿 `KEEP`（一天）後帶 `delete` 再派一次（第二段）：
+//! `tidy-dropped`：放棄的工作的收尾，分兩段。第一段關掉開著的 PR、把還沒推的改動存起來（之後找得回）：只有你看得到的專案
+//! 推到 GitHub 上這件工作的分支，別人也看得到的存成這台的一個檔、不推；記下兩份資料夾存好那一刻的樣子（`left.rs`），交回 `todo`；資料夾不刪。巡查滿 `KEEP`（一天）後帶 `delete` 再派一次（第二段）：
 //! 資料夾跟記下的一樣才刪，不一樣就停下、資料夾一直留著。派工單沒有 `dropped` 那格（舊的）當成第一段，只存、不刪。
 //! 不是步驟表的動作（放棄的工作在資料檔裡已經是取消，不能再走格子）：不在動作清單上，只有巡查的工人層派得到它
 //! （`worker/watch.rs` 的 `tidy_round`），步驟表寫這個名字照樣報「沒有這個動作」。
@@ -37,16 +37,24 @@
 //!    AI 那份有沒取回的改動（取回過、分支上卻找不到那個內容的也算，`unsaved`）→ 存成一個提交接在 HEAD 後面。每存一個 `mark("tidy:saved")`。重來時認得做過：舊份看
 //!    `base..HEAD` 的提交訊息裡有沒有它的名字，AI 那份看快照是不是已經是 HEAD 的內容。
 //!    b. PR 已合併、存之前的 HEAD 在合併的那一版的歷史裡、2a 沒存出新提交 → 不用推（GitHub 合併後自動刪掉的分支不推回去）。
-//!    HEAD 在剛抓的主分支歷史裡 → 沒有東西要推。不在：看遠端同名分支——不在、或是 HEAD 的祖先 → 推（只往前推）；
-//!    就是 HEAD、或 HEAD 是它的祖先（同事在 PR 上多推過）→ 不用推；兩邊分岔 → 卡住。
-//!    收進來過的別人的提交、你又從 PR 拿掉的（`push::taken_out`）→ 不推、卡住。
-//!    要推的改到 `.github/`、GitHub 上還沒有 → 不推、卡住、資料夾留著（`ci::not_yet_pushed`；所有步驟表都這樣，使用者看過也不推）。
-//!    推之前交給送出前的關口（`outbound::push`）：查到金鑰、家目錄路徑、email → 不推、卡住、資料夾留著；
-//!    gitleaks 逾時 → 再試；其他沒查完（沒給 gitleaks、被換過、讀不懂）→ 卡住。`mark("tidy:pushed")`。
+//!    HEAD 在剛抓的主分支歷史裡 → 沒有東西要推。不在：看遠端同名分支——就是 HEAD、或 HEAD 是它的祖先（同事在 PR 上多推過）→ 不用推。
+//!    其他的都有東西要推，先問誰看得到（`github/seen.rs`，每次當場問、不記住）：
+//!    - 別人也看得到（公開、內部、不止一個帳號、有邀請中的、GitHub 回沒權限或找不到、遠端不在 GitHub）→ 存成這台的檔
+//!      `<keep>-<放棄的時間>.bundle`（`save_here`，只裝主分支沒有的提交），不推，下面分岔、拿掉的提交、`.github/`、金鑰那幾道都不走
+//!      （推上去才要查）。先清上次留下的半份與鎖檔；檔已經在（同一次放棄重試）→ 裡面那一顆在 HEAD 的歷史裡才重存，接不上的卡住、不蓋。
+//!      先試寫一次，寫不進去（硬碟滿、沒權限）→ 再試；之後 git 才回錯、`verify` 沒過 → 卡住。`mark("tidy:saved-here")`。
+//!      派工單沒有 `dropped` 那格（升級前排的）→ 沒地方放，卡住、不推。
+//!    - 問不到（連不上、`gh` 沒登入或沒裝）→ 再試，不推也不存。
+//!    - 只有你看得到：遠端同名分支不在、或是 HEAD 的祖先 → 推（只往前推）；兩邊分岔 → 卡住。
+//!      收進來過的別人的提交、你又從 PR 拿掉的（`push::taken_out`）→ 不推、卡住。
+//!      要推的改到 `.github/`、GitHub 上還沒有 → 不推、卡住、資料夾留著（`ci::not_yet_pushed`；所有步驟表都這樣，使用者看過也不推）。
+//!      推之前交給送出前的關口（`outbound::push`）：查到金鑰、家目錄路徑、email → 不推、卡住、資料夾留著；
+//!      gitleaks 逾時 → 再試；其他沒查完（沒給 gitleaks、被換過、讀不懂）→ 卡住。`mark("tidy:pushed")`。
+//!
 //!    c. 專案沒有遠端（只登記本機 repo）：不推。控制程式那份的 origin 就是你的 repo，只讀地抓同名分支來比：
 //!    HEAD 是它的祖先或就是它 → 照刪；不是 → 卡住，印要留時自己抓的指令。控制程式不寫你的 repo。
 //! 3. 核對再寫 `left`（`settle_left`）：AI 那份、舊份再看一次有沒有還沒存的，控制程式那份的 HEAD 是不是剛存好的那顆；
-//!    不是就回第 2 步，最多 3 次，還在變交 `retry`。都存了：AI 那份與舊份的內容用剛才那次算的，工作分支用現在的，
+//!    這一輪存成檔的，檔裡那一顆也要就是 HEAD（記進 `left.bundle`）。不是就回第 2 步，最多 3 次，還在變交 `retry`。都存了：AI 那份與舊份的內容用剛才那次算的，工作分支用現在的，
 //!    控制程式那份的操作紀錄多出來的只有存的時候寫的才用現在的；其他一律用 `first` 的（存不了的東西途中動過，第二段會比出來停下）。
 //!    沒開過分支的（計畫階段）沒有東西要存，`left` 就是 `first`。
 //! 4. 刪掉 `refs/foreman/tidy-deleting`，交 `todo`，`facts` 帶 `tidy_saved`（東西現在在哪、怎麼拿回來）。第一段沒有刪資料夾的程式。
@@ -55,18 +63,20 @@
 //! 1. 三種資料夾都不在 → 只剩暫存處，清完交 `done`。控制程式那份不在、記的卻是在 → 卡住。
 //! 2. 有 `tidy-deleting`、AI 那份不在、記的是在 → 上次比過、刪到一半被砍，接著刪。其他情況有這個記號，先刪掉再從頭比。
 //! 3. 有程式在兩份裡（讀 `/proc`，列不出來也算）→ 交 `todo`、不帶 `tidy_saved`，巡查往後 5 分鐘。
-//! 4. 重量一次跟 `left` 整份一樣 → 寫 `tidy-deleting` → `workspace::remove_copies`（AI 那份、控制程式那份、`.kept-` 舊份、暫存處、
+//! 4. 重量一次跟 `left` 整份一樣（存成檔的，檔裡那一顆也要一樣：`git bundle list-heads` 唯一那一行）→ 寫 `tidy-deleting` → `workspace::remove_copies`（AI 那份、控制程式那份、`.kept-` 舊份、暫存處、
 //!    歸屬記號，`cleanup:ai`、`cleanup:control`）→ 刪 `.left.json` → `done`「兩份資料夾已刪」。
-//! 5. 不一樣、記下的樣子讀不懂、不見、不是這次放棄的 → `stuck`，原因寫哪一份哪裡不一樣，資料夾都留著，什麼都不存。
+//! 5. 不一樣（含存好的檔不見了、裡面換成別的）、記下的樣子讀不懂、不見、不是這次放棄的 → `stuck`，原因寫哪一份哪裡不一樣，
+//!    資料夾都留著，什麼都不存。存好的檔兩段都不刪：放棄錯了拿回來用。
 //!
 //! 結果一律交「過」，`facts` 帶 `tidy_state`（`todo`／`done`／`retry`／`stuck`）、`tidy_detail`（給人看的那句）、
 //! `tidy_pr`（這次看到 PR 已關掉或已合併才有）、`tidy_saved`（第一段存好時）。連不上、`gh` 沒登入或沒裝 → `retry`（不附刪除指令：沒推的可能還沒推）；
 //! 再試也一樣的 → `stuck`，附要留的指令與自己刪的指令。
 //!
-//! 之後要做「放棄後復原」的線注意：收完資料夾就不在了，GitHub 上的分支還在；開工作不能指定分支，另開一件是從最新的主分支重做。
+//! 之後要做「放棄後復原」的線注意：收完資料夾就不在了，GitHub 上的分支（或這台存好的檔）還在；開工作不能指定分支，另開一件是從最新的主分支重做。
 
 use super::super::Mark;
 use super::super::github::push::{remote_head, taken_out};
+use super::super::github::seen::{Seen, Why, seen_by_others};
 use super::super::github::{
     NoMode, Step, fetch_branch, gh_json, gh_ok, have, is_ancestor, mode_of, short,
 };
@@ -355,6 +365,7 @@ fn save(order: &ProgramOrder, ws: &OrderWorkspace, mark: Mark) -> Result<Program
     let mut rounds = 0;
     loop {
         said.truncate(before);
+        let mut here = false;
         let opened_now = git_dir(control).is_dir() && opened(control)?;
         if git_dir(control).is_dir() {
             let kept = if opened_now {
@@ -369,7 +380,16 @@ fn save(order: &ProgramOrder, ws: &OrderWorkspace, mark: Mark) -> Result<Program
             };
             match kept {
                 Kept::Fine(mut more) => said.append(&mut more),
+                Kept::Here(mut more) => {
+                    said.append(&mut more);
+                    here = true;
+                }
                 Kept::Retry(step) => return Ok(retry(step, seen_pr)),
+                Kept::Later(why) => {
+                    let mins = RETRY_AFTER.as_secs() / 60;
+                    said.push(format!("{why}，{mins} 分鐘後再試"));
+                    return Ok(outcome(TidyState::Retry, said.join("；"), seen_pr));
+                }
                 // 前面做過什麼、哪張 PR 沒關也要看得到：卡住之後不會再跑一次。
                 Kept::Stuck(why) => {
                     said.push(why);
@@ -393,7 +413,9 @@ fn save(order: &ProgramOrder, ws: &OrderWorkspace, mark: Mark) -> Result<Program
         } else {
             None
         };
-        match settle_left(ws, order.job, d, saved_head.as_deref())? {
+        // 這一輪真的存成檔才看檔裡那一顆；這一輪走推的不看（重試前專案改成私人，上一輪留下的檔不會讓它一直重來）。
+        let bundle = here.then(|| left::bundle_file(&d.keep, d.since));
+        match settle_left(ws, order.job, d, saved_head.as_deref(), bundle.as_deref())? {
             Left::Written => break,
             Left::Again if rounds + 1 < SETTLE_ROUNDS => rounds += 1,
             Left::Again => {
@@ -452,15 +474,23 @@ fn measure(
         kept: &kept_from,
         before,
     };
-    left::measure(&ws.ai, control, &kept_copies(&ws.ai, job)?, &froms)
+    let mut shape = left::measure(&ws.ai, control, &kept_copies(&ws.ai, job)?, &froms)?;
+    // 第二段：存成檔的，再讀一次檔裡那一顆（檔不見、讀不出、換成別的都會跟記下的不一樣，`differ` 寫得出原因）。
+    if before.is_some_and(|b| b.bundle.is_some()) {
+        shape.bundle = (ws.dropped.as_ref())
+            .and_then(|d| left::bundle_head(control, &left::bundle_file(&d.keep, d.since)));
+    }
+    Ok(shape)
 }
 
-/// 第一段第 3 步（見檔頭）：核對都存了才寫 `left`。`saved_head` 是第 2 步做完時控制程式那份的 HEAD（沒開過分支是空的）。
+/// 第一段第 3 步（見檔頭）：核對都存了才寫 `left`。`saved_head` 是第 2 步做完時控制程式那份的 HEAD（沒開過分支是空的）；
+/// `bundle` 是這一輪存成的檔（沒存成檔是空的），裡面那一顆要就是 HEAD（打包時又提交了就重存），記進 `left.bundle`。
 fn settle_left(
     ws: &OrderWorkspace,
     job: crate::store::JobId,
     d: &OrderDropped,
     saved_head: Option<&str>,
+    bundle: Option<&Path>,
 ) -> Result<Left, String> {
     let file = left::load(&d.keep)?
         .filter(|f| f.since == d.since)
@@ -502,6 +532,12 @@ fn settle_left(
     }
     if head(control)? != saved_head || again {
         return Ok(Left::Again);
+    }
+    if let Some(file) = bundle {
+        match left::bundle_head(control, file) {
+            Some(h) if h == saved_head => left.bundle = Some(h),
+            _ => return Ok(Left::Again),
+        }
     }
     // 控制程式那份：工作分支用現在的（存的時候自己會往前移）；操作紀錄多出來的只有存的時候寫的才用現在的，有別的行留 `first` 的。
     let now = left::git_look(control)?;
@@ -767,7 +803,11 @@ fn gh_of(ws: &OrderWorkspace) -> Result<Gh, String> {
 enum Kept {
     /// 做完了：給人看的幾句。
     Fine(Vec<String>),
+    /// 做完了，這一輪存成這台的檔（別人看得到的專案）：第 3 步要核對檔裡那一顆就是 HEAD。
+    Here(Vec<String>),
     Retry(Step),
+    /// 存好的檔寫不進去（硬碟滿、沒權限）：原因，晚點再試。
+    Later(String),
     Stuck(String),
 }
 
@@ -1062,6 +1102,26 @@ fn keep_branch(
             });
             return Ok(Kept::Fine(said));
         }
+        _ => {}
+    }
+    // 別人看得到：存成這台的檔，不走分岔、金鑰、`.github/` 那幾道（推上去才要查的）。沒遠端的（`local`）後面照舊卡住。
+    // 拿掉這道，tests/drop_tidy.rs 裡公開專案的那幾支會看到 GitHub 上多出分支。
+    if !local {
+        match seen(ws) {
+            Err(why) => return Ok(Kept::Stuck(why)),
+            Ok(Seen::Others(why)) => {
+                let n = match &there {
+                    Some(t) if have(control, t)? => count(t)?,
+                    _ => count(base)?,
+                };
+                return save_here(ws, &b, &now, n, why, said, mark);
+            }
+            // 沒登入、沒裝、連不上各自照現成的 `retry()` 寫字（沒登入會叫你跑 gh auth login）。
+            Ok(Seen::Retry(later)) => return Ok(Kept::Retry(later.into())),
+            Ok(Seen::OnlyYou) => {}
+        }
+    }
+    match &there {
         // 它在 HEAD 的歷史裡：照推（只往前推）。
         Some(t) if have(control, t)? && is_ancestor(control, t, &now)? => {}
         None => {}
@@ -1151,6 +1211,132 @@ fn keep_branch(
         short(&now)
     ));
     Ok(Kept::Fine(said))
+}
+
+/// 這個專案除了你還有沒有別人看得到（見檔頭 2b）。遠端不在 GitHub（派工單沒有 GitHub 那段）當成查不出來。
+fn seen(ws: &OrderWorkspace) -> Result<Seen, String> {
+    if ws.github.is_none() {
+        return Ok(Seen::Others(Why::Unknown));
+    }
+    let gh = gh_of(ws).map_err(|e| {
+        format!("專案的遠端解不出 GitHub 的 repo（{e}），查不了誰看得到，不推，資料夾先不刪。")
+    })?;
+    Ok(seen_by_others(&gh))
+}
+
+/// 別人看得到的專案：還沒推的存成這台的一個檔（`left::bundle_file`），不推（見檔頭 2b）。`said` 是前面累積的幾句
+/// （2a「帶不走、沒存的檔」在裡面，一天後資料夾刪掉那些檔就沒了，不能丟）。
+fn save_here(
+    ws: &OrderWorkspace,
+    b: &str,
+    now: &str,
+    n: u64,
+    why: Why,
+    mut said: Vec<String>,
+    mark: Mark,
+) -> Result<Kept, String> {
+    let control = &ws.control;
+    let Some(d) = &ws.dropped else {
+        return Ok(Kept::Stuck(format!(
+            "{}，這張派工單卻是升級前排的、沒有放存好的檔的地方，還沒推的 {n} 個提交不推，資料夾先不刪。\n{}",
+            why.say(),
+            fetch_hint(ws, b)
+        )));
+    };
+    let bundle = left::bundle_file(&d.keep, d.since);
+    let part = left::with_suffix(&bundle, ".part");
+    // 上次存到一半被砍留下的半份與 git 的鎖檔：先清掉，不然 git 會說檔已經在、被鎖住。
+    for f in [left::with_suffix(&part, ".lock"), part.clone()] {
+        match std::fs::remove_file(&f) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Ok(Kept::Later(unwritable(&f, &e))),
+        }
+    }
+    // 已經有這次放棄的檔＝同一次放棄第一段重試：接得上現在的分支才重存，接不上的不蓋掉。
+    let fresh = if present(&bundle) {
+        match left::bundle_head(control, &bundle) {
+            Some(h) if h == now => false,
+            Some(h) if have(control, &h)? && is_ancestor(control, &h, now)? => true,
+            _ => {
+                return Ok(Kept::Stuck(format!(
+                    "上次存的那份（{}）跟現在的分支接不起來，不蓋掉，還沒推的 {n} 個提交不推，資料夾先不刪。\n要拿回上次那份：{}",
+                    bundle.display(),
+                    restore(ws, &bundle, b)
+                )));
+            }
+        }
+    } else {
+        true
+    };
+    if fresh {
+        // 先試寫一次：硬碟滿、沒權限晚點再試；試寫過了 git 才回錯的，再試也一樣，卡住。
+        if let Err(e) = std::fs::write(&part, b"") {
+            return Ok(Kept::Later(unwritable(&part, &e)));
+        }
+        let main = workspace::main_ref(&ws.project.branch);
+        let git_said = |out: crate::workspace::git::Out| {
+            out.stderr
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("沒有錯誤訊息")
+                .to_string()
+        };
+        let made = Git::local(control)
+            .args(["bundle", "create", "--quiet"])
+            .arg(&part)
+            .arg(format!("refs/heads/{b}"))
+            .args(["--not", &main])
+            .output()?;
+        let checked = if made.code == 0 {
+            Git::local(control)
+                .args(["bundle", "verify", "--quiet"])
+                .arg(&part)
+                .output()?
+        } else {
+            made
+        };
+        if checked.code != 0 {
+            let _ = std::fs::remove_file(&part);
+            return Ok(Kept::Stuck(format!(
+                "還沒推的 {n} 個提交要存成這台的檔，git 沒存成（{}），不推，資料夾先不刪。\n{}",
+                git_said(checked),
+                fetch_hint(ws, b)
+            )));
+        }
+        if let Err(e) = std::fs::rename(&part, &bundle) {
+            return Ok(Kept::Later(unwritable(&bundle, &e)));
+        }
+        mark("tidy:saved-here")?;
+    }
+    said.push(format!(
+        "還沒推的 {n} 個提交存在這台電腦，沒有推上去（{}）。\n要拿回來：{}",
+        why.say(),
+        restore(ws, &bundle, b)
+    ));
+    Ok(Kept::Here(said))
+}
+
+/// 從存好的檔拿回這件分支的整行指令：先抓主分支（打包檔只裝主分支沒有的提交，要靠主分支的舊提交才接得上，
+/// 沒先抓會回 `lacks these prerequisite commits`），再抓成同名分支（不加 `+`，你那邊同名分支改過會被拒，不蓋掉）。
+fn restore(ws: &OrderWorkspace, bundle: &Path, b: &str) -> String {
+    let repo = quote(std::ffi::OsStr::new(&ws.project.path));
+    format!(
+        "git -C {repo} fetch origin && {}",
+        fetch_cmd(&ws.project.path, bundle, b, b)
+    )
+}
+
+/// 存好的檔寫不進去的那句（晚點再試）。
+fn unwritable(file: &Path, e: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    let what = match e.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "硬碟滿了",
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => "沒有權限寫",
+        _ => "寫不進去",
+    };
+    format!("存好的檔 {} {what}（{e}），還沒存、也沒推", file.display())
 }
 
 /// 沒有遠端的專案還有提交不在你的 repo 裡（見檔頭 2c）。
@@ -1459,7 +1645,7 @@ fn stuck(
     if let Some(s) = &ws.staging {
         paths.push(beside(s.join(format!("j{}-", order.job)).as_os_str(), ""));
     }
-    // 記下的樣子一起刪；存好的程式（`.bundle`）不帶：那是放棄錯了拿回來用的。
+    // 記下的樣子一起刪；存好的程式（`<keep>-<放棄的時間>.bundle`）不帶：那是放棄錯了拿回來用的。
     if let Some(d) = &ws.dropped
         && present(&left_file(&d.keep))
     {
