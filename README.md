@@ -50,7 +50,7 @@ cargo test --workspace --locked
 
 測試用的暫存資料夾放在 `/dev/shm`（在記憶體裡，不在磁碟上），名字是 `foreman-<種類>-<程序編號>-<測試裡另取的短名>`（不一定等於測試函式名）：過了就刪；沒過留著，路徑印在失敗訊息的「留著給查：…」那行，一小時後下一次跑測試時自動清掉。放記憶體是因為測試裡的程式每寫一筆都要等磁碟確認，好幾支一起放磁碟時要排隊，機器忙時整套會被拖慢到紅。要放別處就設 `TMPDIR`（例如 `TMPDIR=/tmp cargo test …`）。
 
-推上去之前跑 `bash scripts/checks.sh near`（要先裝 `jq` 與 `node`，只在 Linux 上跑過）：只查排版、測試分類、程式寫法檢查（clippy）、行數這四樣。repo 是公開的時候這樣就夠，測試、網頁測試、瀏覽器由 GitHub 跑，最後一行是「排版與語法都過（測試在 GitHub 跑）」。repo 是私人的、變數 `PR_TESTS` 設成 `no`、查不到、或跟 `origin/main` 比改到檢查本身時，它自己改跑完整的小檢查（就是 `bash scripts/checks.sh small`）並印原因，最後一行是「全過」或「紅：…」。會跑哪些加 `--list` 看。
+推上去之前跑 `bash scripts/checks.sh near`（要先裝 `jq` 與 `node`，只在 Linux 上跑過）：只查排版、測試分類、程式寫法檢查（clippy）、測試名單、行數這五樣。repo 是公開的時候這樣就夠，測試、網頁測試、瀏覽器由 GitHub 跑，最後一行是「排版與語法都過（測試在 GitHub 跑）」。repo 是私人的、變數 `PR_TESTS` 設成 `no`、查不到、或跟 `origin/main` 比改到檢查本身時，它自己改跑完整的小檢查（就是 `bash scripts/checks.sh small`）並印原因，最後一行是「全過」或「紅：…」。會跑哪些加 `--list` 看。
 
 「檢查本身」是 `.github/`、`scripts/checks.sh`、`queue.sh`、`test-parallel.sh`、`own-systemd.sh`、`checks-leave.txt`、`control-lines.sh`，加上 `long-tests.mjs` 改到做法的時候（只在登記名單加一列不算）：這些改鬆了，GitHub 會照改鬆的那份跑，所以要在這台跑完。
 
@@ -92,6 +92,19 @@ cargo test --locked -p foreman --test all store_open::
 - 在 GitHub 的小檢查上一檔要跑 10 秒以上的，把秒數寫進 `SECONDS`（分台跑時照它分）：看 rust 那 4 台「後端測試」那步印的「過 N 秒」，取最近幾輪的中位數，不拿自己電腦量的填。
 
 自己查有沒有寫對：`node scripts/long-tests.mjs --problems`，應該印 `283 個測試檔都分類了，每次都跑 12 個（上限 12）` 這樣一行（數字會變）；有錯就一行一個印出來。
+
+**拿掉測試要寫一行理由。** 刪掉、改名、或改成不跑（`#[ignore]`、`test.skip`、`{ skip: true }`、`describe.skip`）一支既有的測試，合併前的「測試名單」那步會紅，印出是哪一支：
+
+```
+少了 1 支（主分支有、這次沒有）：
+  crates/foreman/tests/checks_script.rs::only_the_small_one_on_github_may_leave_tests_out
+```
+
+真的要拿掉，在 `scripts/test-removals.txt` 加一行：照紅的訊息抄那一串、一個 tab、為什麼（至少 6 個字元），例如 `crates/foreman/tests/checks_script.rs::only_the_small_one_on_github_may_leave_tests_out	改名成 only_github_may_leave_tests_out，內容沒變`。新加一支一開始就不跑的（要真的登入帳號那種）也要寫。只有這次新加的行算數，以前的舊行沒有作用、可以刪。
+
+- 後端測試照名字比：改名也算少一支。同名測試搬到別的檔不算。
+- 網頁測試照每個檔淨少幾支比：同一個檔改一支的名字不紅，少了才紅，要寫的行數等於少的支數，寫紅的訊息列的其中幾支都行。
+- 自己查：`node scripts/test-guard.mjs --base "$(git merge-base origin/main HEAD)"`（跟分岔點比；直接給 `origin/main` 的話，分支落後主分支時會把主分支後來加的算成少了），應該印 `這次沒改到測試檔` 或 `比了 N 個改到的測試檔：…；少了 0、新跳過 0、…`。比對程式用的是主分支那份，這次順手改它不影響這次的結果；怎麼讀、保護不到什麼寫在它的開頭。
 
 **新測試不能拿秒數判斷過不過。** 電腦一忙什麼都變慢，「3 秒內要做完」「睡 0.3 秒再看」這種測試就會紅，但程式沒壞。「網頁測試」那步會掃 `crates/*/tests` 的 `.rs`，與 `web/tests`、`scripts` 的 `.mjs`、`.js`、`.sh`，新寫的會紅，印出哪個檔第幾行。只想跑這一項：
 
@@ -172,7 +185,7 @@ node scripts/ticket.mjs set 4
 
 ### foreman 做自己的工作時跑的檢查
 
-`scripts/checks.sh` 還有第三種跑法，給 foreman 在自己的工作裡叫：不帶模式、有環境變數 `FOREMAN_REPORT` 時，照〈檢查腳本怎麼回報〉寫回報。專案是公開的、步驟表有等自動檢查與合併兩步時，foreman 多給一個 `FOREMAN_MAY_LEAVE`：沒改到檢查本身就只查排版、測試分類、clippy、行數，其餘留給 GitHub 那 9 台。給不給、為什麼，寫在那次執行資料夾的 `may-leave.txt`；腳本自己判「改到檢查本身」的，看它印的字。沒給時（私人、問不到、沒有合併那步、點名重跑、合併前的補跑）照下面跑：第一次跟 `origin/main` 比，照上面那張表只跑有關的；瀏覽器檢查改到畫面時三種都開，只改「送資料給畫面」的後端（`crates/foreman/src/web/`、`card_view.rs`、`upgrade_view.rs`、`wrap_view.rs`、`prevent_view.rs`）時只開接真的控制程式那種。比不出改了什麼就全跑。紅了只重跑紅的那幾個，不再挑一次。登記一次就能在 foreman 裡開「改 foreman 自己」的工作（`--only-you` 列的是把關的核心：決定檢查過不過的、擋 AI 指令的、認是誰下指令的、合併與換正式版前那幾道）：
+`scripts/checks.sh` 還有第三種跑法，給 foreman 在自己的工作裡叫：不帶模式、有環境變數 `FOREMAN_REPORT` 時，照〈檢查腳本怎麼回報〉寫回報。專案是公開的、步驟表有等自動檢查與合併兩步時，foreman 多給一個 `FOREMAN_MAY_LEAVE`：沒改到檢查本身就只查排版、測試分類、clippy、測試名單、行數，其餘留給 GitHub 那 9 台。給不給、為什麼，寫在那次執行資料夾的 `may-leave.txt`；腳本自己判「改到檢查本身」的，看它印的字。沒給時（私人、問不到、沒有合併那步、點名重跑、合併前的補跑）照下面跑：第一次跟 `origin/main` 比，照上面那張表只跑有關的；瀏覽器檢查改到畫面時三種都開，只改「送資料給畫面」的後端（`crates/foreman/src/web/`、`card_view.rs`、`upgrade_view.rs`、`wrap_view.rs`、`prevent_view.rs`）時只開接真的控制程式那種。比不出改了什麼就全跑。紅了只重跑紅的那幾個，不再挑一次。登記一次就能在 foreman 裡開「改 foreman 自己」的工作（`--only-you` 列的是把關的核心：決定檢查過不過的、擋 AI 指令的、認是誰下指令的、合併與換正式版前那幾道）：
 
 ```
 foreman project set foreman --path ~/workspace/foreman --branch main --checks scripts/checks.sh --pr-title conventional --ui-paths web/css/,web/js/,web/assets/,web/index.html,web/work.html,web/prevent.html --only-you 'scripts/checks.sh,scripts/queue.sh,scripts/test-parallel.sh,scripts/own-systemd.sh,scripts/checks-leave.txt,scripts/control-lines.sh,scripts/stage.sh,CLAUDE.md,crates/foreman/src/guard/,crates/foreman/src/who.rs,crates/foreman/src/only_you.rs,crates/foreman/src/access.rs,crates/foreman/src/inbox/peer.rs,crates/foreman/src/web/pair.rs,crates/foreman/src/engine/program/github/merge.rs,crates/foreman/src/engine/program/github/since_agreed.rs,crates/foreman/src/engine/program/github/others.rs,crates/foreman/src/engine/program/github/local_pass.rs,crates/foreman/src/outbound/,crates/foreman/src/engine/program/pen.rs,crates/foreman-core/src/check_run.rs,crates/foreman/src/worker/decoy.rs'
