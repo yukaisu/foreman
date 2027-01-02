@@ -10,8 +10,8 @@
 # crates/foreman 的測試檔編成一支 all（見 crates/foreman/tests/all/main.rs）：這裡照檔名拆回來，一個檔起一個程序，
 # 只跑那個檔的測試，所以測試檔之間照樣互不影響。拆出來的檔跟 tests/*.rs 對不上、某一檔回報的支數不對，都算紅。
 # 每個測試檔裡面怎麼跑照 cargo test 原樣（工作資料夾是所屬 crate 的資料夾，帶 CARGO_MANIFEST_DIR 與 CARGO）。
-# 每個測試檔的輸出先寫進檔案，不過的最後整段印出來；開始時先印一行「起」，
-# 整個工作卡到被 CI 停掉時，有「起」、沒有「過／不過」的那幾個就是卡住的。
+# 每個測試檔的輸出先寫進檔案，不過的最後整段印出來，前面先列最慢的十個測試檔（有 GITHUB_STEP_SUMMARY 時也寫進摘要頁）；
+# 開始時先印一行「起」，整個工作卡到被 CI 停掉時，有「起」、沒有「過／不過」的那幾個就是卡住的。
 #
 # bash scripts/test-parallel.sh                         編好全部測試再跑，含文件裡的範例測試
 # bash scripts/test-parallel.sh --list 檔 [--expect M]   不編，照檔裡的清單跑（給它自己的測試用）
@@ -462,6 +462,16 @@ if [ -z "$list_file" ] && [ -z "$only_file" ] && [ "$want_doc" = yes ]; then
 fi
 secs=$(($(date +%s) - start))
 
+# 最慢的十個測試檔（只列、不擋）：看得出整輪慢在哪幾個檔。印在不過的輸出與總結前面：foreman 只把最後幾行交給 AI，
+# 放最後會把錯誤內容擠掉。用 awk 取前十、不用 head：開著 pipefail，head 先結束時 sort 寫不出去會讓整支停掉。
+# 每行用空白開頭，scripts/batch.mjs 讀每個檔秒數時不會當成「過」那行多算一次。
+slowest=$(sort -t $'\t' -k2,2 -rn "$RESULTS" | awk -F'\t' 'NR <= 10 { printf "  %7.1f 秒  %s\n", $2, $3 }')
+if [ -n "$slowest" ]; then
+  printf '最慢的十個測試檔（只列、不擋）：\n%s\n' "$slowest"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    printf '最慢的十個測試檔：\n```\n%s\n```\n' "$slowest" >> "$GITHUB_STEP_SUMMARY" || echo "寫不進摘要頁" >&2
+  fi
+fi
 fail=$(awk -F'\t' '$1 != 0' "$RESULTS" | wc -l)
 awk -F'\t' '$1 != 0 { print "==== 不過：" $3; while ((getline l < $4) > 0) print l; close($4) }' "$RESULTS"
 if [ "$doc_ok" = no ]; then
