@@ -1613,5 +1613,7 @@
   {"file":"crates/foreman/src/store/reopen.rs","old":"\"統籌工作改選不會另開，要再做就另開一件\"","new":"\"統籌工作變更選項不會另建工作，如需繼續請另建工作\""},
   {"file":"crates/foreman/src/store/repick_later.rs","old":"\"{} 還在照「{}」改，等它做完或放棄再改\"","new":"\"{} 仍在依「{}」修改，請待其完成或放棄後再變更\""},
   {"file":"crates/foreman/src/store/repick_later.rs","old":"\"已經照「{}」做完了\"","new":"\"已依「{}」完成\""},
-  {"file":"crates/foreman/src/web/press/outer.rs","old":"\"送出的內容沒寫要不要馬上開始，或指揮線、記下的事寫的不是編號\"","new":"\"送出內容缺少是否立即開始，或指揮線、記下的事項編號格式錯誤\""}
+  {"file":"crates/foreman/src/web/press/outer.rs","old":"\"送出的內容沒寫要不要馬上開始，或指揮線、記下的事寫的不是編號\"","new":"\"送出內容缺少是否立即開始，或指揮線、記下的事項編號格式錯誤\""},
+  {"file":"crates/foreman/src/store/reopen.rs","old":"\"重新開啟 #{}，風險照原本那件\"","new":"\"重新開啟 #{}，風險沿用原工作\""},
+  {"file":"crates/foreman/src/store/repick_later.rs","old":"\"合併後改選另開 #{}，風險照原本那件\"","new":"\"合併後變更選項另建 #{}，風險沿用原工作\""}
 ]

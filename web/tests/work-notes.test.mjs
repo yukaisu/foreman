@@ -29,7 +29,7 @@ test('預設攤開看板正選的那個專案；選全部、或那個專案沒�
   assert.deepEqual(noteGroupsOf({ notes: [note(1, 'vfa', 1), note(2, null, 2)] }, { project: '沒寫專案' }).filter((g) => g.open).map((g) => g.name), []);
 });
 
-test('〔帶我討論〕那句：照組帶 --project 或 --no-project，資料檔不在平常位置時帶 --db，引號包得住', () => {
+test('〔引導討論〕那句：照組帶 --project 或 --no-project，資料檔不在平常位置時帶 --db，引號包得住', () => {
   const groups = noteGroupsOf({ notes: [note(1, 'vfa', 1), note(2, 'vfa', 2), note(3, null, 3)] }, { project: null });
   assert.equal(talkLine(groups[0], null), '跑 foreman note discuss --project \'vfa\'，照它印的帶我把 vfa 還沒開成工作的 2 條一次看完');
   assert.equal(talkLine(groups[1], { exe: null, db: null }), `跑 foreman note discuss --no-project，照它印的帶我把 ${NO_PROJECT} 還沒開成工作的 1 條一次看完`);

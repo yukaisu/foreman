@@ -1658,7 +1658,7 @@ fn settle_at_end_a_small_fix_that_does_not_tell_waits_at_wrap_up() {
     assert_eq!(view.refused, None);
     let text = handoff_text(&r, job);
     assert!(text.starts_with("handoff第 1 次寫的handoff"), "{text}");
-    assert!(!text.contains("談定的事去了哪裡"), "{text}");
+    assert!(!text.contains("已定案事項的去處"), "{text}");
 }
 
 /// 交件前這件的同一個主題已經有別的內容（演別件先寫了）、AI 沒寫換掉：主線那邊不收，只退掉這份；

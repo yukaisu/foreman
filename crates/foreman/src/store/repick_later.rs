@@ -115,7 +115,7 @@ fn open_in(tx: &Transaction, now: Millis, act: &RepickLaterAct) -> Result<Reopen
         )),
         opening: Opening::StartNow,
         came_from: None,
-        risk_note: format!("合併後改選另開 #{}，風險照原本那件", row.id),
+        risk_note: format!("合併後變更選項另建 #{}，風險沿用原工作", row.id),
     };
     let id = copy_new(tx, now, By::Web, &row, given, &kept, how)?;
     let note = Note::RepickedLater {

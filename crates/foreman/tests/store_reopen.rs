@@ -577,7 +577,7 @@ fn a_low_risk_one_always_gets_a_reason() {
     };
     assert_eq!(why("low", true).1.as_deref(), Some("只改一行字"));
     let (job, filled) = why("low", false);
-    let want = format!("重新開啟 #{job}，風險照原本那件");
+    let want = format!("重新開啟 #{job}，風險沿用原工作");
     assert_eq!(filled, Some(want));
     assert_eq!(why("high", false).1, None);
 }

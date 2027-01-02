@@ -1712,7 +1712,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     ok((await text('.res[data-copied="note:findmybook"]')) === '已複製，請貼至新對話' && talked.includes("note discuss --project 'findmybook'") && sent.length === 0, `〔引導討論〕該複製那組那一句、旁邊寫已複製，現在複製「${talked}」`);
     await page.click(`${group('findmybook')} .nt-fold`);
     ok((await expanded('findmybook')) === 'true', '按組頭該攤開那組');
-    await look(page, '帶我討論');
+    await look(page, '引導討論');
 
     // 沒寫字不送。
     await page.click('[data-k="note:add"]');
@@ -1788,7 +1788,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     cur.notes = cur.notes.filter((n) => n !== kept);
     await changed(page, box);
     ok((await noteSaid()).includes('已不在清單上') && (await count('[data-k="new:note:unlink"]')) === 1, `那條被別處處理掉時該寫不在清單上了、留〔取消關聯〕，現在寫「${await noteSaid()}」`);
-    await lookNew(page, r, at, '連的那條不在清單上', width);
+    await lookNew(page, r, at, '關聯的那項不在清單上', width);
     // 那條又回來（例如劃掉後拿回來）：照樣連著，送出帶 note。
     cur.notes = [kept, ...cur.notes];
     await changed(page, box);
@@ -1803,7 +1803,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, fileRefR
     await page.click('[data-k="bar:close"]');
     await page.click('[data-k="entry:notes"]');
     await page.locator('.drawer[data-other="notes"]').waitFor({ timeout: 5000 }).catch(() => {});
-    ok((await count(`.nt-g:not(.nt-gone) li[data-note="${nid}"]`)) === 0, '開成工作的那條該從清單不見');
+    ok((await count(`.nt-g:not(.nt-gone) li[data-note="${nid}"]`)) === 0, '已建立工作的那條該從清單不見');
     await finish(p, r);
 
     // 一條都沒有：清單那格寫沒有事項的那句。

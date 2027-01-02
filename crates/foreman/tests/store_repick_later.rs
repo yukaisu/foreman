@@ -11,7 +11,7 @@
 //!    步驟表改版的工作、合併後收尾時併進別件的；什麼都沒寫。〔確定改選〕碰到已合併的也不收。
 //! 4. 做完、沒有 PR 的：說明寫「已經做完」、不寫「已經在 main 上」；停在收尾的寫「已經收尾」；合併前改選過的，說明與紀錄寫合併時的答案。
 //! 5. 新那件的標題：太長截原標題那段；選項帶換行壓成一行、太長截選項那段，總長不超過上限。原本那件沒寫風險理由、
-//!    照表會跳過核准計畫的，補「風險照原本那件」那句。
+//!    照表會跳過核准計畫的，補「風險沿用原工作」那句。
 //!
 //! 保護不到：畫面那一塊與按鈕（面板還沒有「AI 替你決定的」那一塊，另一條線做）；專案不能開、步驟表多要資料的原因
 //! 跟〔重新開啟〕共用同一支（`reopen.rs` 的 `given_now`），在 `store_reopen.rs` 守。統籌工作那道擋沒在這裡走：內建的統籌表
@@ -769,7 +769,7 @@ fn a_job_wrapping_up_says_wrapped() {
     assert!(!about.contains("main"), "{about}");
 }
 
-/// 原本那件沒寫風險理由、照那張表風險低會跳過核准計畫：新那件補一句「風險照原本那件」才開得成。
+/// 原本那件沒寫風險理由、照那張表風險低會跳過核准計畫：新那件補一句「風險沿用原工作」才開得成。
 /// 拿掉 `copy_new` 碰到 `NoRiskWhy` 時補 `risk_note` 那段，這支會紅（開不成）；改掉那句的字也會紅。
 #[test]
 fn a_job_without_a_risk_reason_gets_one_written() {
@@ -795,7 +795,7 @@ fn a_job_without_a_risk_reason_gets_one_written() {
     let why: Option<String> = w.sql.query_row(sql, [new], |r| r.get(0)).unwrap();
     assert_eq!(
         why.as_deref(),
-        Some(format!("合併後改選另開 #{id}，風險照原本那件").as_str())
+        Some(format!("合併後變更選項另建 #{id}，風險沿用原工作").as_str())
     );
 }
 

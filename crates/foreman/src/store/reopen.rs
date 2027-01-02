@@ -552,7 +552,7 @@ fn open_copy(
         about: words(&again.about).or_else(|| words(&kept.about)),
         opening: Opening::ThisWeek,
         came_from: Some(row.id),
-        risk_note: format!("重新開啟 #{}，風險照原本那件", row.id),
+        risk_note: format!("重新開啟 #{}，風險沿用原工作", row.id),
     };
     let id = copy_new(tx, now, act.actor.by(), row, given, kept, how)?;
     chores::taken_up(tx, now, id, &again)?;

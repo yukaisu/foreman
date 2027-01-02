@@ -140,7 +140,7 @@ test('表裡原本空的、或原本就是從同一條開的直接換；有別�
   assert.equal(dirty(noteForm(emptyForm(), { ...n, id: 8 }), n), true);
 });
 
-test('〔開成工作〕跟〔新增工作〕入口同一個條件：有開得了的類型才畫', () => {
+test('〔建立工作〕跟〔新增工作〕入口同一個條件：有開得了的類型才畫', () => {
   assert.equal(canNew({ new_job: choices }), true);
   assert.equal(canNew({ new_job: null }), false);
   assert.equal(canNew({ new_job: { ...choices, types: [] } }), false);
